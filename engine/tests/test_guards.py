@@ -496,3 +496,12 @@ def test_practice_losses_stay_out_of_the_running_profit(monkeypatch):
     for t in b.trader.trades.values():
         t.setup = PRACTICE
     assert Worker._own_pnl(b.trader) == 0
+
+
+def test_odd_setups_for_a_comparison_are_refused_politely(app, c, monkeypatch):
+    from yaniv.capabilities import default_settings
+
+    good = {"label": "A", "settings": default_settings()}
+    for variants in ([good], [good, {}], [good, {"settings": None}], [good, good, good]):
+        r = c.post("/tests", json={"kind": "compare", "from": "2026-12-01", "to": "2026-12-01", "variants": variants}, headers=bearer(app))
+        assert 400 <= r.status_code < 500, (len(variants), r.status_code, r.text)

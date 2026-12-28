@@ -33,7 +33,13 @@ def client(tmp_path_factory):
     repo.seed()
     refresh_profiles(repo, st)
     repo.set("jobs_after_close", date.today().isoformat())
-    with TestClient(create_app(cfg)) as c:
+    app = create_app(cfg)
+
+    async def nothing(*_):
+        """The daily jobs ask outside services, which a test must never do."""
+
+    app.state.engine._jobs = nothing
+    with TestClient(app) as c:
         yield c
 
 
