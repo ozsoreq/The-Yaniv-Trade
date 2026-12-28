@@ -1,0 +1,90 @@
+"use client";
+
+import { useMemo, useState, type ReactNode } from "react";
+import { analyse, groupBy, type Analysis, type Dim } from "@/lib/analytics";
+import { SETUPS, count, duration, num, ny, nyDay, pct, signed, signedPct, tone, usd } from "@/lib/format";
+import type { Trade } from "@/lib/types";
+import { DayBars, HBars } from "./charts";
+import { ProfitCurve } from "./ProfitCurve";
+import { Icon, Seg } from "./ui";
+
+type Look = "profit" | "drop" | "days";
+const DIMS: [Dim, string][] = [["stock", "Stock"], ["setup", "Setup"], ["exit", "Exit"], ["side", "Side"], ["hour", "Hour"]];
+const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
+const label = (dim: Dim, key: string) => (dim === "setup" ? SETUPS[key] ?? key : dim === "side" ? (key === "long" ? "Bought" : "Sold short") : cap(key));
+
+/** How a set of trades performed: the same panel for a running test, a finished one, and the paper or live session. */
+export function Analytics({ trades, startMoney, open = null, tools, note, empty = "The numbers fill in with the first finished trade." }: {
+  trades: Trade[]; startMoney: number | null; open?: number | null; tools?: ReactNode; note?: ReactNode; empty?: string;
+}) {
+  const a = useMemo(() => analyse(trades), [trades]);
+  const [look, setLook] = useState<Look>("profit");
+  const [dim, setDim] = useState<Dim>("stock");
+  const [table, setTable] = useState(false);
+  const groups = useMemo(() => groupBy(trades, dim), [trades, dim]);
+  const several = a.days.length > 1;
+  const shown = look === "days" && !several ? "profit" : look;
+  return (
+    <section className="panel perf" aria-label="Performance">
+      <div className="panel-head"><h2>Performance</h2>{tools}</div>
+      <Headline a={a} startMoney={startMoney} open={open} />
+      {!a.count ? <p className="perf-empty"><Icon name="chart" />{empty}</p> : <>
+        <div className="perf-body">
+          <div className="perf-box">
+            <div className="row between">
+              <Seg label="Chart" value={shown} onChange={setLook} options={[["profit", "Profit"], ["drop", "Drop from peak"], ...(several ? [["days", "By day"] as [Look, string]] : [])]} />
+              <button className="link small" aria-pressed={table} onClick={() => setTable(!table)}>{table ? "Show as a chart" : "Show as a table"}</button>
+            </div>
+            {table ? <PointTable a={a} look={shown} /> : shown === "days" ? <DayBars days={a.days} /> : <ProfitCurve points={a.points} look={shown} oneDay={!several} />}
+          </div>
+          <div className="perf-box">
+            <div className="row between"><h3>Profit after costs by {dim === "exit" ? "reason for closing" : dim}</h3></div>
+            <Seg label="Group by" value={dim} onChange={setDim} options={DIMS} />
+            <HBars rows={groups.map((g) => ({ key: g.key, label: label(dim, g.key), value: g.net, tip: `${count(g.trades, "trade")}, ${pct((g.wins / g.trades) * 100, 0)} won, ${usd(g.cost)} in costs` }))} />
+            {dim === "hour" && <p className="tiny">The hour each trade was opened, New York time.</p>}
+          </div>
+        </div>
+        <dl className="facts">
+          <Fact k="Best trade" v={a.best && a.best.net > 0 ? `${a.best.symbol} ${signed(a.best.net)}` : "None won"} />
+          <Fact k="Worst trade" v={a.worst && a.worst.net < 0 ? `${a.worst.symbol} ${signed(a.worst.net)}` : "None lost"} />
+          <Fact k="Average trade" v={signed(a.perTrade!, 3)} />
+          <Fact k="Average time held" v={duration(a.held!)} />
+          <Fact k="Most losses in a row" v={num(a.worstStreak)} />
+          <Fact k="Before costs" v={signed(a.gross)} />
+        </dl>
+      </>}
+      {(note || (a.count > 0 && a.count < 100)) && <p className="tiny">{note}{note && a.count < 100 && " "}{a.count > 0 && a.count < 100 && "With fewer than 100 trades, good or bad numbers can easily be luck."}</p>}
+    </section>
+  );
+}
+
+const Fact = ({ k, v }: { k: string; v: string }) => <div><dt>{k}</dt><dd>{v}</dd></div>;
+
+function Kpi({ k, v, note, color = "", children }: { k: string; v: string; note?: ReactNode; color?: string; children?: ReactNode }) {
+  return <div className="kpi"><dt>{k}</dt><dd className={`kpi-v ${color}`}>{v}</dd>{children}<dd className="kpi-n">{note}</dd></div>;
+}
+
+function Headline({ a, startMoney, open }: { a: Analysis; startMoney: number | null; open: number | null }) {
+  const none = !a.count;
+  return (
+    <dl className="kpis">
+      <Kpi k="Profit after costs" v={signed(a.net)} color={tone(a.net)} note={<>{startMoney && !none ? `${signedPct((a.net / startMoney) * 100)} of the account` : "Finished trades"}{open !== null && <>. Open now <span className={tone(open)}>{signed(open)}</span></>}</>} />
+      <Kpi k="Win rate" v={a.winRate === null ? "–" : pct(a.winRate * 100, 0)} note={none ? "No trades yet" : `${num(a.won)} won, ${num(a.lost)} lost`}>
+        <dd className="meter" aria-hidden>{!none && <i style={{ width: `${a.winRate! * 100}%` }} />}</dd></Kpi>
+      <Kpi k="Profit factor" v={a.factor === null ? "–" : num(a.factor, 2)} note={none ? "Money won for each $1 lost" : a.factor === null ? "Nothing lost yet" : `Won ${usd(a.factor)} for each $1 lost`} />
+      <Kpi k="Average win" v={a.avgWin === null ? "–" : signed(a.avgWin)} note={a.avgLoss === null ? "Average loss –" : `Average loss ${signed(a.avgLoss)}`} />
+      <Kpi k="Largest drop" v={none ? "–" : usd(a.drop)} note={startMoney && !none ? `${pct((a.drop / startMoney) * 100, 2)} of the account` : "From the highest point"} />
+      <Kpi k="Costs" v={none ? "–" : usd(a.cost)} note={none ? "Spread, slippage and fees" : `${usd(a.cost / a.count, 3)} per trade`} />
+    </dl>
+  );
+}
+
+const ROWS = 200;
+function PointTable({ a, look }: { a: Analysis; look: Look }) {
+  if (look === "days") return <div className="scroll perf-table"><table><thead><tr><th>Day</th><th className="n">Trades</th><th className="n">Costs</th><th className="n">After costs</th></tr></thead>
+    <tbody>{[...a.days].reverse().map((d) => <tr key={d.day}><td>{d.day}</td><td className="n">{d.trades}</td><td className="n">{usd(d.cost)}</td><td className={`n strong ${tone(d.net)}`}>{signed(d.net)}</td></tr>)}</tbody></table></div>;
+  const rows = a.points.filter((p) => p.trade).slice(-ROWS).reverse();
+  return <div className="scroll perf-table"><table><thead><tr><th>Closed</th><th>Stock</th><th className="n">This trade</th><th className="n">Profit so far</th><th className="n">Below peak</th></tr></thead>
+    <tbody>{rows.map((p) => <tr key={p.trade!.id}><td className="nowrap">{a.days.length > 1 && `${nyDay(p.ts).slice(5)} `}{ny(p.ts)}</td><td>{p.trade!.symbol}</td><td className={`n ${tone(p.trade!.net)}`}>{signed(p.trade!.net)}</td><td className="n strong">{signed(p.net)}</td><td className="n">{usd(Math.abs(p.drop))}</td></tr>)}</tbody></table>
+    {a.count > ROWS && <p className="tiny">The newest {ROWS} of {num(a.count)} trades.</p>}</div>;
+}

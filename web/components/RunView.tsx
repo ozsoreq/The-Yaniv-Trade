@@ -42,6 +42,7 @@ export function RunView({ ch, symbols, noPrices = false }: { ch: Channel; symbol
   const items = log.filter((m) => m.t !== "fill" && (show === "all" ? !(m.t === "decision" && m.r.decision.action === "SKIP") : show === "skipped" ? m.t === "decision" && m.r.decision.action === "SKIP" : m.t === "trade" || (m.t === "decision" && m.r.decision.action !== "SKIP")));
   return (
     <>
+      <h2 className="section">Stocks</h2>
       <div className="tiles">{symbols.map((s) => {
         const t = view?.stocks[s];
         const p = held.get(s);
@@ -97,4 +98,4 @@ function LogText({ m }: { m: LogItem }) {
     default: return null;
   }
 }
-const Small = ({ k, v }: { k: string; v: string }) => <div className="stat"><dt>{k}</dt><dd style={{ fontSize: 14 }}>{v}</dd></div>;
+const Small = ({ k, v }: { k: string; v: string }) => <div className="stat mini"><dt>{k}</dt><dd>{v}</dd></div>;

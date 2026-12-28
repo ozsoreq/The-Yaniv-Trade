@@ -2,14 +2,14 @@
 
 import Link from "next/link";
 import { use, useEffect, useMemo, useState } from "react";
+import { Analytics } from "@/components/Analytics";
 import { CapabilityEditor } from "@/components/CapabilityEditor";
 import { Changes } from "@/components/Changes";
 import { Expenses } from "@/components/Expenses";
 import { RunView } from "@/components/RunView";
 import { useStatus, useTestBar } from "@/components/Shell";
 import { TradeTable } from "@/components/Trades";
-import { DayBars } from "@/components/charts";
-import { Dialog, Failed, Icon, Loading, MadeUp, Notice, Pass, Seg, Stat } from "@/components/ui";
+import { Dialog, Failed, Icon, Loading, MadeUp, Notice, Pass, Seg } from "@/components/ui";
 import { api } from "@/lib/api";
 import { count, day, isMadeUp, num, ny, pct, signed, tone, usd } from "@/lib/format";
 import { useAction, useData } from "@/lib/hooks";
@@ -32,7 +32,7 @@ export default function TestRun({ params }: { params: Promise<{ id: string }> })
   if (!run) return <Loading error={error} />;
   return (
     <>
-      <div className="head"><div><p className="small"><Link href="/test">Test</Link></p><h1>{run.label}</h1>
+      <div className="head"><div><p className="small"><Link href="/test">← All tests</Link></p><h1>{run.label}</h1>
         <p className="muted">{usd(run.config.start_money, 0)} pretend money, {run.config.stress > 1 ? "doubled" : "normal"} costs, {run.config.symbols.length === 10 ? "all ten stocks" : run.config.symbols.join(", ")}</p></div></div>
       <Notice kind="test"><b>TEST.</b> Pretend money and pretend orders. Nothing here reaches the broker.</Notice>
       {isMadeUp(run.source) && <MadeUp />}
@@ -73,9 +73,17 @@ function Running({ run, ch }: { run: Run; ch: ReturnType<typeof useChannel> }) {
       {v && v.feed_silent_s >= 2 && <Notice kind="bad">No prices for {v.feed_silent_s} seconds. No new trades until they return.</Notice>}
       {v && !v.db_ok && <Notice kind="bad">The test database is down. No new trades until it is back.</Notice>}
       {lost && <Notice kind="warn">The connection to the test dropped. The test goes on without this page. Reconnecting…</Notice>}
+      <RunPerformance ch={ch} money={run.config.start_money} />
       <RunView ch={ch} symbols={run.config.symbols} noPrices={ch.speed === 0} />
     </>
   );
+}
+
+/** The performance of a test while it runs. Trades opened by a practice emergency do not count, as in the results. */
+function RunPerformance({ ch, money }: { ch: ReturnType<typeof useChannel>; money: number }) {
+  const own = useMemo(() => ch.trades.filter((t) => t.setup !== "practice"), [ch.trades]);
+  const open = ch.view ? ch.view.positions.filter((p) => p.setup !== "practice").reduce((s, p) => s + p.pnl, 0) : null;
+  return <Analytics trades={own} startMoney={money} open={open} tools={<span className="tag">Pretend money, all days so far</span>} />;
 }
 
 type Tab = "overview" | "trades" | "skipped" | "expenses" | "setup";
@@ -98,7 +106,7 @@ function Finished({ run }: { run: Run }) {
           <Seg label="Part of the result" value={tab} onChange={setTab} options={[["overview", "Overview"], ["trades", `Trades (${p.trades.length})`], ["skipped", "Skipped signals"], ["expenses", "Expenses"], ["setup", "Checkboxes"]]} /></div>
         <button className="btn" onClick={() => setCopying(true)}>Copy settings to {status?.mode ?? "paper"}…</button>
       </div>
-      {tab === "overview" && <Overview p={p} drills={run.result?.drills} two={two} />}
+      {tab === "overview" && <Overview key={variant} p={p} drills={run.result?.drills} />}
       {tab === "trades" && <section className="panel"><h2>Trades</h2><TradeTable trades={p.trades} dates={p.days.length > 1} /></section>}
       {tab === "skipped" && <section className="panel"><div className="panel-head"><h2>Signals that were skipped, and why</h2><span className="muted">{num(p.skipped.reduce((n, s) => n + s.count, 0))} in total</span></div>
         {p.skipped.length ? <table><thead><tr><th>Reason</th><th className="n">Times</th></tr></thead><tbody>{p.skipped.map((s) => <tr key={s.why}><td>{s.why[0].toUpperCase() + s.why.slice(1)}</td><td className="n">{num(s.count)}</td></tr>)}</tbody></table> : <p className="muted">None were skipped.</p>}</section>}
@@ -116,16 +124,13 @@ function Used({ doc }: { doc: SettingsDoc }) {
   return <><p className="muted">What this test was allowed to do. To use it again, copy the settings.</p><CapabilityEditor doc={doc} onChange={() => {}} meta={data.meta} symbols={data.symbols} locked /></>;
 }
 
-function Overview({ p, drills, two }: { p: RunPart; drills?: DrillResult[]; two: boolean }) {
-  const s = p.summary;
+function Overview({ p, drills }: { p: RunPart; drills?: DrillResult[] }) {
   return (
     <>
-      {!two && <section className="panel"><dl className="stats">
-        <Stat label="Profit after costs" value={signed(s.net)} tone={tone(s.net)} note={`${pct((s.net / s.start_money) * 100, 2)} of the money`} /><Stat label="Trades" value={num(s.trades)} note={count(s.days, "day")} /><Stat label="Won" value={s.win_rate === null ? "–" : pct(s.win_rate * 100, 0)} />
-        <Stat label="Largest drop" value={usd(s.largest_drop)} note={pct(s.largest_drop_pct, 2)} /><Stat label="Total costs" value={usd(s.cost)} note={`${signed(s.gross)} before costs`} /></dl>
-        {p.practice_trades > 0 && <p className="tiny">{count(p.practice_trades, "practice trade")} from the emergencies {p.practice_trades === 1 ? "is" : "are"} not counted.</p>}</section>}
+      <Analytics trades={p.trades} startMoney={p.summary.start_money} empty="This test closed no trades. The Skipped signals tab shows why."
+        tools={<span className="tag">{count(p.summary.trades, "trade")} in {count(p.summary.days, "day")}</span>}
+        note={p.practice_trades > 0 ? `${count(p.practice_trades, "practice trade")} from the emergencies ${p.practice_trades === 1 ? "is" : "are"} not counted.` : undefined} />
       {drills && drills.length > 0 && <section className="panel"><h2>Practice emergencies</h2><ul className="check-list">{drills.map((d, i) => <li key={i}><Pass ok={d.ran ? d.passed : null} /><span><b>{d.label}.</b> {d.text}</span></li>)}</ul></section>}
-      {p.days.length > 1 && <section className="panel"><h2>Profit after costs by day</h2><DayBars days={p.days} /></section>}
       <section className="panel"><h2>Days</h2><div className="scroll"><table><thead><tr><th>Day</th><th className="n">Trades</th><th className="n">After costs</th><th>Stopped early</th></tr></thead>
         <tbody>{p.days.map((d) => <tr key={d.day}><td>{day(d.day)}</td><td className="n">{d.trades}</td><td className={`n strong ${tone(d.net)}`}>{signed(d.net)}</td><td>{d.halted ? d.halted[0].toUpperCase() + d.halted.slice(1) : "No"}</td></tr>)}</tbody></table></div></section>
     </>

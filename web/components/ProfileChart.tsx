@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { num } from "@/lib/format";
+import { useWidth } from "./charts";
 import { Seg } from "./ui";
 
 const KINDS = [["volume", "Volume"], ["spread_bps", "Spread"], ["vol_2min_bps", "Volatility"]] as const;
@@ -13,14 +14,8 @@ const clock = (m: number) => `${String(Math.floor((570 + m) / 60)).padStart(2, "
 /** What is normal for each minute of the day. The engine compares every second with this. */
 export function ProfileChart({ p }: { p: Record<string, unknown> }) {
   const [kind, setKind] = useState<Kind>("volume");
-  const [w, setW] = useState(600);
+  const [box, w] = useWidth();
   const [at, setAt] = useState<number | null>(null);
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const o = new ResizeObserver(([e]) => setW(e.contentRect.width));
-    o.observe(box.current!);
-    return () => o.disconnect();
-  }, []);
   const xs = p[kind] as number[];
   const H = 180, L = 48, T = 10, B = 24;
   const raw = Math.max(...xs) / 3 || 1, mag = 10 ** Math.floor(Math.log10(raw));

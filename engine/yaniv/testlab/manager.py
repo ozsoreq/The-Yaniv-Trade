@@ -41,6 +41,7 @@ class Run:
         self.view: dict | None = None
         self.px: dict[str, deque] = {}
         self.log: deque[dict] = deque(maxlen=400)
+        self.trades: list[dict] = []  # all of them, for the performance numbers; the log soon drops the first ones
         self.progress: dict | None = None
         self.day: dict | None = None
         self.finished = asyncio.Event()
@@ -48,7 +49,7 @@ class Run:
     def snapshot(self) -> dict[str, Any]:
         """Everything the page needs when it opens in the middle of a run."""
         return {"id": self.id, "kind": self.cfg["kind"], "tick": self.view, "day": self.day, "progress": self.progress,
-                "px": {s: list(d) for s, d in self.px.items()}, "log": list(self.log)}
+                "px": {s: list(d) for s, d in self.px.items()}, "log": list(self.log), "trades": list(self.trades)}
 
 
 class RunManager:
@@ -185,6 +186,8 @@ class RunManager:
                         continue
                     case _:
                         run.log.append(m)
+                        if m["t"] == "trade":
+                            run.trades.append(m["r"])
                 self.publish(channel, m)
             await run.proc.wait()
         except Exception:

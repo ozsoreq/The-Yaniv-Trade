@@ -36,7 +36,9 @@ export function PriceChart({ series, markers = [], levels = [], height = 300, sp
     const m = matchMedia("(prefers-color-scheme: dark)");
     const f = () => setScheme((n) => n + 1);
     m.addEventListener("change", f);
-    return () => { o.disconnect(); m.removeEventListener("change", f); };
+    const chosen = new MutationObserver(f); // the theme button
+    chosen.observe(document.documentElement, { attributeFilter: ["data-theme"] });
+    return () => { o.disconnect(); chosen.disconnect(); m.removeEventListener("change", f); };
   }, []);
 
   const last = series?.t.at(-1) ?? 0;

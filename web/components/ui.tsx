@@ -12,6 +12,14 @@ const PATHS: Record<string, ReactNode> = {
   stop: <path d="M5.3 1.8h5.4l3.5 3.5v5.4l-3.5 3.5H5.3l-3.5-3.5V5.3zM5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4" />,
   play: <path d="M5 3l8 5-8 5z" />,
   pause: <path d="M5.5 3v10M10.5 3v10" />,
+  live: <path d="M1.8 8h2.7l2-4.8 3 9.6 2-4.8h2.7" />,
+  caps: <path d="M2 4.5h6.5M12.5 4.5H14M2 11.5h1.5M7.5 11.5H14M10.5 2.7v3.6M5.5 9.7v3.6" />,
+  stocks: <path d="M4.5 2v2M4.5 10v3M3 4h3v6H3zM11.5 3v3M11.5 11v3M10 6h3v5h-3z" />,
+  chart: <path d="M2 2v12h12M5 10.5l2.8-3.3 2.2 1.8L14 4.5" />,
+  control: <path d="M8 1.8l5.2 2v3.7c0 3.2-2.1 5.6-5.2 6.7-3.1-1.1-5.2-3.5-5.2-6.7V3.8zM5.8 8l1.6 1.6 2.9-3.2" />,
+  sun: <path d="M8 5a3 3 0 100 6 3 3 0 000-6zM8 1.2v1.3M8 13.5v1.3M1.2 8h1.3M13.5 8h1.3M3.2 3.2l.9.9M11.9 11.9l.9.9M3.2 12.8l.9-.9M11.9 4.1l.9-.9" />,
+  moon: <path d="M13.5 9.6A5.8 5.8 0 016.4 2.5a5.8 5.8 0 107.1 7.1z" />,
+  auto: <path d="M2 3h12v8H2zM6 14h4M8 11v3" />,
   test: <path d="M6 2v4L2.8 12.2A1.2 1.2 0 003.9 14h8.2a1.2 1.2 0 001.1-1.8L10 6V2M5 2h6M4.6 10h6.8" />,
 };
 export const Icon = ({ name, color = "currentColor", size = 16 }: { name: string; color?: string; size?: number }) => (

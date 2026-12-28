@@ -5,6 +5,7 @@ import { setToken } from "@/lib/api";
 import { useAction } from "@/lib/hooks";
 import { createPasskey, passkeyOptions, signIn } from "@/lib/passkey";
 import { Failed } from "./ui";
+import { Logo } from "./Logo";
 
 export function Login({ first }: { first: boolean }) {
   const [code, setCode] = useState("");
@@ -13,6 +14,7 @@ export function Login({ first }: { first: boolean }) {
   const create = () => run(async () => setToken(await createPasskey(await passkeyOptions(code), code, "First passkey")));
   return (
     <div className="login"><div className="panel">
+      <Logo />
       <h1>Yaniv Trade</h1>
       <Failed text={error} />
       {first ? (

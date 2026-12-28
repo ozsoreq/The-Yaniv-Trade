@@ -3,24 +3,34 @@
 import { useEffect, useRef, useState } from "react";
 import { COSTS, count, day as fmtDay, pct, signed, tone, usd } from "@/lib/format";
 
-/** Profit by day: gains above the line, losses below it. */
-export function DayBars({ days }: { days: { day: string; net: number; trades: number; cost?: number }[] }) {
+/** The width of an element, kept up to date, for charts drawn to fit it. */
+export function useWidth(first = 600) {
   const box = useRef<HTMLDivElement>(null);
-  const [w, setW] = useState(600);
-  const [at, setAt] = useState<number | null>(null);
+  const [w, set] = useState(first);
   useEffect(() => {
-    const o = new ResizeObserver(([e]) => setW(e.contentRect.width));
+    const o = new ResizeObserver(([e]) => set(e.contentRect.width));
     o.observe(box.current!);
     return () => o.disconnect();
   }, []);
-  const H = 210, L = 64, T = 12, B = 26;
-  const top = Math.max(...days.map((d) => d.net), 0), low = Math.min(...days.map((d) => d.net), 0);
+  return [box, w] as const;
+}
+
+/** Round grid lines around a range of values. */
+export function scale(low: number, top: number) {
   const raw = (top - low || 1) / 4, mag = 10 ** Math.floor(Math.log10(raw));
   const step = [1, 2, 5, 10].map((k) => k * mag).find((s) => s >= raw)!;
   const hi = Math.ceil(top / step) * step, lo = Math.floor(low / step) * step;
+  return { lo, hi, step, grid: Array.from({ length: Math.round((hi - lo) / step) + 1 }, (_, i) => lo + i * step) };
+}
+
+/** Profit by day: gains above the line, losses below it. */
+export function DayBars({ days }: { days: { day: string; net: number; trades: number; cost?: number }[] }) {
+  const [box, w] = useWidth();
+  const [at, setAt] = useState<number | null>(null);
+  const H = 210, L = 64, T = 12, B = 26;
+  const { lo, hi, step, grid } = scale(Math.min(...days.map((d) => d.net), 0), Math.max(...days.map((d) => d.net), 0));
   const Y = (v: number) => T + (1 - (v - lo) / (hi - lo || 1)) * (H - T - B);
   const slot = (w - L) / days.length, bw = Math.max(1, Math.min(24, slot - 2));
-  const grid = Array.from({ length: Math.round((hi - lo) / step) + 1 }, (_, i) => lo + i * step);
   const every = Math.max(1, Math.ceil(64 / slot));
   const d = at === null ? null : days[at];
   return (
@@ -51,7 +61,7 @@ export function HBars({ rows, format = signed, diverging = true }: { rows: { key
       const w = (Math.abs(r.value) / all) * 100, up = r.value >= 0;
       return (
         <div className="hbar" key={r.key} title={r.tip} tabIndex={0} aria-label={`${r.label}: ${format(r.value)}. ${r.tip}`}>
-          <span>{r.label}</span>
+          <span className="hbar-l">{r.label}</span>
           <span className="track"><u style={{ left: `${zero}%` }} /><i style={{ left: `${up ? zero : zero - w}%`, width: `${w}%`, background: up ? "var(--up-mark)" : "var(--down-mark)", borderRadius: up ? "0 4px 4px 0" : "4px 0 0 4px" }} /></span>
           <span className={`n ${diverging ? tone(r.value) : ""}`}>{format(r.value)}</span>
         </div>

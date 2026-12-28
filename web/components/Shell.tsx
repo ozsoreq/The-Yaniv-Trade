@@ -9,6 +9,7 @@ import { useAction, useData } from "@/lib/hooks";
 import { useChannel, type Channel } from "@/lib/socket";
 import type { Status } from "@/lib/types";
 import { Login } from "./Login";
+import { Logo } from "./Logo";
 import { Failed, Icon, Notice, TypeToConfirm } from "./ui";
 
 /** What the top bar shows while a test is open, in place of the paper or live session. */
@@ -26,7 +27,30 @@ export function useTestBar(b: TestBar | null) {
   useEffect(() => () => set(null), [set]);
 }
 
-const NAV = [["/", "Live"], ["/capabilities", "Capabilities"], ["/stocks", "Stocks"], ["/results", "Results"], ["/test", "Test"]] as const;
+const NAV = [["/", "Live", "live"], ["/test", "Test", "test"], ["/results", "Results", "chart"], ["/stocks", "Stocks", "stocks"], ["/capabilities", "Capabilities", "caps"], ["/control", "Control", "control"]] as const;
+
+const THEMES = [["", "auto", "Same as this device"], ["light", "sun", "Light"], ["dark", "moon", "Dark"]] as const;
+/** Light, dark, or whatever the device uses. Remembered in this browser. */
+function useTheme() {
+  const [theme, set] = useState("");
+  useEffect(() => { try { set(localStorage.getItem("yaniv-theme") ?? ""); } catch { /* storage is off: follow the device */ } }, []);
+  useEffect(() => { if (theme) document.documentElement.dataset.theme = theme; else delete document.documentElement.dataset.theme; }, [theme]);
+  return [theme, (t: string) => { set(t); try { localStorage.setItem("yaniv-theme", t); } catch { /* it lasts until the page closes */ } }] as const;
+}
+
+function Side() {
+  const path = usePathname();
+  const [theme, setTheme] = useTheme();
+  return (
+    <aside className="side">
+      <Link href="/" className="brand"><Logo /><span>Yaniv Trade</span></Link>
+      <nav className="nav" aria-label="Screens">{NAV.map(([href, text, icon]) => (
+        <Link key={href} href={href} aria-current={(href === "/" ? path === "/" : path.startsWith(href)) ? "page" : undefined}><Icon name={icon} size={18} /><span>{text}</span></Link>
+      ))}</nav>
+      <div className="theme" role="group" aria-label="Colors">{THEMES.map(([k, icon, text]) => <button key={k} type="button" title={text} aria-label={text} aria-pressed={theme === k} onClick={() => setTheme(k)}><Icon name={icon} /></button>)}</div>
+    </aside>
+  );
+}
 
 export function Shell({ children }: { children: ReactNode }) {
   const [auth, setAuth] = useState<"asking" | "in" | "out">("asking");
@@ -55,7 +79,7 @@ export function Shell({ children }: { children: ReactNode }) {
     return () => { over = true; window.removeEventListener("yaniv-auth", ask); window.removeEventListener("storage", other); };
   }, []);
 
-  if (auth === "asking") return <div className="login"><div className="empty" role="status"><h1>Starting the engine</h1><p>{waking ? "It sleeps when there is nothing to do, and takes a few seconds to start." : "Connecting…"}</p></div></div>;
+  if (auth === "asking") return <div className="login"><div className="empty" role="status"><span className="waking"><Logo /></span><h1>Starting the engine</h1><p>{waking ? "It sleeps when there is nothing to do, and takes a few seconds to start." : "Connecting…"}</p></div></div>;
   if (auth === "out") return <Login first={!hasPasskey} />;
   return <Inside>{children}</Inside>;
 }
@@ -67,6 +91,7 @@ function Inside({ children }: { children: ReactNode }) {
   const ctx = useMemo(() => ({ status, reload }), [status, reload]);
   return (
     <StatusCtx.Provider value={ctx}><LiveCtx.Provider value={live}><BarCtx.Provider value={setBar}>
+      <div className="app"><Side /><div className="page">
       <TopBar status={status} live={live} test={bar} reload={reload} />
       <main>
         {error && <Failed text={error} />}
@@ -74,6 +99,7 @@ function Inside({ children }: { children: ReactNode }) {
         {status && status.mode === "live" && status.not_as_tested.length > 0 && <NotAsTested list={status.not_as_tested} />}
         {children}
       </main>
+      </div></div>
     </BarCtx.Provider></LiveCtx.Provider></StatusCtx.Provider>
   );
 }
@@ -111,12 +137,9 @@ function TopBar({ status, live, test, reload }: { status: Status | null; live: C
   return (
     <header className={`bar ${mode}`}>
       <div className="bar-in">
-        <Link href="/control" className={`badge mode-${mode}`} title="Modes, gates, weights, prices and the change log">{mode.toUpperCase()}</Link>
-        <nav className="nav" aria-label="Screens">{NAV.map(([href, text]) => (
-          <Link key={href} href={href} aria-current={(href === "/" ? path === "/" : path.startsWith(href)) ? "page" : undefined}>{text}</Link>
-        ))}</nav>
+        <Link href="/control" className={`badge mode-${mode}`} title="Modes, gates, weights, prices and the change log">{(inTest || (!onTest && status?.running)) && <i className="pulse" aria-hidden />}{mode.toUpperCase()}</Link>
+        <Clock />
         <div className="bar-right">
-          <Clock />
           {profit !== null && <div className="profit" title={onTest ? "Pretend profit of this test, after costs" : "Profit after costs"}><span className="tiny">{onTest ? "This test" : "Today, after costs"}</span><b className={tone(profit)}>{signed(profit)}</b></div>}
           {killed
             ? <button className="btn outline-danger" disabled={busy} onClick={() => (inTest ? void run(test.rearm) : setAsking(true))}><Icon name="stop" />{onTest && !inTest ? `Stopped, ${real}. Resume` : "Stopped. Resume"}</button>

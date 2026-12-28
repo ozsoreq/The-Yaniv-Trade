@@ -29,7 +29,7 @@ export default function StockPage({ params }: { params: Promise<{ symbol: string
   const trades = s.by.setup.reduce((n, r) => n + r.trades, 0);
   return (
     <>
-      <div className="head"><div><p className="small"><Link href="/stocks">Stocks</Link></p><h1>{s.symbol}, {s.name}</h1><p className="muted">{s.group}{!s.instructions.active && ". Not traded at the moment"}</p></div></div>
+      <div className="head"><div><p className="small"><Link href="/stocks">← All stocks</Link></p><h1>{s.symbol}, {s.name}</h1><p className="muted">{s.group}{!s.instructions.active && ". Not traded at the moment"}</p></div></div>
       <div className="cols wide-left">
         <div className="stack" style={{ gap: 20 }}>
           <Edit key={s.symbol} s={s} locked={caps?.locked ?? false} reload={reload} />

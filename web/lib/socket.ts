@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ENGINE, getToken, setToken } from "./api";
-import type { LogItem, View } from "./types";
+import type { LogItem, Trade, View } from "./types";
 
 type Handler = (m: any) => void; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -86,12 +86,13 @@ export const socket = new Socket();
 
 export type Series = { t: number[]; p: number[] };
 export type Channel = {
-  view: View | null; px: Record<string, Series>; log: LogItem[]; day: { day: string; open_ts: number; close_ts: number } | null;
+  view: View | null; px: Record<string, Series>; log: LogItem[]; trades: Trade[]; day: { day: string; open_ts: number; close_ts: number } | null;
   progress: { text: string; done?: number; total?: number; nets?: number[] } | null; speed: number; paused: boolean; drill: string | null;
   over: string | null; gone: boolean; ready: boolean;
 };
-const empty = (): Channel => ({ view: null, px: {}, log: [], day: null, progress: null, speed: 1, paused: false, drill: null, over: null, gone: false, ready: false });
+const empty = (): Channel => ({ view: null, px: {}, log: [], trades: [], day: null, progress: null, speed: 1, paused: false, drill: null, over: null, gone: false, ready: false });
 const KEEP = 1800;
+const tradesIn = (log: LogItem[]) => log.flatMap((m) => (m.t === "trade" ? [m.r] : []));
 
 function push(px: Record<string, Series>, sym: string, t: number, p: number) {
   const s = (px[sym] ??= { t: [], p: [] });
@@ -122,7 +123,7 @@ export function useChannel(ch: string | null): Channel & { connected: boolean } 
           const tick = m.tick ?? m;
           const px: Record<string, Series> = {};
           for (const [s, rows] of Object.entries((m.px ?? {}) as Record<string, [number, number][]>)) px[s] = { t: rows.map((r) => r[0]), p: rows.map((r) => r[1]) };
-          ref.current = { ...empty(), view: tick.view ?? null, px, log: m.log ?? [], day: m.day ?? null, progress: m.progress ?? null,
+          ref.current = { ...empty(), view: tick.view ?? null, px, log: m.log ?? [], trades: m.trades ?? tradesIn(m.log ?? []), day: m.day ?? null, progress: m.progress ?? null,
             speed: tick.speed ?? 1, paused: tick.paused ?? false, drill: tick.drill ?? null, ready: true };
           break;
         }
@@ -137,6 +138,7 @@ export function useChannel(ch: string | null): Channel & { connected: boolean } 
         case "done": c.over = m.status; break;
         case "trade": case "decision": case "note": case "fill": case "drill":
           c.log = [...c.log.slice(-399), m];
+          if (m.t === "trade") c.trades = [...c.trades, m.r];
           break;
       }
       show();
