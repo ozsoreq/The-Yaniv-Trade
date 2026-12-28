@@ -165,6 +165,9 @@ def test_replay_end_to_end(client):
         assert "snapshot" in kinds
     r = wait(client, run_id)
     assert r["status"] == "finished" and r["source"] == "synthetic" and r["result"]["summary"]["trades"] > 0
+    t = r["result"]["trades"][0]
+    px = ok(client.get(f"/prices/{t['symbol']}?day={DAY}&start={t['entry_ts'] - 60}&end={t['exit_ts'] + 60}"))
+    assert len(px["t"]) == len(px["p"]) == t["exit_ts"] - t["entry_ts"] + 121
     x = ok(client.get(f"/tests/{run_id}/expenses"))
     assert x["short_run"] and x["cost"] == pytest.approx(r["result"]["summary"]["cost"], abs=0.02)
     assert ok(client.get(f"/tests/{run_id}/expenses?slippage_mult=2"))["cost"] > x["cost"]

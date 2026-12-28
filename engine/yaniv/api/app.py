@@ -333,7 +333,7 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
             "company": {"earnings_move": s.earnings_move, "earnings_source": s.earnings_source}, "fundamentals": repo.fundamentals(s.symbol),
             "next_reports": [r for r in reports if (r["end_day"] or r["day"]) >= today], "past_reports": [r for r in reports if r["day"] < today][-20:][::-1],
             "events": [r for r in repo.calendar_rows(today, today + timedelta(days=60)) if r["symbol"] in (None, s.symbol)],
-            "profile": {"as_of": as_of, **p.to_dict()} if p else None, "behavior": repo.behavior(s.symbol),
+            "profile": {"as_of": as_of, **p.to_dict()} if p else None, "behavior": (repo.behavior(s.symbol) or {}).get("doc"),
             "by": results.breakdown(trades), "setup_labels": SETUP_LABELS, "versions": repo.versions(db.stock_instructions, 10),
         }
 
@@ -411,6 +411,17 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
     @app.get("/decisions")
     def get_decisions(day: date | None = None, _: Who = me) -> list[dict]:
         return repo.decisions(engine.mode, day or ny_today())
+
+    @app.get("/prices/{symbol}")
+    def get_prices(symbol: str, day: date, start: int, end: int, _: Who = me) -> dict:
+        """Up to an hour of stored one-second prices, to draw a finished trade."""
+        s = _stock(symbol)
+        src = next((x for x in (store, engine.live_store) if x.has(day, s.symbol)), None)
+        if src is None:
+            return {"t": [], "p": []}
+        c = src.columns(day, s.symbol)
+        m = (c["ts"] >= start) & (c["ts"] <= min(end, start + 3600))
+        return {"t": c["ts"][m].tolist(), "p": ((c["bid"][m] + c["ask"][m]) / 2).round(3).tolist()}
 
     # -- fees and weights ----------------------------------------------------------------------------------------------
 

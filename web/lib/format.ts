@@ -1,0 +1,44 @@
+const NY = "America/New_York";
+const IL = "Asia/Jerusalem";
+const cache = new Map<string, Intl.DateTimeFormat>();
+
+function fmt(zone: string, o: Intl.DateTimeFormatOptions) {
+  const k = zone + JSON.stringify(o);
+  let f = cache.get(k);
+  if (!f) cache.set(k, (f = new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", ...o })));
+  return f;
+}
+
+const HM: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit" };
+const HMS: Intl.DateTimeFormatOptions = { ...HM, second: "2-digit" };
+export const ny = (ts: number, seconds = true) => fmt(NY, seconds ? HMS : HM).format(ts * 1000);
+export const il = (ts: number) => fmt(IL, HM).format(ts * 1000);
+export const nyDay = (ts: number) => new Intl.DateTimeFormat("en-CA", { timeZone: NY }).format(ts * 1000);
+export const weekday = (ts: number) => fmt(NY, { weekday: "short", day: "numeric", month: "short" }).format(ts * 1000);
+export const hourInIsrael = (day: string, hour: string) => {
+  // The gap between the two zones is not always 7 hours, so work it out for a real day
+  const at = Date.parse(`${day}T17:00:00Z`) / 1000;
+  const gap = (Number(il(at).slice(0, 2)) - Number(ny(at, false).slice(0, 2)) + 24) % 24;
+  return `${String((Number(hour.slice(0, 2)) + gap) % 24).padStart(2, "0")}:00`;
+};
+
+/** A calendar date such as 2026-12-15, which has no time zone. */
+export const day = (d: string, year = true) =>
+  new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short", ...(year ? { year: "numeric" } : {}) }).format(new Date(`${d.slice(0, 10)}T00:00:00Z`));
+
+const minus = (s: string) => s.replace("-", "−");
+export const usd = (v: number, digits = 2) => minus(v.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: digits, maximumFractionDigits: digits }));
+export const signed = (v: number, digits = 2) => {
+  const r = Number(v.toFixed(digits));
+  return (r > 0 ? "+" : "") + usd(r === 0 ? 0 : r, digits);
+};
+export const pct = (v: number, digits = 1) => minus(`${v.toFixed(digits)}%`);
+export const signedPct = (v: number, digits = 2) => (v > 0 ? "+" : "") + pct(v, digits);
+export const num = (v: number, digits = 0) => minus(v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }));
+export const price = (v: number) => num(v, 2);
+export const count = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 1 ? one : many}`;
+export const duration = (s: number) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`);
+export const tone = (v: number) => (v > 0.004 ? "up" : v < -0.004 ? "down" : "");
+export const SETUPS: Record<string, string> = { breakout: "Breakout", pullback: "Pullback", snapback: "Snap-back", practice: "Practice", recovered: "Recovered" };
+export const COSTS: Record<string, string> = { spread: "Spread", slippage: "Slippage", commission: "Commission", clearing: "Clearing", regulatory: "Regulatory fees" };
+export const isMadeUp = (source?: string) => source === "synthetic";

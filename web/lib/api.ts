@@ -1,0 +1,50 @@
+export const ENGINE = (process.env.NEXT_PUBLIC_ENGINE_URL ?? "http://localhost:8000").replace(/\/$/, "");
+const KEY = "yaniv-session";
+
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
+export const getToken = () => (typeof window === "undefined" ? "" : localStorage.getItem(KEY) ?? "");
+export function setToken(t: string) {
+  if (t) localStorage.setItem(KEY, t); else localStorage.removeItem(KEY);
+  window.dispatchEvent(new Event("yaniv-auth"));
+}
+
+async function send(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  const token = getToken();
+  if (token) headers.set("authorization", `Bearer ${token}`);
+  if (init.body) headers.set("content-type", "application/json");
+  let r: Response;
+  try {
+    r = await fetch(ENGINE + path, { ...init, headers, cache: "no-store" });
+  } catch {
+    throw new ApiError("The engine did not answer. It may be starting up.", 0);
+  }
+  if (!r.ok) {
+    let text = `The engine answered with error ${r.status}.`;
+    try {
+      const d = (await r.json()).detail;
+      text = typeof d === "string" ? d : Array.isArray(d) ? d.map((x: { loc: string[]; msg: string }) => `${x.loc.at(-1)}: ${x.msg}`).join(". ") : text;
+    } catch { /* not JSON */ }
+    if (r.status === 401 && token) setToken("");
+    throw new ApiError(text, r.status);
+  }
+  return r;
+}
+
+export const api = {
+  get: async <T,>(path: string): Promise<T> => (await send(path)).json(),
+  post: async <T = unknown,>(path: string, body: unknown = {}): Promise<T> => (await send(path, { method: "POST", body: JSON.stringify(body) })).json(),
+  put: async <T = unknown,>(path: string, body: unknown): Promise<T> => (await send(path, { method: "PUT", body: JSON.stringify(body) })).json(),
+  del: async <T = unknown,>(path: string): Promise<T> => (await send(path, { method: "DELETE" })).json(),
+  async download(path: string, name: string) {
+    const url = URL.createObjectURL(await (await send(path)).blob());
+    const a = Object.assign(document.createElement("a"), { href: url, download: name });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
+};
+
+export const message = (e: unknown) => (e instanceof Error ? e.message : "Something went wrong.");
