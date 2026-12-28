@@ -1,0 +1,41 @@
+# One server only. Two running engines would both trade the same account.
+#   fly launch --no-deploy --copy-config      (choose your own app name)
+#   fly volumes create data --size 10 --region iad
+#   fly deploy --ha=false
+app = "change-me"
+primary_region = "iad" # Virginia, close to the US market
+kill_signal = "SIGTERM"
+kill_timeout = "30s"
+
+[env]
+  DATA_DIR = "/data"
+  AUTO_STOP = "1" # the engine stops the server itself when nothing is left to do
+
+[mounts]
+  source = "data"
+  destination = "/data"
+
+[deploy]
+  strategy = "immediate"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_start_machines = true # any visit wakes it, and so does the daily job on Vercel
+  auto_stop_machines = "off" # never let Fly stop it during the trading day because nobody is looking
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/health"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "30s"
+
+[[restart]]
+  policy = "on-failure" # restart after a crash, but stay off after a normal stop
+  retries = 10
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "2gb"
