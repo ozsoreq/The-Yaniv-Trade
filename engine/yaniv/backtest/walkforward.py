@@ -7,6 +7,7 @@ written down.
 
 from __future__ import annotations
 
+import multiprocessing
 import os
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
@@ -51,24 +52,32 @@ def workers() -> int:
     return max(1, min((os.cpu_count() or 2) - 1, 12))
 
 
+def process_pool(n: int | None = None) -> ProcessPoolExecutor:
+    """Fresh processes, because copying one that has threads (the recorder, the API) can lock up."""
+    return ProcessPoolExecutor(n or workers(), mp_context=multiprocessing.get_context("spawn"))
+
+
 def walk_forward(store: BarStore, days: list[date], settings: dict, instructions: dict, fees: dict,
                  events: list[CalendarEvent], *, train: int = 120, step: int = 20, cash: float = 10_000.0,
-                 stresses: tuple[float, ...] = (1.0, 2.0),
+                 stresses: tuple[float, ...] = (1.0, 2.0), holdout: int = GATE_UNSEEN_DAYS,
                  progress: Callable[[str], None] = lambda _: None) -> dict[float, list[DayResult]]:
     """Out-of-sample day results for each cost level.
 
-    Each day starts from the same money. That keeps days independent, so they can run in parallel.
+    Weights are refitted every `step` days on the days before, but never on the last `holdout` days,
+    so those stay completely untouched. Each day starts from the same money. That keeps days
+    independent, so they can run in parallel.
     """
     if len(days) <= train:
         raise ValueError(f"Need more than {train} days to learn from; have {len(days)}.")
     job = Job(str(store.root), tuple(store.days()), settings, instructions, tuple(events))
     out: dict[float, list[DayResult]] = {s: [] for s in stresses}
-    with ProcessPoolExecutor(workers()) as pool:
+    with process_pool() as pool:
         progress(f"Reading signals from {len(days)} days")
         samples = dict(zip(days, pool.map(_collect, [job] * len(days), days, chunksize=2), strict=True))
         plans = []
         for a in range(train, len(days), step):
-            w = fit([x for d in days[a - train:a] for x in samples[d]])
+            if a == train or a <= len(days) - holdout:
+                w = fit([x for d in days[a - train:a] for x in samples[d]])
             plans += [(d, w.table) for d in days[a:a + step]]
         for stress in stresses:
             progress(f"Trading {len(plans)} unseen days at {stress:g}× costs")

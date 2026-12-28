@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from concurrent.futures import ProcessPoolExecutor
 from datetime import date
 from typing import Any
 
 from .backtest.runner import summarize
-from .backtest.walkforward import Job, _collect, _replay, workers
+from .backtest.walkforward import Job, _collect, _replay, process_pool
 from .market.events import CalendarEvent
 from .store.db import weights as weights_table
 from .store.files import BarStore
@@ -16,6 +15,7 @@ from .store.repo import Repo
 from .strategy.fit import fit, quality
 
 UNSEEN_DAYS = 20
+MIN_TRAIN_DAYS = 40
 
 
 def retune(repo: Repo, store: BarStore, *, train_days: int = 120, events: Iterable[CalendarEvent] | None = None,
@@ -26,8 +26,8 @@ def retune(repo: Repo, store: BarStore, *, train_days: int = 120, events: Iterab
     risk limits, and never switches weights by itself.
     """
     days = store.days()
-    if len(days) < 40 + UNSEEN_DAYS:
-        raise ValueError(f"Re-tuning needs at least {40 + UNSEEN_DAYS} stored days; there are {len(days)}.")
+    if len(days) < MIN_TRAIN_DAYS + UNSEEN_DAYS:
+        raise ValueError(f"Re-tuning needs at least {MIN_TRAIN_DAYS + UNSEEN_DAYS} stored days; there are {len(days)}.")
     unseen = days[-UNSEEN_DAYS:]
     train = days[:-UNSEEN_DAYS][-train_days:]
     _, settings = repo.settings()
@@ -36,7 +36,7 @@ def retune(repo: Repo, store: BarStore, *, train_days: int = 120, events: Iterab
     fees = repo.fees()
     evs = tuple(events if events is not None else repo.events(train[0], unseen[-1]))
     job = Job(str(store.root), tuple(days), settings, instructions, evs)
-    with ProcessPoolExecutor(parallel or workers()) as pool:
+    with process_pool(parallel) as pool:
         progress(f"Reading signals from {len(train) + len(unseen)} days")
         samples: dict[date, list] = dict(zip([*train, *unseen], pool.map(_collect, [job] * (len(train) + len(unseen)), [*train, *unseen]), strict=True))
         new = fit([s for d in train for s in samples[d]])

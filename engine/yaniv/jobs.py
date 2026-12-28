@@ -121,7 +121,7 @@ def behavior(repo: Repo, store: BarStore, days: list[date]) -> dict[str, dict[st
         out[s] = {
             "days": len(days), "guide": guide, "vs_guide": follow(rets[s], rets[guide]),
             "group": STOCKS[s].group, "peers": peers,
-            "vs_group": follow(rets[s], np.nanmean([rets[p] for p in peers], axis=0)) if peers else None,
+            "vs_group": follow(rets[s], np.mean([rets[p] for p in peers], axis=0)) if peers else None,
         }
     return out
 

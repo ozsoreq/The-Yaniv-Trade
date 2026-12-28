@@ -140,8 +140,10 @@ class LiveEngine:
             await self._warm_up(trader, s)
             journal = await asyncio.to_thread(self.repo.get, f"journal:{self.mode}")
             trader.recover(journal)
-            if self.repo.get("killed") and not trader.killed:
+            if self.repo.get("killed"):
                 trader.killed, trader.halted = True, "kill switch"
+            elif trader.killed:
+                trader.rearm()  # released while the engine was down
             self._start_peak(trader)
             await self._seconds(trader, broker, s)
             if self._reload:

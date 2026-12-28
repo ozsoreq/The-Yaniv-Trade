@@ -162,7 +162,7 @@ def default_settings() -> dict:
             if setup not in s.setups:
                 o[setup] = {"enabled": False}
         doc["stocks"][s.symbol] = o
-    return doc
+    return validate(doc)
 
 
 def settings_hash(*docs: Any) -> str:
@@ -193,6 +193,8 @@ def validate(doc: dict, mode: str = "test") -> dict:
     """Return a clean copy of `doc`, or raise SettingsError. `mode` is test, paper or live."""
     if not isinstance(doc, dict) or not isinstance(doc.get("all"), dict):
         raise SettingsError("Settings are incomplete.")
+    if unknown := set(doc["all"]) - set(BY_KEY):
+        raise SettingsError(f"Unknown capability: {min(unknown)}.")
     clean: dict = {"all": {}, "stocks": {}}
     for cap in CAPABILITIES:
         given = doc["all"].get(cap.key)
