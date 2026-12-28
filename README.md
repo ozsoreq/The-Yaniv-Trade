@@ -46,7 +46,9 @@ Gate 2 also needs past Fed, inflation, jobs and earnings dates for the days it t
 
 Every limit used by the gates is in `engine/yaniv/thresholds.py`, with its reason.
 
-The download is slow on Alpaca's free plan: expect several days for two full years. You can stop it and start it again; it continues with the days that are missing.
+With Alpaca keys set, the engine loads the newest 25 trading days by itself and keeps them up to date, which is enough for replays. The gates need two years: use `yaniv download` for those.
+
+That download is slow on Alpaca's free plan: expect several days for two full years. You can stop it and start it again; it continues with the days that are missing.
 
 ## Commands
 

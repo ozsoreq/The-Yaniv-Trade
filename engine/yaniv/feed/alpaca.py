@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime
@@ -26,6 +27,7 @@ log = logging.getLogger(__name__)
 BASE = "https://data.alpaca.markets"
 PER_MINUTE = 190  # the free plan allows 200
 PAGE = 10_000
+RAW_FREE_BYTES = 2 * 1024**3  # raw events are a spare copy, so a small disk goes without them
 QUOTE_STEP_S = 0.1  # the live feed sends at most one quote per stock in this time, so past quotes are thinned alike
 SHARES_SINCE = date(2025, 11, 3)  # quote sizes were in lots of 100 before this date
 # Sale conditions that do not reflect the current price: average-price, late, prior-reference,
@@ -95,8 +97,8 @@ class AlpacaHistory:
                 return out
             params["page_token"] = d["next_page_token"]
 
-    async def build_day(self, day: date, symbol: str, extended: bool = False) -> tuple[list[tuple[int, Sec]], dict[str, dict[str, list]]]:
-        """One stock-day of one-second bars, plus the raw rows."""
+    async def build_day(self, day: date, symbol: str, extended: bool = False, keep_raw: bool = True) -> tuple[list[tuple[int, Sec]], dict[str, dict[str, list]]]:
+        """One stock-day of one-second bars, plus the raw rows if they are to be kept."""
         s = session(day)
         start, end = (s.open_ts - 5400, s.close_ts + 7200) if extended else (s.open_ts, s.close_ts)
         lot = 1 if day >= SHARES_SINCE else 100
@@ -111,10 +113,11 @@ class AlpacaHistory:
                 keep = raw[kind]
                 for r in page:
                     t = parse_ts(r["t"], base)
-                    keep["t"].append(t)
-                    for k in keep:
-                        if k != "t":
-                            keep[k].append(float(r[k]))
+                    if keep_raw:
+                        keep["t"].append(t)
+                        for k in keep:
+                            if k != "t":
+                                keep[k].append(float(r[k]))
                     yield t, r
 
         quotes, trades = thin(rows("quotes", start - 60)), rows("trades", start)
@@ -136,7 +139,7 @@ class AlpacaHistory:
         return out, raw
 
     async def download(self, store: BarStore, days: list[date], *, symbols: tuple[str, ...] = ALL_SYMBOLS, today: date,
-                       extended: bool = False, parallel: int = 4, on_done=None) -> int:
+                       extended: bool = False, keep_raw: bool = True, parallel: int = 4, on_done=None) -> int:
         """Fetch every missing stock-day. Stop it any time; it continues where it left off."""
         todo = [(d, s) for d in days for s in symbols if not store.has(d, s)]
         gate = asyncio.Semaphore(parallel)
@@ -145,12 +148,13 @@ class AlpacaHistory:
         async def one(d: date, s: str) -> None:
             nonlocal done
             async with gate:
-                bars, raw = await self.build_day(d, s, extended)
+                raw_too = keep_raw and (today - d).days <= RAW_DAYS and shutil.disk_usage(store.root).free > RAW_FREE_BYTES
+                bars, raw = await self.build_day(d, s, extended, raw_too)
                 if not bars:
                     log.warning("%s %s: no data", d, s)
                     return
                 await asyncio.to_thread(store.write, d, s, bars, "alpaca")
-                if (today - d).days <= RAW_DAYS:
+                if raw_too:
                     for kind, cols in raw.items():
                         await asyncio.to_thread(store.write_raw, d, s, kind, cols)
                 done += 1

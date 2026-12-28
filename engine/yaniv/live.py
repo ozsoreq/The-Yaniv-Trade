@@ -23,6 +23,7 @@ from .clock import Session, is_trading_day, next_trading_day, ny_datetime, ny_to
 from .config import Config
 from .costs import FeeTable
 from .feed.dxlink import DxLinkFeed
+from .history import History
 from .market.events import session_blocks
 from .market.profiles import Profile
 from .model import Sec
@@ -73,6 +74,7 @@ class LiveEngine:
         self.now = now
         self.recorder = Recorder(repo)
         self.runs = RunManager(repo, store, publish)
+        self.history = History(cfg, store, self._refresh_profiles)
         self.tasty = TastyClient(cfg.tasty_secret, cfg.tasty_refresh) if cfg.has_broker else None
         self._feed_factory = feed_factory or (self._dxlink if self.tasty else None)
         self.mode: str = repo.get("mode", "paper")
@@ -124,9 +126,11 @@ class LiveEngine:
                     s = session(today)
                     if s.open_ts - EARLY_S <= now < s.close_ts and self._feed_factory:
                         self.problem = None
+                        await self.history.pause()
                         await self._session(s)
                         continue
                 await self._jobs(today, now)
+                await self.history.keep_up(today)
                 self._maybe_stop(now)
             except asyncio.CancelledError:
                 raise
@@ -435,6 +439,7 @@ class LiveEngine:
         if in_session:
             return
         if await asyncio.to_thread(self.repo.get, "jobs_after_close") != last.isoformat():
+            await self.history.pause()
             self.job = "Daily refresh"
             try:
                 await after_close(self, last)
@@ -445,6 +450,7 @@ class LiveEngine:
             return
         (_, settings), done = await asyncio.to_thread(lambda: (self.repo.settings(), self.repo.get("jobs_saturday")))
         if settings["all"]["weekly_retune"]["enabled"] and done != today.isoformat():
+            await self.history.pause()
             self.job = "Weekly re-tuning"
             try:
                 await saturday(self, int(settings["all"]["weekly_retune"]["train_days"]))
@@ -452,9 +458,14 @@ class LiveEngine:
                 await asyncio.to_thread(self.repo.set, "jobs_saturday", today.isoformat())
                 self.job = None
 
+    def _refresh_profiles(self) -> None:
+        from .jobs import refresh_profiles
+
+        refresh_profiles(self.repo, self.store)
+
     def _maybe_stop(self, now: float) -> None:
         """On a server that bills by the hour, stop when there is nothing to do."""
-        if self.viewers() or self.runs.active or self.job:
+        if self.viewers() or self.runs.active or self.job or self.history.active:
             self.last_used = time.monotonic()
         today = ny_datetime(now).date()
         s = session(today) if is_trading_day(today) else None
@@ -683,6 +694,7 @@ class LiveEngine:
             self.runs.frame(ts, rows[ts], warm=True, only=run_id)
 
     async def close(self) -> None:
+        await self.history.pause()
         await self.runs.stop_all()
         if self.day and self.buffer:
             await asyncio.to_thread(self._checkpoint, self.day)

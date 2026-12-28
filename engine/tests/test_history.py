@@ -1,0 +1,116 @@
+"""Past prices that load by themselves."""
+
+import asyncio
+import json
+import shutil
+import sys
+from datetime import date
+
+import httpx
+import pytest
+from test_sources import fake_alpaca
+
+from yaniv.clock import trading_days
+from yaniv.config import Config
+from yaniv.feed.alpaca import AlpacaHistory
+from yaniv.history import KEEP_DAYS, History, fetch
+from yaniv.store.files import BarStore
+from yaniv.universe import ALL_SYMBOLS
+
+TODAY = date(2026, 12, 28)
+
+
+def keys(tmp_path) -> Config:
+    return Config(data_dir=tmp_path, alpaca_key="k", alpaca_secret="s")
+
+
+def says(*lines: dict, wait: bool = False) -> list[str]:
+    """A stand-in for the download process."""
+    code = "".join(f"print({json.dumps(json.dumps(x))}, flush=True);" for x in lines)
+    return [sys.executable, "-c", code + ("import time; time.sleep(60)" if wait else "")]
+
+
+def filled(tmp_path, store, days, source="alpaca") -> BarStore:
+    """Made-up bars under other dates."""
+    out = BarStore(tmp_path / "real")
+    first = store.path(store.days()[0], "SPY").parent
+    for d in days:
+        shutil.copytree(first, out.path(d, "SPY").parent)
+        if source == "alpaca":
+            out.write(d, "SPY", list(store.load(store.days()[0], ("SPY",))["SPY"].items())[:10], source)
+    return out
+
+
+async def test_an_empty_engine_starts_loading_by_itself(tmp_path):
+    done = []
+    h = History(keys(tmp_path), BarStore(tmp_path), lambda: done.append(1), says({"left": 5400}, {"done": True}))
+    assert len(h.missing(TODAY)) == KEEP_DAYS and h.missing(TODAY)[0] == date(2026, 12, 24)
+    await h.keep_up(TODAY)
+    assert h.active and h.view()["loading"]
+    await h._task
+    assert done == [1] and h.error is None and h.minutes_left == 90
+    await h.keep_up(TODAY)
+    assert not h.active, "days that Alpaca does not have are asked for once a day only"
+    await h.keep_up(date(2026, 12, 29))
+    assert h.active
+    await h.pause()
+
+
+async def test_without_keys_or_with_made_up_prices_nothing_is_loaded(tmp_path, store):
+    for h in (History(Config(data_dir=tmp_path), BarStore(tmp_path), lambda: None), History(keys(tmp_path), store, lambda: None)):
+        await h.keep_up(TODAY)
+        assert not h.active and not h.view()["on"]
+
+
+async def test_only_missing_days_are_loaded(tmp_path, store):
+    real = filled(tmp_path, store, trading_days(date(2026, 12, 21), date(2026, 12, 24)))
+    h = History(keys(tmp_path), real, lambda: None)
+    assert h.missing(TODAY)[0] == date(2026, 12, 18) and len(h.missing(TODAY)) == KEEP_DAYS - 4
+    assert h.view()["on"] and h.view()["stored"] == 4
+
+
+async def test_a_pause_ends_the_process_and_it_can_start_again(tmp_path):
+    h = History(keys(tmp_path), BarStore(tmp_path), lambda: None, says({"left": 60}, wait=True))
+    await h.keep_up(TODAY)
+    while h.minutes_left is None:
+        await asyncio.sleep(0.01)
+    proc = h._proc
+    await h.pause()
+    assert proc.returncode is not None and not h.active
+    await h.keep_up(TODAY)
+    assert h.active
+    await h.pause()
+
+
+@pytest.mark.parametrize("lines", [[{"error": "No."}], []])
+async def test_a_failure_is_shown_and_not_repeated_at_once(tmp_path, lines):
+    h = History(keys(tmp_path), BarStore(tmp_path), lambda: None, says(*lines))
+    await h.keep_up(TODAY)
+    await h._task
+    assert h.view()["error"] == (lines[0]["error"] if lines else "The download stopped unexpectedly.")
+    await h.keep_up(TODAY)
+    assert not h.active
+
+
+async def test_the_download_reports_refused_keys_and_keeps_no_raw_events(tmp_path):
+    out: list[dict] = []
+    say = lambda **m: out.append(m)  # noqa: E731
+    refused = AlpacaHistory("k", "s", httpx.MockTransport(lambda r: httpx.Response(403, text="no")), per_minute=100_000)
+    await fetch(refused, BarStore(tmp_path), TODAY, [date(2026, 12, 24)], say)
+    assert "did not accept the keys" in out[-1]["error"]
+
+    good = fake_alpaca()
+    pages = good.pages
+    good.pages = lambda kind, symbol, start, end: pages(kind, "NVDA", start, end)
+    await fetch(good, BarStore(tmp_path), date(2027, 1, 12), [date(2027, 1, 11)], say)
+    assert out[-1] == {"done": True} and BarStore(tmp_path).days() == [date(2027, 1, 11)]
+    assert sum("left" in m for m in out) == len(ALL_SYMBOLS)
+    assert not (tmp_path / "raw").exists()
+
+
+async def test_the_real_process_starts(tmp_path, monkeypatch):
+    """`python -m yaniv.history` reads its days and says when it is done."""
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    h = History(keys(tmp_path), BarStore(tmp_path), lambda: None)
+    await h._run(TODAY, [])
+    assert h.error is None and h._finished == TODAY

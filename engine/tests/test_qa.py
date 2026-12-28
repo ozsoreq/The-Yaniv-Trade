@@ -380,3 +380,28 @@ def test_q13_refresh_says_what_it_skipped(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(fx, "usd_ils", none)
     cli.refresh(argparse.Namespace(fx_days=1), replace(Config(), data_dir=tmp_path, database_url="", sec_user_agent=""))
     assert "companies: done" not in capsys.readouterr().out
+
+
+async def test_a_page_opened_late_gets_every_trade_of_a_running_test():
+    """The performance panel adds up all trades, also those that the log no longer holds."""
+    from types import SimpleNamespace
+
+    from yaniv.testlab.manager import Run
+
+    async def lines():
+        for i in range(500):
+            yield json.dumps({"t": "trade", "r": {"id": i, "net": 1.0}})
+            yield json.dumps({"t": "decision", "r": {"id": i}})
+
+    class Proc(SimpleNamespace):
+        async def wait(self):
+            seen.update(run.snapshot())
+
+    seen: dict = {}
+    run = Run("r", {"kind": "replay"}, Proc(stdout=lines()))
+    repo = SimpleNamespace(finish_run=lambda *a: None)
+    m = RunManager(repo, None, lambda c, msg: None)
+    m.active["r"] = run
+    await m._relay(run)
+    assert [t["id"] for t in seen["trades"]] == list(range(500))
+    assert len(seen["log"]) == 400

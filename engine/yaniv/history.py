@@ -1,0 +1,151 @@
+"""Keeps the last weeks of past prices stored, so that a new engine can replay days without any command.
+
+It starts by itself once the Alpaca keys are set. The download runs in a process of its own, which cannot slow
+down or bring down trading, and is paused whenever the engine trades or does its evening work. Files are complete
+or absent, so a pause loses only the stock-days that were under way.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import shutil
+import sys
+import time
+from collections.abc import Callable
+from datetime import date
+from typing import Any
+
+from .clock import previous_trading_day
+from .config import Config
+from .feed.alpaca import AlpacaHistory
+from .market.profiles import MIN_DAYS
+from .store.files import R2, BarStore
+from .universe import ALL_SYMBOLS
+
+log = logging.getLogger(__name__)
+KEEP_DAYS = 25  # five to learn what is normal, and about a month to replay
+RETRY_S = 900
+FREE_BYTES = 300 * 1024 * 1024  # leave this much of the disk alone
+
+
+class History:
+    def __init__(self, cfg: Config, store: BarStore, on_done: Callable[[], Any], command: list[str] | None = None):
+        self.cfg, self.store, self.on_done = cfg, store, on_done
+        self.command = command or [sys.executable, "-m", "yaniv.history"]
+        self.error: str | None = None
+        self.minutes_left: int | None = None
+        self._task: asyncio.Task | None = None
+        self._proc: asyncio.subprocess.Process | None = None
+        self._not_before = 0.0
+        self._finished: date | None = None  # asked for everything up to this day; days that Alpaca lacks are not asked for again
+
+    @property
+    def active(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    def wanted(self, today: date) -> list[date]:
+        """The newest trading days, newest first."""
+        out = [previous_trading_day(today)]
+        while len(out) < KEEP_DAYS:
+            out.append(previous_trading_day(out[-1]))
+        return out
+
+    def missing(self, today: date) -> list[date]:
+        have = set(self.store.days())
+        return [d for d in self.wanted(today) if d not in have]
+
+    def view(self) -> dict[str, Any]:
+        """For the Test screen."""
+        days = self.store.days()
+        return {"on": self.cfg.has_alpaca and not self._made_up(days), "loading": self.active, "error": self.error, "stored": len(days),
+                "wanted": KEEP_DAYS, "first_replay": MIN_DAYS + 1, "minutes_left": self.minutes_left if self.active else None}
+
+    def _made_up(self, days: list[date]) -> bool:
+        return bool(days) and self.store.source(days[-1]) == "synthetic"
+
+    async def keep_up(self, today: date) -> None:
+        """Start the download if days are missing. Called again and again; it returns at once."""
+        if not self.cfg.has_alpaca or self.active or self._finished == today or time.monotonic() < self._not_before:
+            return
+        if self._made_up(await asyncio.to_thread(self.store.days)):
+            return
+        if todo := await asyncio.to_thread(self.missing, today):
+            self._task = asyncio.create_task(self._run(today, todo))
+        else:
+            self._finished = today
+
+    async def pause(self) -> None:
+        if self._task:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+            self._task = None
+
+    async def _run(self, today: date, todo: list[date]) -> None:
+        self.minutes_left = None
+        said: dict[str, Any] = {}
+        try:
+            self._proc = p = await asyncio.create_subprocess_exec(
+                *self.command, today.isoformat(), *(d.isoformat() for d in todo), stdout=asyncio.subprocess.PIPE)
+            assert p.stdout is not None
+            async for line in p.stdout:
+                said = json.loads(line)
+                if "left" in said:
+                    self.error, self.minutes_left = None, max(1, round(said["left"] / 60))
+            await p.wait()
+            if said.get("done"):
+                self.error, self._finished = None, today
+                await asyncio.to_thread(self.on_done)
+            else:
+                self._failed(said.get("error") or "The download stopped unexpectedly.")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.exception("the download of past prices failed")
+            self._failed(f"The download stopped ({type(e).__name__}).")
+        finally:
+            if self._proc and self._proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    self._proc.kill()
+                await self._proc.wait()
+            self._proc = None
+
+    def _failed(self, why: str) -> None:
+        log.warning("past prices: %s", why)
+        self.error, self._not_before = why, time.monotonic() + RETRY_S
+
+
+async def fetch(alpaca: AlpacaHistory, store: BarStore, today: date, days: list[date], say: Callable[..., None]) -> None:
+    """Day after day, so that each one can be used as soon as it is in."""
+    total = sum(not store.has(d, s) for d in days for s in ALL_SYMBOLS)
+    t0, before = time.monotonic(), 0
+
+    def show(_d, _s, done, *_):
+        n = before + done
+        say(left=(time.monotonic() - t0) / n * (total - n))
+
+    try:
+        for d in days:
+            if shutil.disk_usage(store.root).free < FREE_BYTES:
+                return say(error="The engine's disk is almost full, so no more days were loaded.")
+            before += await alpaca.download(store, [d], today=today, keep_raw=False, on_done=show)
+        say(done=True)
+    except* PermissionError:
+        say(error="Alpaca did not accept the keys. Check ALPACA_KEY_ID and ALPACA_SECRET_KEY in the engine's secrets.")
+    except* Exception as e:
+        logging.getLogger(__name__).exception("download failed")
+        say(error=f"The download stopped ({type(e.exceptions[0]).__name__}). It is tried again in a few minutes.")
+
+
+def main() -> None:
+    cfg = Config()
+    today, *days = map(date.fromisoformat, sys.argv[1:])
+    remote = R2(cfg.r2_endpoint, cfg.r2_bucket, cfg.r2_key, cfg.r2_secret) if cfg.r2_endpoint and cfg.r2_bucket else None
+    asyncio.run(fetch(AlpacaHistory(cfg.alpaca_key, cfg.alpaca_secret), BarStore(cfg.data_dir, remote), today, days,
+                      lambda **m: print(json.dumps(m), flush=True)))
+
+
+if __name__ == "__main__":
+    main()

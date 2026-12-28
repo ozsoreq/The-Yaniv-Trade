@@ -566,7 +566,7 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
         days = store.days()
         usable = days[5:]
         return {"days": [d.isoformat() for d in usable], "sources": {d.isoformat(): store.source(d) for d in usable[-120:]},
-                "drills": describe_drills(), "live_prices": engine.live_day() is not None, "drill_state": repo.get("drills", {})}
+                "history": engine.history.view(), "drills": describe_drills(), "live_prices": engine.live_day() is not None, "drill_state": repo.get("drills", {})}
 
     @app.get("/tests")
     def list_tests(_: Who = me) -> list[dict]:
