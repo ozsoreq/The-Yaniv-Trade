@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import os
+import time
 from datetime import date
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, text
+from sqlalchemy.exc import OperationalError
 
 from yaniv import results
 from yaniv.capabilities import default_settings
@@ -90,3 +92,28 @@ def test_earnings_confirmation_replaces_the_estimate(repo):
     e = [r for r in repo.earnings("NVDA") if r["day"] == date(2027, 2, 24)]
     assert e[0]["confirmed"] and e[0]["time"] == "16:20"
     assert not [r for r in repo.earnings("NVDA") if not r["confirmed"] and r["day"] <= date(2027, 3, 15) and r["day"] >= date(2027, 2, 1)]
+
+
+def test_only_one_engine_holds_the_live_account(repo):
+    a, b = db.OneEngine(repo.engine), db.OneEngine(repo.engine)
+    assert a.take() and a.take() and a.held()
+    assert not b.take()
+    a.release()
+    assert b.take() and not a.take()
+    if repo.engine.dialect.name == "postgresql":
+        # The server ends the connection: the lock is gone, and that must be noticed
+        with repo.engine.begin() as c:
+            c.execute(text("SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory'"))
+        assert not b.held()
+        assert a.take() and not b.take()
+    a.release()
+    b.release()
+
+
+def test_a_slow_database_gives_up(repo):
+    if repo.engine.dialect.name != "postgresql":
+        return
+    t = time.monotonic()
+    with pytest.raises(OperationalError), repo.engine.connect() as c:
+        c.execute(text("SELECT pg_sleep(20)"))
+    assert time.monotonic() - t < db.ANSWER_S + 2

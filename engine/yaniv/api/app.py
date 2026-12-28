@@ -285,8 +285,7 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
 
     @app.get("/status")
     def status(_: Who = me) -> dict:
-        today = [d for d in repo.daily(engine.mode, ny_today())]
-        return {**engine.status(), "today": today[0] if today else None, "version": __version__}
+        return {**engine.status(), "version": __version__}
 
     # The kill switch runs on the event loop itself and needs neither the database nor a free thread
     @app.post("/kill")
@@ -381,7 +380,7 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
                 raise EngineError("The settings changed since you opened this page. Reload it and try again.")
             clean = engine.check_settings(body.doc, body.confirm)
             changes = diff_settings(old, clean)
-            if not changes:
+            if not changes and clean == old:  # a stock's own value may equal the one for all stocks, and is still a choice
                 return {"version": v, "changes": []}
             new = repo.add_version(db.capabilities, clean, body.note)
             repo.audit(who, "capabilities changed", {"from": v, "to": new, "changes": changes})
@@ -483,7 +482,7 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
     def delete_event(row_id: RowId, who: Who = me) -> dict:
         with changing:
             repo.delete_calendar(row_id)
-            repo.audit(who, "event deleted", {"id": row_id})
+            repo.audit(who, "event deleted", {"event": row_id})
             engine.apply_settings()
             return {"ok": True}
 
@@ -601,7 +600,9 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
 
     @app.get("/tests/{run_id}")
     def get_test(run_id: str, _: Who = me) -> dict:
-        return _run(run_id)
+        r = _run(run_id)
+        two = [v["settings"] for v in r["config"].get("variants") or []]
+        return {**r, "differences": diff_settings(*two) if len(two) == 2 else []}
 
     @app.delete("/tests/{run_id}")
     def delete_test(run_id: str, who: Who = me) -> dict:
@@ -609,7 +610,7 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
             raise EngineError("Stop the test first.")
         _run(run_id)
         repo.delete_run(run_id)
-        repo.audit(who, "test deleted", {"id": run_id})
+        repo.audit(who, "test deleted", {"test": run_id})
         return {"ok": True}
 
     @app.post("/tests/{run_id}/command")

@@ -121,9 +121,18 @@ class Worker:
             self.last_tick = now
             # A long stretch at full speed would send more points than anyone can see
             px = self.hist if lab.ts - self.hist_from <= 120 else {}
-            send("tick", view={**lab.trader.view(), "crashed": lab.crashed, "db_ok": lab.db_up}, t0=self.hist_from, px=px,
+            send("tick", view={**lab.trader.view(), "pnl": self._own_pnl(lab.trader), "crashed": lab.crashed, "db_ok": lab.db_up}, t0=self.hist_from, px=px,
                  speed=self.speed, paused=self.paused, drill=lab.drills[0].label if lab.drills else None)
             self.hist, self.hist_from = {}, 0
+
+    @staticmethod
+    def _own_pnl(tr: Trader) -> float:
+        """The day's profit without the practice emergencies, which the results leave out too."""
+        total = sum(r["net"] for r in tr.closed if r["setup"] != PRACTICE)
+        for t in tr.trades.values():
+            if t.setup != PRACTICE and (s := tr.states[t.symbol].sec):
+                total += t.net() + t.unrealized(s.bid, s.ask)
+        return round(total, 2)
 
     # -- kinds of run ----------------------------------------------------------------------------------
 
@@ -149,8 +158,9 @@ class Worker:
         if tr.trades:
             tr.close_out("could not be closed" if self.lab.ts >= tr.end_ts - 1 else "test ended")
         end = self.lab.broker.equity()
-        self.days.append(DayResult(day, start, end, list(tr.closed), tr.skipped, tr.halted))
-        send("day", day=day, net=round(end - start, 2), trades=len(tr.closed), halted=tr.halted, done=len(self.days))
+        halted = "daily loss limit, in a practice emergency" if tr.stopped and self.lab.practice_loss else tr.halted
+        self.days.append(DayResult(day, start, end, list(tr.closed), tr.skipped, halted))
+        send("day", day=day, net=round(end - start, 2), trades=len(tr.closed), halted=halted, done=len(self.days))
         return end
 
     def replay(self) -> None:

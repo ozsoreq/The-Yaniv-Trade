@@ -31,7 +31,7 @@ from sqlalchemy import (
     make_url,
     text,
 )
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
 
 meta = MetaData()
@@ -263,14 +263,14 @@ class OneEngine:
         if self._pg:
             try:
                 self._held.execute(text("SELECT 1"))
-            except DBAPIError:
+            except SQLAlchemyError:
                 return False
         return True
 
     def release(self) -> None:
         held, self._held = self._held, None
         if held is not None:
-            with contextlib.suppress(DBAPIError):
+            with contextlib.suppress(SQLAlchemyError):
                 held.close()
 
 

@@ -217,7 +217,7 @@ class Trader:
             limit = ALWAYS_ON.daily_loss_pct / 100 * self.day_start_equity
             if self.day_pnl() <= -limit:
                 self.stopped = "daily loss limit reached"
-                self._note("daily_loss", f"Down {-self.day_pnl():,.2f} dollars today. Everything is being closed and trading stops until tomorrow.", alert=True)
+                self._note("daily_loss", f"Down ${-self.day_pnl():,.2f} today. Everything is being closed and trading stops until tomorrow.", alert=True)
         if self.halted:
             self._close_all(self.halted)
 

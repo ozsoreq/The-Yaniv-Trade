@@ -13,6 +13,8 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol, TypeVar
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from . import gates
 from .broker.sim import SimBroker
 from .broker.tastytrade import TastyBroker, TastyClient
@@ -88,6 +90,7 @@ class LiveEngine:
         self._reload = False
         self.killed = bool(repo.get("killed"))  # known here first, so that no database is needed to stay stopped
         self._kills = 0
+        self._known: dict[str, Any] = {"trial": {}, "weights": None, "live_cap": None, "stop_loss_off": [], "not_as_tested": [], "today": None}
         self.one_engine = db.OneEngine(repo.engine)
         self.changing = threading.Lock()  # held by a request while it checks, saves and applies a change
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -631,19 +634,31 @@ class LiveEngine:
                 why = "No live prices. Connect a tastytrade account to the engine to run Paper and Live."
             elif now < s.open_ts:
                 why = "The market is closed."
-        _, info = self.repo.active_weights()
-        _, settings = self.repo.settings()
+        db_ok = self.recorder.ok
+        try:
+            self._known = self._from_records()
+        except SQLAlchemyError:
+            db_ok = False  # show what was known last, so the page can say what is wrong
         return {
             "mode": self.mode, "running": self.trader is not None, "why_not": why, "job": self.job,
             "next_open": s.open_ts, "next_close": s.close_ts, "early_close": s.is_early_close, "now": int(now),
-            "killed": self.killed, "trial": {k: v for k, v in (self.repo.get("trial") or {}).items() if k != "fees"},
+            "killed": self.killed,
             "feed": {"connected": bool(self.feed and self.feed.connected), "delayed": bool(self.feed and self.feed.delayed),
                      "error": self.feed.error if self.feed else None},
-            "connections": self.cfg.connections(), "db_ok": self.recorder.ok, "records_waiting": self.recorder.waiting,
+            "connections": self.cfg.connections(), "db_ok": db_ok, "records_waiting": self.recorder.waiting,
             "speed": {"slowest_ms": round(self.slowest_ms, 1), "behind_s": self.behind},
+            **self._known,
+        }
+
+    def _from_records(self) -> dict[str, Any]:
+        _, info = self.repo.active_weights()
+        _, settings = self.repo.settings()
+        return {
+            "trial": {k: v for k, v in (self.repo.get("trial") or {}).items() if k != "fees"},
             "weights": {"version": info["version"], "kind": (info["metrics"] or {}).get("kind", "fitted")},
             "live_cap": self.repo.get("live_cap"), "stop_loss_off": stop_loss_off(settings),
             "not_as_tested": gates.differences(self.repo) if self.mode == "live" else [],
+            "today": next(iter(self.repo.daily(self.mode, ny_today())), None),
         }
 
     def snapshot(self) -> dict[str, Any]:

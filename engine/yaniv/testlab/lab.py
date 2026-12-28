@@ -30,6 +30,7 @@ class LabEngine:
         self.feed_up = True
         self.crashed = False
         self.shock = 1.0
+        self.practice_loss = 0.0  # made up by the daily-loss emergency
         self.drills: list[Drill] = []
         self.drill_results: list[dict[str, Any]] = []
         self.trader = make_trader(broker, self.emit)
@@ -227,7 +228,8 @@ class PriceDrop(Drill):
             done = [r for r in self.lab.trader.closed if r["id"] in self.stops]
             worst = max((r["stop"] - r["exit_price"]) / r["stop"] * 100 for r in done)
             loss = sum(r["net"] for r in done)
-            self.finish(True, f"All {len(done)} long positions were closed. They sold up to {worst:.1f}% below their stop price, for {loss:+,.2f} dollars.")
+            self.finish(True, f"{'The long position was' if len(done) == 1 else f'All {len(done)} long positions were'} closed, up to {worst:.1f}% below the "
+                              f"stop price. {'Loss' if loss < 0 else 'Profit'}: ${abs(loss):,.2f}.")
 
 
 class DailyLoss(Drill):
@@ -239,6 +241,7 @@ class DailyLoss(Drill):
         gap = t.day_pnl() + ALWAYS_ON.daily_loss_pct / 100 * t.day_start_equity + 0.01
         t.realized -= gap
         self.lab.broker.cash -= gap
+        self.lab.practice_loss += gap
 
     def watch(self) -> None:
         t = self.lab.trader
@@ -370,7 +373,7 @@ class KillSwitch(Drill):
             return
         sent = self.lab.broker.sent
         refused = self.lab.practice_entry() is None and self.lab.broker.sent == sent
-        self.finish(refused, f"Everything was closed within {self.elapsed} seconds and a new order was refused.")
+        self.finish(refused, f"Everything was closed within {self.elapsed} second{'' if self.elapsed == 1 else 's'} and a new order was refused.")
         self.lab.trader.rearm()
 
 

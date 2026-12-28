@@ -23,6 +23,7 @@ import time
 from datetime import date
 
 import uvicorn
+from conftest import pass_gates
 
 from yaniv import live
 from yaniv.api import app as api
@@ -92,7 +93,7 @@ def build(day: date, at: str, speed: float, *, gates: bool = False, pretend_live
     engine, repo = app.state.engine, app.state.repo
     repo.set("jobs_after_close", today().isoformat())  # no evening jobs
     if gates or pretend_live:
-        repo.set("gates", {str(n): {"passed": True, "checks": [], "at": None} for n in (1, 2, 3, 4)})
+        pass_gates(repo)
     if pretend_live:
         engine.mode = "live"
         repo.set("mode", "live")
