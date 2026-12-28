@@ -1,0 +1,735 @@
+"""The trading engine's core: what happens every second.
+
+One `Trader` runs one session. It is plain synchronous code with no clock, network or database of
+its own, so exactly the same object runs in history tests, in the Test tab, in Paper and in Live.
+
+    driver, each second:  broker.on_second(...)   (pretend broker only)
+                          trader.on_second(ts, secs)
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections import Counter
+from collections.abc import Callable
+from typing import Any
+
+from .broker.base import Broker
+from .capabilities import Rules
+from .clock import Session, iso_utc
+from .costs import FeeTable
+from .market.events import Window, active_block
+from .market.profiles import Profile
+from .market.regime import UNKNOWN, WILD, MarketMode
+from .market.signals import SymbolState
+from .model import LONG, BrokerEvent, BrokerPosition, EntryOrder, Fill, Sec, Trade
+from .risk import ALWAYS_ON, RiskGate
+from .strategy.model import Weights, features
+from .strategy.setups import Candidate, find, instruction_veto
+from .universe import GUIDES, SETUP_LABELS, STOCKS
+
+EDGE_MULTIPLE = 3.0  # expected move must be at least this many times the full cost
+FEED_SILENT_S = 2
+FEED_LOST_S = 10
+ENTRY_TIMEOUT_S = 3
+REPLY_TIMEOUT_S = 2
+EXIT_RETRY_S = 5
+STOP_BACKUP_S = 3
+MAX_LOOKUPS = 5
+DECISION_REPEAT_S = 10
+
+Emit = Callable[[str, dict[str, Any]], None]
+
+
+def _nothing(kind: str, record: dict[str, Any]) -> None:
+    pass
+
+
+class Trader:
+    def __init__(
+        self,
+        *,
+        session: Session,
+        broker: Broker,
+        rules: dict[str, Rules],
+        profiles: dict[str, Profile],
+        weights: Weights,
+        fees: FeeTable,
+        blocks: dict[str, list[Window]] | None = None,
+        symbols: tuple[str, ...] | None = None,
+        mode: str = "test",
+        versions: tuple[int, int] = (0, 0),
+        position_cap_usd: float | None = None,
+        emit: Emit = _nothing,
+        id_factory: Callable[[], str] | None = None,
+    ):
+        self.session = session
+        self.broker = broker
+        self.fees = fees
+        self.weights = weights
+        self.mode = mode
+        self.versions = versions
+        self.emit = emit
+        self.blocks = blocks or {}
+        self.profiles = profiles
+        self.symbols = tuple(symbols or STOCKS)
+        self.risk = RiskGate(live=mode == "live", position_cap_usd=position_cap_usd)
+        self._new_id = id_factory or (lambda: uuid.uuid4().hex[:16])
+
+        self.rules = rules
+        self.next_rules: dict[str, Rules] | None = None
+        self.extended = any(rules[s].on("extended_hours") for s in self.symbols)
+        self.start_ts = session.open_ts - 5400 if self.extended else session.open_ts
+        self.end_ts = session.close_ts + 7200 if self.extended else session.close_ts
+        offset = session.open_ts - self.start_ts
+        self.states = {
+            s: SymbolState(s, profiles.get(s), offset=offset,
+                           window=int(rules[s].get("breakout", "window_minutes") * 60) if s in rules else 300)
+            for s in (*STOCKS, *GUIDES)
+        }
+        strength = rules[self.symbols[0]].get("market_filter", "trend_strength")
+        self.market = MarketMode(("QQQ", "SPY"), strength)
+        self.bank_market = MarketMode(("KBE", "SPY"), strength)
+
+        self.ts = 0
+        self.feed_ts = 0  # last second in which any price arrived
+        self.trades: dict[str, Trade] = {}  # open or pending
+        self.trade_rules: dict[str, Rules] = {}
+        self.closed: list[dict[str, Any]] = []
+        self.day_start_equity = broker.equity()
+        self.entries_today = 0
+        self.realized = 0.0
+        self.loss_streak: Counter[str] = Counter()
+        self.paused_until: dict[str, int] = {}
+        self.foreign: dict[str, str] = {}  # stocks with shares we did not buy
+        self.halted: str | None = None  # why trading is over for the day
+        self.killed = False
+        self.db_ok = True
+        self.status: dict[str, str] = {}  # why each stock is not being traded now
+        self.skipped: Counter[str] = Counter()
+        self._said: dict[tuple[str, str], int] = {}
+        self._feed_alerted = False
+        self._events_seen: Counter[str] = Counter()  # what the safety limits did, for the drills
+
+    # ------------------------------------------------------------------------------------------
+    # The loop
+    # ------------------------------------------------------------------------------------------
+
+    def warm(self, ts: int, secs: dict[str, Sec]) -> None:
+        """Take in a second that has already passed: signals are updated, nothing is traded."""
+        self.ts = ts
+        if secs:
+            self.feed_ts = ts
+        self._update_signals(ts, secs)
+        self.market.update(self.states)
+        self.bank_market.update(self.states)
+
+    def on_second(self, ts: int, secs: dict[str, Sec]) -> None:
+        self.ts = ts
+        # 1. Update bars and signals
+        if secs:
+            self.feed_ts = ts
+            if self._feed_alerted:
+                self._feed_alerted = False
+                self._note("feed_back", "Prices are arriving again.")
+        elif not self.feed_ts:
+            self.feed_ts = ts
+        self._update_signals(ts, secs)
+
+        # 2. Classify the market
+        self.market.update(self.states)
+        self.bank_market.update(self.states)
+
+        # Hear from the broker, then look after what is open before considering anything new
+        for e in self.broker.drain():
+            self._on_broker_event(e)
+        self._check_limits()
+        for t in list(self.trades.values()):
+            self._manage(t)
+        if self.next_rules is not None:
+            self.rules, self.next_rules = self.next_rules, None
+        if secs:
+            self._consider_entries()
+
+    def _update_signals(self, ts: int, secs: dict[str, Sec]) -> None:
+        i = ts - self.start_ts
+        for sym, sec in secs.items():
+            st = self.states.get(sym)
+            if st is None:
+                continue
+            st.update(i, sec)
+            if st.usable:
+                st.compute()
+        for sym, st in self.states.items():
+            rules = self.rules.get(sym)
+            if rules is not None and st.usable and st.i >= 0:
+                guide = self.states[rules.guide]
+                if guide.usable and guide.i >= 0:
+                    st.sig.vs_market_60s_bps = st.sig.momentum_60s_bps - guide.sig.momentum_60s_bps
+
+    def market_mode(self, symbol: str) -> str:
+        return (self.bank_market if self.rules[symbol].guide == "KBE" else self.market).mode
+
+    # ------------------------------------------------------------------------------------------
+    # Limits that apply to everything
+    # ------------------------------------------------------------------------------------------
+
+    @property
+    def silent_s(self) -> int:
+        return self.ts - self.feed_ts
+
+    def unrealized(self) -> float:
+        total = 0.0
+        for t in self.trades.values():
+            s = self.states[t.symbol].sec
+            if s is not None:
+                total += t.unrealized(s.bid, s.ask)
+        return total
+
+    def day_pnl(self) -> float:
+        """Today's profit after costs, open positions included."""
+        return self.realized + sum(t.net() for t in self.trades.values()) + self.unrealized()
+
+    def equity(self) -> float:
+        return self.day_start_equity + self.day_pnl()
+
+    def _check_limits(self) -> None:
+        if self.silent_s >= FEED_LOST_S and self.trades:
+            if not self._feed_alerted:
+                self._feed_alerted = True
+                self._note("feed_lost", f"No prices for {self.silent_s} seconds. Closing open positions.", alert=True)
+            self._close_all("price feed lost")
+        if not self.halted:
+            limit = ALWAYS_ON.daily_loss_pct / 100 * self.day_start_equity
+            if self.day_pnl() <= -limit:
+                self.halted = "daily loss limit reached"
+                self._note("daily_loss", f"Down {-self.day_pnl():,.2f} dollars today. Everything is being closed and trading stops until tomorrow.", alert=True)
+        if self.halted:
+            self._close_all(self.halted)
+
+    def kill(self) -> None:
+        """The kill switch: close everything, cancel all orders, stay stopped."""
+        self.killed = True
+        self.halted = "kill switch"
+        self._note("kill", "Kill switch pressed. Everything is being closed and all orders cancelled.", alert=True)
+        self.broker.cancel_all()
+        self._close_all("kill switch")
+
+    def rearm(self) -> None:
+        if self.killed:
+            self.killed = False
+            self.halted = None
+            self._note("rearm", "The kill switch was released.")
+
+    def stop_trading(self, why: str) -> None:
+        self.halted = why
+        self._close_all(why)
+
+    def use_rules(self, rules: dict[str, Rules], blocks: dict[str, list[Window]], versions: tuple[int, int]) -> None:
+        """New settings apply to new trades at once. Open trades keep the rules they started with."""
+        self.next_rules, self.blocks, self.versions = rules, blocks, versions
+
+    def _close_all(self, why: str) -> None:
+        for t in self.trades.values():
+            if not t.entry_done and not t.cancel_sent:
+                self._cancel(t)
+            if t.open_qty and not t.exit_sent_ts:
+                self._exit(t, why)
+
+    # ------------------------------------------------------------------------------------------
+    # Broker events
+    # ------------------------------------------------------------------------------------------
+
+    def _on_broker_event(self, e: BrokerEvent) -> None:
+        t = self.trades.get(e.trade_id)
+        if e.kind == "error":
+            self._note("broker_error", e.info, alert=True)
+            return
+        if t is None:
+            return
+        if e.kind == "ack":
+            t.acked = True
+        elif e.kind == "lookup":
+            t.acked = t.acked or e.info == "found"
+            if e.info == "unknown" and t.lookups >= 2 and not t.filled:
+                # The broker never received it. It is dropped, not resent.
+                t.entry_done = True
+                self._note("order_dropped", f"The broker has no record of the {t.symbol} order. It was dropped, not resent.")
+        elif e.kind == "reject":
+            t.acked = t.entry_done = True
+            self._note("rejected", f"The broker refused the {t.symbol} order: {e.info}", alert=True)
+        elif e.kind == "done":
+            t.acked = t.entry_done = True
+        elif e.kind == "fill":
+            self._on_fill(t, e)
+        if t.done:
+            self._finish(t)
+
+    def _on_fill(self, t: Trade, e: BrokerEvent) -> None:
+        t.acked = True
+        buying = (t.side == LONG) == (e.leg == "entry")
+        mid = (e.bid + e.ask) / 2 if e.ask else e.price
+        touch = (e.ask if buying else e.bid) if e.ask else e.price
+        first = not any(f.leg == e.leg for f in t.fills)
+        fees = self.fees.side_fees(e.price, e.qty, not buying, first)
+        t.fills.append(Fill(e.ts, e.leg, e.qty, e.price, mid, touch, fees))
+        if e.leg == "entry":
+            t.avg_entry = (t.avg_entry * t.filled + e.price * e.qty) / (t.filled + e.qty)
+            t.filled += e.qty
+            if not t.entry_ts:
+                t.entry_ts = e.ts
+                t.best = e.price
+                self.entries_today += 1
+            if t.filled >= t.qty:
+                t.entry_done = True
+            if t.exit_sent_ts and not self.halted:
+                t.exit_sent_ts = 0
+            elif self.halted:
+                self._exit(t, self.halted)
+        else:
+            t.closed += e.qty
+            t.exit_ts = e.ts
+            if e.leg == "stop":
+                t.exit_reason = t.stop_kind
+            elif e.leg == "target":
+                t.exit_reason = "profit target"
+        self.emit("fill", {"trade_id": t.id, "symbol": t.symbol, "ts": e.ts, "leg": e.leg, "qty": e.qty,
+                           "price": e.price, "mid": mid, "touch": touch, "fees": fees, "buy": buying})
+        self._journal()
+
+    def _rules_of(self, t: Trade) -> Rules:
+        """The rules a trade was opened with. A settings change never alters an open trade."""
+        return self.trade_rules.get(t.id) or self.rules[t.symbol]
+
+    def _finish(self, t: Trade) -> None:
+        del self.trades[t.id]
+        self.emit("order", {"trade_id": t.id, "symbol": t.symbol, "ts": self.ts, "status": "closed" if t.filled else "not filled"})
+        if not t.filled:
+            self.trade_rules.pop(t.id, None)
+            self.skipped["order was not filled within 3 seconds"] += 1
+            self._journal()
+            return
+        r = t.result()
+        r["exit_text"] = self._exit_sentence(t, r)
+        self.closed.append(r)
+        self.realized += r["net"]
+        rules = self._rules_of(t)
+        if r["net"] < 0:
+            self.loss_streak[t.symbol] += 1
+            if rules.on("losing_streak") and self.loss_streak[t.symbol] >= rules.get("losing_streak", "losses"):
+                minutes = rules.get("losing_streak", "minutes")
+                self.paused_until[t.symbol] = self.ts + int(minutes * 60)
+                self.loss_streak[t.symbol] = 0
+                self._note("streak", f"{t.symbol} is paused for {minutes:g} minutes after losses in a row.", alert=True)
+        else:
+            self.loss_streak[t.symbol] = 0
+        self.trade_rules.pop(t.id, None)
+        self.emit("trade", r)
+        self._journal()
+
+    @staticmethod
+    def _exit_sentence(t: Trade, r: dict) -> str:
+        held = max(0, r["exit_ts"] - r["entry_ts"])
+        verb = "Sold" if t.side == LONG else "Bought back"
+        sign = "+" if r["net"] >= 0 else "−"
+        return f"{verb} after {held // 60}m {held % 60:02d}s ({t.exit_reason}): {sign}${abs(r['net']):.2f} after costs."
+
+    # ------------------------------------------------------------------------------------------
+    # Open positions
+    # ------------------------------------------------------------------------------------------
+
+    def _cancel(self, t: Trade) -> None:
+        t.cancel_sent = self.ts
+        self.broker.cancel_entry(t.id)
+
+    def _exit(self, t: Trade, why: str, qty: int | None = None) -> None:
+        qty = qty or t.open_qty
+        t.exit_sent_ts = self.ts
+        if qty == t.open_qty:
+            t.exit_reason = why
+        self.risk.count_order(self.ts)
+        self.broker.exit_market(t.id, qty)
+
+    def _manage(self, t: Trade) -> None:
+        # Unanswered orders are looked up by ID and never resent
+        waited = self.ts - t.submitted_ts
+        if not t.acked and waited >= REPLY_TIMEOUT_S * (t.lookups + 1) and t.lookups < MAX_LOOKUPS:
+            t.lookups += 1
+            self._note("lookup", f"No reply for the {t.symbol} order. Looking it up by its ID.", alert=t.lookups == 1)
+            self.broker.lookup(t.id)
+        if not t.entry_done:
+            if waited >= ENTRY_TIMEOUT_S and not t.cancel_sent:
+                self._cancel(t)
+            elif t.cancel_sent and self.ts - t.cancel_sent >= EXIT_RETRY_S:
+                self._cancel(t)
+                self.broker.lookup(t.id)
+        if not t.open_qty:
+            return
+        if t.exit_sent_ts:
+            # An exit that has not filled is asked for again; it can only ever close what is open.
+            if self.ts - t.exit_sent_ts >= EXIT_RETRY_S and self.silent_s < FEED_SILENT_S:
+                self._exit(t, t.exit_reason or "exit", t.open_qty)
+            return
+
+        s = self.states[t.symbol].sec
+        if s is None:
+            return
+        rules = self._rules_of(t)
+        bid = s.bid if t.side == LONG else s.ask
+        gain = (bid - t.avg_entry) * t.side
+        t.best = max(t.best, bid) if t.side == LONG else min(t.best, bid)
+
+        # The stop rests at the broker. If price is clearly past it and we still hold, close it ourselves.
+        t.past_stop_s = t.past_stop_s + 1 if t.stop is not None and self.silent_s == 0 and (bid - t.stop) * t.side <= 0 else 0
+        if t.past_stop_s >= STOP_BACKUP_S:
+            self._note("stop_backup", f"The {t.symbol} stop did not fill at the broker. Closing it directly.", alert=True)
+            self._exit(t, "stop loss")
+            return
+        if self.ts >= self._flatten_ts(rules):
+            self._exit(t, "end of day")
+            return
+        if rules.on("time_limit") and self.ts - t.entry_ts >= rules.get("time_limit", "seconds"):
+            self._exit(t, "time limit")
+            return
+        if rules.on("flow_exit") and self.silent_s == 0:
+            g = self.states[t.symbol].sig
+            t.against_s = t.against_s + 1 if -t.side * g.flow_10s >= rules.get("flow_exit", "strength") else 0
+            if t.against_s >= rules.get("flow_exit", "seconds"):
+                self._exit(t, "flow reversal")
+                return
+
+        partial = rules.on("partial_profit")
+        if partial and not t.partial_done and gain >= t.stop_dist * rules.get("profit_target", "stop_mult"):
+            t.partial_done = True
+            qty = int(t.open_qty * rules.get("partial_profit", "pct") / 100)
+            if qty >= t.open_qty or qty < 1:
+                self._exit(t, "profit target")
+            else:
+                self.broker.exit_market(t.id, qty)
+                self.risk.count_order(self.ts)
+                self._note("partial", f"Sold {qty} of {t.open_qty} {t.symbol} at the target. The rest keeps running.")
+        if t.stop is None:
+            return
+        new, kind = t.stop, t.stop_kind
+        if rules.on("break_even_stop") and not t.break_even_done and gain >= t.stop_dist * rules.get("break_even_stop", "trigger_mult"):
+            t.break_even_done = True
+            cost = t.cost_bps / 1e4 * t.avg_entry
+            even = t.avg_entry + t.side * cost
+            if (even - new) * t.side > 0:
+                new, kind = even, "break-even stop"
+        if rules.on("trailing_stop"):
+            d = rules.get("trailing_stop", "distance_bps") / 1e4 * t.best
+            trail = t.best - t.side * d
+            # Move in steps of at least 1 bp so the broker is not flooded with changes
+            if (trail - new) * t.side >= t.avg_entry * 1e-4:
+                new, kind = trail, "trailing stop"
+        new = round(new, 2)
+        if (new - t.stop) * t.side > 0 and (bid - new) * t.side > 0:
+            t.stop, t.stop_kind = new, kind
+            self.broker.amend_stop(t.id, new)
+            self.emit("order", {"trade_id": t.id, "symbol": t.symbol, "ts": self.ts, "status": "stop moved", "stop": new})
+            self._journal()
+
+    def _flatten_ts(self, rules: Rules) -> int:
+        if self.extended:
+            return self.end_ts - 600
+        if not rules.on("close_eod"):
+            return self.session.close_ts - 60
+        # Keep the same distance from the close on days that end early
+        before_close = 57600 - rules.caps["close_eod"]["_at"]
+        return self.session.close_ts - before_close
+
+    # ------------------------------------------------------------------------------------------
+    # Entries
+    # ------------------------------------------------------------------------------------------
+
+    def _blocked(self, sym: str, st: SymbolState, rules: Rules) -> str:
+        """Why this stock cannot be entered right now, or an empty string."""
+        ts, ny = self.ts, self.session.ny_seconds(self.ts)
+        if self.halted:
+            return self.halted
+        if not self.db_ok:
+            return "database is down"
+        if not rules.active:
+            return "switched off"
+        if sym in self.foreign:
+            return self.foreign[sym]
+        if not st.usable:
+            return "no behavior profile yet (needs 5 earlier days)"
+        regular = self.session.open_ts <= ts < self.session.close_ts
+        if not regular and not rules.on("extended_hours"):
+            return "outside regular hours"
+        if ts >= self._flatten_ts(rules) - 60:
+            return "too close to the end of the day"
+        if (until := self.paused_until.get(sym, 0)) > ts:
+            return f"paused after losses until {_hhmm(self.session.ny_seconds(until))}"
+        if why := active_block(self.blocks.get(sym, ()), ts):
+            return why
+        if regular and rules.on("quiet_hours"):
+            q = rules.caps["quiet_hours"]
+            if ny < q["_open_until"]:
+                return "quiet hours: market open"
+            if q["_from"] <= ny < q["_to"]:
+                return "quiet hours: lunch"
+        if rules.on("spread_filter"):
+            widest = rules.get("spread_filter", "max_bps")
+            if not regular:
+                widest *= rules.get("extended_hours", "max_spread_mult")
+            if st.sig.spread_bps > widest:
+                return "spread is too wide"
+        if st.sec is None or self.ts - (self.start_ts + st.i) + st.sec.age > ALWAYS_ON.max_price_age_s:
+            return "price is stale"
+        if rules.on("market_filter"):
+            mode = self.market_mode(sym)
+            if mode == WILD:
+                return "market is too wild"
+            if mode == UNKNOWN:
+                return "waiting for enough market data"
+        return ""
+
+    def _consider_entries(self) -> None:
+        if self.silent_s >= FEED_SILENT_S:
+            return
+        candidates: list[tuple[float, Candidate, float, float]] = []
+        for sym in self.symbols:
+            st, rules = self.states[sym], self.rules[sym]
+            why = self._blocked(sym, st, rules) if st.i >= 0 else "waiting for prices"
+            if why:
+                self.status[sym] = why
+                continue
+            if any(t.symbol == sym for t in self.trades.values()):
+                self.status[sym] = "in a trade"
+                continue
+            self.status[sym] = ""
+            minutes = (self.ts - self.session.open_ts) / 60
+            for c in find(st, rules, self.market_mode(sym)):
+                g = st.sig
+                if not self.weights.has(sym, c.setup):
+                    self._refuse(c, "no fitted weights for this setup", 0.0, 0.0)
+                    continue
+                expected = self.weights.expected_bps(sym, c.setup, features(g, c.side, c.stretch_bps), g.vol_2min_bps)
+                spread = st.sec.ask - st.sec.bid
+                nominal = max(1, int(self.equity() * 0.25 * rules.get("volatility_sizing", "size_pct") / 100 // g.price))
+                cost = self.fees.round_trip_bps(g.price, nominal, spread)
+                if veto := instruction_veto(c, self.states, rules, minutes):
+                    self._refuse(c, veto, expected, cost)
+                elif expected < EDGE_MULTIPLE * cost:
+                    self._refuse(c, "expected move is under 3× the cost", expected, cost)
+                else:
+                    candidates.append((expected / cost, c, expected, cost))
+        # The best opportunity gets the first claim on the limits
+        candidates.sort(key=lambda x: -x[0])
+        for _, c, expected, cost in candidates:
+            if not any(t.symbol == c.symbol for t in self.trades.values()):
+                self._enter(c, expected, cost)
+
+    def _enter(self, c: Candidate, expected: float, cost: float) -> None:
+        st, rules = self.states[c.symbol], self.rules[c.symbol]
+        s, g = st.sec, st.sig
+        touch = s.ask if c.side == LONG else s.bid
+        if c.side != LONG and touch < rules.get("short_selling", "min_price"):
+            self._refuse(c, "price is too low to short", expected, cost)
+            return
+        dist = max(rules.get("stop_loss", "vol_mult") * g.vol_2min_bps / 1e4 * touch, 2 * (s.ask - s.bid), 0.02)
+        stop_on = rules.on("stop_loss")
+        group = STOCKS[c.symbol].group
+        equity = self.equity()
+        verdict = self.risk.approve(
+            ts=self.ts, price=touch, price_age=s.age + self.ts - (self.start_ts + st.i), stop_dist=dist,
+            cost_per_share=cost / 1e4 * touch, equity=equity, day_start_equity=self.day_start_equity,
+            day_pnl=self.day_pnl(), open_positions=len(self.trades),
+            exposure=sum(t.notional() for t in self.trades.values()),
+            trades_today=self.entries_today + sum(1 for t in self.trades.values() if not t.filled),
+            group_open=sum(1 for t in self.trades.values() if STOCKS[t.symbol].group == group),
+            group_limit=int(rules.get("similar_limit", "per_group")) if rules.on("similar_limit") else None,
+            risk_pct=rules.get("volatility_sizing", "risk_pct") if rules.on("volatility_sizing") else None,
+            size_pct=rules.get("volatility_sizing", "size_pct"),
+            leverage=rules.get("leverage", "multiple") if rules.on("leverage") else 1.0, stop_on=stop_on,
+            stopped=self.halted or (None if self.db_ok else "database is down"),
+        )
+        if not verdict.qty:
+            self._refuse(c, verdict.why, expected, cost)
+            return
+
+        slip = self.fees.table["slippage_per_share"]
+        limit = round(touch + c.side * max(2 * slip, touch * 0.5e-4), 2)
+        stop = round(touch - c.side * dist, 2)
+        target_on = rules.on("profit_target") and not rules.on("partial_profit")
+        target = round(touch + c.side * dist * rules.get("profit_target", "stop_mult"), 2) if target_on else None
+        verb = "Buy" if c.side == LONG else "Sell short"
+        reason = (f"{verb} {verdict.qty} {c.symbol}: {c.why}. Expected {expected:.1f} bps against {cost:.1f} bps of cost.")
+        t = Trade(
+            id=self._new_id(), symbol=c.symbol, side=c.side, setup=c.setup, qty=verdict.qty, limit=limit,
+            stop0=stop, stop=stop if stop_on else None, target=target, stop_dist=dist, submitted_ts=self.ts,
+            expected_bps=expected, cost_bps=cost, reason=reason, signals=g.to_dict(),
+            settings_version=self.versions[0], instructions_version=self.versions[1], weights_version=self.weights.version,
+        )
+        self.trade_rules[t.id] = rules
+        self.trades[t.id] = t
+        self.risk.count_order(self.ts)
+        self.emit("decision", self._snapshot(c, expected, cost, "BUY" if c.side == LONG else "SHORT", reason, verdict.qty, t.id))
+        self.emit("order", {"trade_id": t.id, "symbol": t.symbol, "ts": self.ts, "status": "sent", "side": c.side,
+                            "qty": t.qty, "limit": limit, "stop": t.stop, "target": target})
+        # Written down before it is sent, so a crash in between cannot lose track of it
+        self._journal()
+        self.broker.submit_entry(EntryOrder(t.id, t.symbol, t.side, t.qty, limit, t.stop, target, self.ts))
+
+    def _refuse(self, c: Candidate, why: str, expected: float, cost: float) -> None:
+        key = (c.symbol, c.setup)
+        if self._said.get(key, -DECISION_REPEAT_S) > self.ts - DECISION_REPEAT_S:
+            return  # the same signal usually lasts several seconds; record it once
+        self._said[key] = self.ts
+        self.skipped[why] += 1
+        self.status[c.symbol] = f"{SETUP_LABELS.get(c.setup, "Practice")} signal refused: {why}"
+        self.emit("decision", self._snapshot(c, expected, cost, "SKIP", why, 0, None))
+
+    def _snapshot(self, c: Candidate, expected: float, cost: float, action: str, why: str, qty: int, trade_id: str | None) -> dict[str, Any]:
+        """Everything needed to explain the decision later."""
+        st = self.states[c.symbol]
+        s = st.sec
+        return {
+            "symbol": c.symbol, "time": iso_utc(self.ts), "ts": self.ts,
+            "bar_1s": {"open": s.o, "high": s.h, "low": s.l, "close": s.c, "volume": int(s.v)},
+            "quote": {"bid": s.bid, "ask": s.ask, "bid_size": int(s.bsz), "ask_size": int(s.asz),
+                      "spread_bps": round(st.sig.spread_bps, 2)},
+            "signals": st.sig.to_dict(),
+            "context": {"market_mode": self.market_mode(c.symbol),
+                        "minutes_to_close": (self.session.close_ts - self.ts) // 60, "event_block": False},
+            "decision": {"setup": c.setup, "side": "long" if c.side == LONG else "short",
+                         "expected_move_bps": round(expected, 2), "cost_bps": round(cost, 2), "action": action,
+                         "shares": qty, "why": why, "signal": c.why},
+            "trade_id": trade_id,
+        }
+
+    # ------------------------------------------------------------------------------------------
+    # Restart
+    # ------------------------------------------------------------------------------------------
+
+    def journal(self) -> dict[str, Any]:
+        """Everything a restarted engine needs besides what the broker knows."""
+        return {
+            "day": self.session.day.isoformat(), "ts": self.ts, "day_start_equity": self.day_start_equity,
+            "entries_today": self.entries_today, "realized": self.realized, "halted": self.halted,
+            "killed": self.killed, "loss_streak": dict(self.loss_streak), "paused_until": self.paused_until,
+            "trades": [t.to_dict() for t in self.trades.values()],
+            "trade_rules": {i: r.state() for i, r in self.trade_rules.items()},
+        }
+
+    def _journal(self) -> None:
+        self.emit("journal", self.journal())
+
+    def recover(self, journal: dict[str, Any] | None) -> list[str]:
+        """Rebuild state after a restart. The broker's positions are the truth; the journal adds detail."""
+        notes: list[str] = []
+        j = journal if journal and journal.get("day") == self.session.day.isoformat() else None
+        known: dict[str, Trade] = {}
+        if j:
+            self.day_start_equity = j["day_start_equity"]
+            self.entries_today = j["entries_today"]
+            self.realized = j["realized"]
+            self.halted, self.killed = j["halted"], j["killed"]
+            self.loss_streak = Counter(j["loss_streak"])
+            self.paused_until = dict(j["paused_until"])
+            known = {d["id"]: Trade.from_dict(d) for d in j["trades"]}
+            self.trade_rules = {i: Rules.restore(r) for i, r in j["trade_rules"].items()}
+        held = self.broker.positions()
+        for p in held:
+            t = known.pop(p.trade_id, None) if p.trade_id else None
+            if p.trade_id is None:
+                # Shares this engine never bought may be the owner's own. Leave them alone.
+                self.foreign[p.symbol] = f"the account already holds {p.qty} shares that the engine did not buy"
+                self._note("foreign", f"{p.symbol}: {self.foreign[p.symbol]}. They are left untouched and {p.symbol} is not traded today.", alert=True)
+                continue
+            if t is None:
+                t = self._adopt(p)
+                notes.append(f"Found {p.qty} {p.symbol} at the broker from an order the engine had lost track of. Closing it.")
+            elif p.qty != t.open_qty:
+                notes.append(f"{p.symbol}: the broker holds {p.qty} shares, the engine remembered {t.open_qty}. Using the broker's number.")
+                if t.filled < p.qty:
+                    self._backfill(t, p)
+                else:
+                    t.closed = t.filled - p.qty
+            else:
+                notes.append(f"{p.symbol}: position of {p.qty} shares confirmed with the broker.")
+            t.recovered = t.acked = True
+            t.entry_done = True
+            t.stop = p.stop
+            t.exit_sent_ts = 0
+            self.trades[t.id] = t
+        for t in known.values():
+            # Remembered but not held: the broker closed it, or it never filled. Ask what happened.
+            t.recovered = True
+            t.acked = False
+            t.lookups = 1
+            t.exit_sent_ts = 0
+            self.trades[t.id] = t
+            self.broker.lookup(t.id)
+            notes.append(f"{t.symbol}: no open position at the broker. Looking up what happened to the order.")
+        for t in self.trades.values():
+            if t.setup == "recovered" or (t.stop is None and self._rules_of(t).on("stop_loss") and t.open_qty):
+                self._exit(t, "found without protection after a restart")
+        for n in notes:
+            self._note("recovered", n)
+        return notes
+
+    def _adopt(self, p: BrokerPosition) -> Trade:
+        return Trade(
+            id=p.trade_id or f"adopted-{self._new_id()}", symbol=p.symbol, side=p.side, setup="recovered", qty=p.qty,
+            limit=p.avg_price, stop0=p.stop or 0.0, stop=p.stop, target=p.target, stop_dist=abs(p.avg_price - (p.stop or p.avg_price)),
+            submitted_ts=self.ts, expected_bps=0.0, cost_bps=0.0, reason="Found at the broker after a restart.",
+            signals={}, acked=True, entry_done=True, filled=p.qty, avg_entry=p.avg_price, entry_ts=self.ts,
+            fills=[Fill(self.ts, "entry", p.qty, p.avg_price, p.avg_price, p.avg_price, {})],
+        )
+
+    def _backfill(self, t: Trade, p: BrokerPosition) -> None:
+        """Entry shares that filled while the engine was down."""
+        extra = p.qty - t.open_qty
+        t.fills.append(Fill(self.ts, "entry", extra, p.avg_price, p.avg_price, p.avg_price, {}))
+        if not t.filled:
+            self.entries_today += 1
+            t.entry_ts = t.submitted_ts
+            t.best = p.avg_price
+        t.filled += extra
+        t.avg_entry = p.avg_price
+
+    # ------------------------------------------------------------------------------------------
+
+    def _note(self, kind: str, text: str, alert: bool = False) -> None:
+        self._events_seen[kind] += 1
+        self.emit("note", {"ts": self.ts, "kind": kind, "text": text, "alert": alert})
+
+    def view(self) -> dict[str, Any]:
+        """The compact message the interface receives every second."""
+        tiles = {}
+        for sym in self.symbols:
+            st = self.states[sym]
+            if st.sec is None:
+                tiles[sym] = {"why": self.status.get(sym, "waiting for prices")}
+                continue
+            s, g = st.sec, st.sig
+            tiles[sym] = {
+                "p": round((s.bid + s.ask) / 2, 4), "bid": s.bid, "ask": s.ask, "v": int(s.v),
+                "chg": round((st.mid[st.i] / st.mid[st.first] - 1) * 100, 3),
+                "why": self.status.get(sym, ""),
+                **({"flow": round(g.flow_10s, 2), "spread": round(g.spread_bps, 2), "vol": round(g.vol_2min_bps, 1),
+                    "vwap": round(g.vwap_bps, 1), "rvol": round(g.volume_vs_normal, 2)} if st.usable else {}),
+            }
+        positions = []
+        for t in self.trades.values():
+            s = self.states[t.symbol].sec
+            positions.append({
+                "id": t.id, "symbol": t.symbol, "side": "long" if t.side == LONG else "short", "setup": t.setup,
+                "qty": t.open_qty, "ordered": t.qty, "entry": round(t.avg_entry, 4), "stop": t.stop, "target": t.target,
+                "since": t.entry_ts, "pnl": round(t.unrealized(s.bid, s.ask) + t.realized_gross() - t.fees(), 2) if s else 0.0,
+                "reason": t.reason, "closing": bool(t.exit_sent_ts),
+            })
+        return {
+            "ts": self.ts, "mode": self.mode, "market": self.market.mode, "pnl": round(self.day_pnl(), 2),
+            "equity": round(self.equity(), 2), "trades_today": self.entries_today, "halted": self.halted,
+            "killed": self.killed, "feed_silent_s": self.silent_s, "db_ok": self.db_ok,
+            "stocks": tiles, "positions": positions,
+        }
+
+
+def _hhmm(seconds: int) -> str:
+    return f"{seconds // 3600:02d}:{seconds % 3600 // 60:02d}"

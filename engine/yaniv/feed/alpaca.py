@@ -1,0 +1,183 @@
+"""Past trades and quotes from Alpaca's free plan (all US exchanges, once they are 15 minutes old).
+
+Used for testing and for the daily completeness check. Never used for current prices.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import AsyncIterator
+from datetime import UTC, date, datetime
+from typing import Any
+
+import httpx
+
+from ..clock import session
+from ..market.bars import BarBuilder
+from ..model import Sec
+from ..store.files import RAW_DAYS, BarStore
+from ..universe import ALL_SYMBOLS
+
+log = logging.getLogger(__name__)
+
+BASE = "https://data.alpaca.markets"
+PER_MINUTE = 190  # the free plan allows 200
+PAGE = 10_000
+SHARES_SINCE = date(2025, 11, 3)  # quote sizes were in lots of 100 before this date
+# Sale conditions that do not reflect the current price: average-price, late, prior-reference,
+# derivatively priced, official open/close and extended-hours prints.
+NOT_CURRENT = frozenset("BCGHMNPQRTUVWZ479")
+
+
+def parse_ts(t: str, base: dict[str, int]) -> float:
+    """'2027-01-11T14:30:00.012345678Z' to epoch seconds. Much faster than datetime for millions of rows."""
+    d = t[:10]
+    if d not in base:
+        base[d] = int(datetime.fromisoformat(d).replace(tzinfo=UTC).timestamp())
+    frac = t[19:-1]
+    return base[d] + int(t[11:13]) * 3600 + int(t[14:16]) * 60 + int(t[17:19]) + (float(frac) if frac else 0.0)
+
+
+class AlpacaHistory:
+    def __init__(self, key: str, secret: str, transport: httpx.AsyncBaseTransport | None = None, per_minute: int = PER_MINUTE):
+        self.http = httpx.AsyncClient(base_url=BASE, headers={"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}, timeout=60,
+                                      transport=transport)
+        self._gap = 60 / per_minute
+        self._next = 0.0
+        self.requests = 0
+
+    async def _get(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
+        for attempt in range(8):
+            now = time.monotonic()
+            at = max(now, self._next)
+            self._next = at + self._gap
+            await asyncio.sleep(at - now)
+            self.requests += 1
+            try:
+                r = await self.http.get(path, params=params)
+            except httpx.TransportError:
+                await asyncio.sleep(2**attempt)
+                continue
+            if r.status_code == 429 or r.status_code >= 500:
+                await asyncio.sleep(min(60, 2**attempt * 2))
+                continue
+            if r.status_code in (401, 403):
+                raise PermissionError(f"Alpaca refused the request: {r.text[:200]}")
+            r.raise_for_status()
+            return r.json()
+        raise ConnectionError("Alpaca did not answer after several tries")
+
+    async def pages(self, kind: str, symbol: str, start: int, end: int) -> AsyncIterator[list[dict]]:
+        """`kind` is trades or quotes, sorted by time."""
+        params = {"symbols": symbol, "start": _iso(start), "end": _iso(end), "limit": PAGE, "feed": "sip", "sort": "asc"}
+        while True:
+            d = await self._get(f"/v2/stocks/{kind}", params)
+            rows = (d.get(kind) or {}).get(symbol) or []
+            if rows:
+                yield rows
+            if not d.get("next_page_token"):
+                return
+            params["page_token"] = d["next_page_token"]
+
+    async def bars(self, symbols: tuple[str, ...], timeframe: str, start: str, end: str) -> dict[str, list[dict]]:
+        out: dict[str, list[dict]] = {s: [] for s in symbols}
+        params = {"symbols": ",".join(symbols), "timeframe": timeframe, "start": start, "end": end, "limit": PAGE, "feed": "sip",
+                  "adjustment": "split" if timeframe == "1Day" else "raw", "sort": "asc"}
+        while True:
+            d = await self._get("/v2/stocks/bars", params)
+            for s, rows in (d.get("bars") or {}).items():
+                out[s] += rows
+            if not d.get("next_page_token"):
+                return out
+            params["page_token"] = d["next_page_token"]
+
+    async def build_day(self, day: date, symbol: str, extended: bool = False) -> tuple[list[tuple[int, Sec]], dict[str, dict[str, list]]]:
+        """One stock-day of one-second bars, plus the raw rows."""
+        s = session(day)
+        start, end = (s.open_ts - 5400, s.close_ts + 7200) if extended else (s.open_ts, s.close_ts)
+        lot = 1 if day >= SHARES_SINCE else 100
+        base: dict[str, int] = {}
+        b = BarBuilder()
+        out: list[tuple[int, Sec]] = []
+        raw: dict[str, dict[str, list]] = {"trades": {"t": [], "p": [], "s": []},
+                                           "quotes": {"t": [], "bp": [], "bs": [], "ap": [], "as": []}}
+
+        async def rows(kind: str, from_ts: int) -> AsyncIterator[tuple[float, dict]]:
+            async for page in self.pages(kind, symbol, from_ts, end):
+                keep = raw[kind]
+                for r in page:
+                    t = parse_ts(r["t"], base)
+                    keep["t"].append(t)
+                    for k in keep:
+                        if k != "t":
+                            keep[k].append(float(r[k]))
+                    yield t, r
+
+        quotes, trades = rows("quotes", start - 60), rows("trades", start)
+        q, tr = await anext(quotes, None), await anext(trades, None)
+        for sec in range(start, end):
+            edge = sec + 1
+            while (q and q[0] < edge) or (tr and tr[0] < edge):
+                if q and (not tr or q[0] <= tr[0]):
+                    r = q[1]
+                    b.quote(q[0], r["bp"], r["ap"], r["bs"] * lot, r["as"] * lot)
+                    q = await anext(quotes, None)
+                else:
+                    r = tr[1]
+                    if not NOT_CURRENT.intersection(r.get("c") or ()):
+                        b.trade(tr[0], r["p"], r["s"])
+                    tr = await anext(trades, None)
+            if (bar := b.close_second(sec)) is not None:
+                out.append((sec, bar))
+        return out, raw
+
+    async def download(self, store: BarStore, days: list[date], *, symbols: tuple[str, ...] = ALL_SYMBOLS, today: date,
+                       extended: bool = False, parallel: int = 4, on_done=None) -> int:
+        """Fetch every missing stock-day. Stop it any time; it continues where it left off."""
+        todo = [(d, s) for d in days for s in symbols if not store.has(d, s)]
+        gate = asyncio.Semaphore(parallel)
+        done = 0
+
+        async def one(d: date, s: str) -> None:
+            nonlocal done
+            async with gate:
+                bars, raw = await self.build_day(d, s, extended)
+                if not bars:
+                    log.warning("%s %s: no data", d, s)
+                    return
+                await asyncio.to_thread(store.write, d, s, bars, "alpaca")
+                if (today - d).days <= RAW_DAYS:
+                    for kind, cols in raw.items():
+                        await asyncio.to_thread(store.write_raw, d, s, kind, cols)
+                done += 1
+                if on_done:
+                    on_done(d, s, done, len(todo), self.requests)
+
+        async with asyncio.TaskGroup() as tg:
+            for d, s in todo:
+                tg.create_task(one(d, s))
+        return done
+
+
+def _iso(ts: int) -> str:
+    return datetime.fromtimestamp(ts, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+async def completeness(alpaca: AlpacaHistory, day: date, live: dict[str, dict[int, Sec]]) -> dict[str, dict[str, float]]:
+    """Compare a day of live bars with Alpaca's free copy of the same day, minute by minute."""
+    s = session(day)
+    full = await alpaca.bars(tuple(live), "1Min", _iso(s.open_ts), _iso(s.close_ts - 1))
+    out = {}
+    for sym, secs in live.items():
+        minutes: dict[int, float] = {}
+        for ts, x in secs.items():
+            minutes[ts // 60] = minutes.get(ts // 60, 0) + x.v
+        theirs = {int(datetime.fromisoformat(b["t"].replace("Z", "+00:00")).timestamp()) // 60: b["v"] for b in full[sym]}
+        # Compare only minutes in which we were connected from start to end
+        common = [m for m in theirs if m in minutes]
+        ours, total = sum(minutes[m] for m in common), sum(theirs[m] for m in common)
+        out[sym] = {"live_volume": ours, "full_volume": total, "coverage": ours / total if total else 0.0,
+                    "missing_minutes": sum(1 for m in theirs if not minutes.get(m))}
+    return out
