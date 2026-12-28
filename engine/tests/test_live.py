@@ -6,7 +6,7 @@ import asyncio
 from dataclasses import replace
 
 import pytest
-from conftest import DAY
+from conftest import DAY, pass_gates
 
 from yaniv.backtest.runner import run_day
 from yaniv.clock import session
@@ -211,7 +211,7 @@ async def test_modes_and_locks(tmp_path, store, bars):
     e = engine(cfg, repo, files, bars, Clock(session(DAY).open_ts))
     with pytest.raises(EngineError, match="Gate 1"):
         e.request_mode("live", "TRADE REAL MONEY", "test")
-    repo.set("gates", {str(n): {"passed": True, "checks": [], "at": None} for n in (1, 2, 3, 4)})
+    pass_gates(repo)
     with pytest.raises(EngineError, match="tastytrade"):
         e.request_mode("live", "TRADE REAL MONEY", "test")
     e.cfg = replace(cfg, tasty_secret="x", tasty_refresh="x", tasty_account="x")
@@ -246,5 +246,6 @@ async def test_live_falls_back_to_paper_after_a_5_percent_drop(tmp_path, store, 
     assert e.mode == "live"
     t.realized = -501.0
     e.step(t, broker, ts + 1, e.feed.take(ts + 1))
-    assert e.mode == "paper" == repo.get("mode") and e._reload
+    assert e.mode == "paper" and e._reload
     await asyncio.to_thread(e.recorder.close)
+    assert repo.get("mode") == "paper"

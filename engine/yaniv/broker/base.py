@@ -32,7 +32,14 @@ class Broker(Protocol):
     def cancel_all(self) -> None: ...
 
     def positions(self) -> list[BrokerPosition]:
-        """Real positions, as the broker sees them."""
+        """Real positions, as the broker sees them. `trade_id` is None when no order of ours explains one."""
+
+    def history(self, trade_id: str) -> list[BrokerEvent]:
+        """After a restart: every fill of this trade that the broker knows, oldest first, and `done` once
+        the entry is over. Events given here do not come again from `drain()`."""
+
+    def adopt(self, trade_id: str, p: BrokerPosition) -> None:
+        """Treat this position as the engine's own from now on, so that it can be closed."""
 
     def equity(self) -> float: ...
 

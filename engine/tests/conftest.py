@@ -70,3 +70,21 @@ def rules(settings, instructions):
 
 
 __all__ = ["DAY", "build_profile", "session", "summarize_day"]
+
+
+def pass_gates(repo, upto: int = 4) -> str:
+    """Gates passed with a real chain: the tested setup, weights made the same way, and a paper trial of both."""
+    from yaniv import gates
+    from yaniv.capabilities import trading_id
+    from yaniv.store import db
+    from yaniv.strategy.model import Weights
+    from yaniv.universe import SYMBOLS
+
+    (sv, settings), (iv, ins) = repo.settings(), repo.instructions()
+    setup = {"id": "tested", "trading": trading_id(settings, ins), "settings_version": sv, "instructions_version": iv, "train_days": 120}
+    v = repo.add_version(db.weights, Weights.starting(SYMBOLS).table, status="proposed", metrics={"kind": "fitted", "gate2": "tested"})
+    repo.decide_weights(v, True)
+    for n in range(1, upto + 1):
+        extra = {2: {"setup": setup}, 4: {"setup": {"gate2": "tested", "trading": setup["trading"]}}}.get(n, {})
+        gates.record(repo, n, {"passed": True, "checks": [], **extra})
+    return "tested"

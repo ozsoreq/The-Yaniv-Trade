@@ -5,6 +5,9 @@ Postgres holds settings, orders and results only. One-second bars go to files (s
 
 from __future__ import annotations
 
+import contextlib
+import os
+
 from sqlalchemy import (
     JSON,
     Boolean,
@@ -24,8 +27,12 @@ from sqlalchemy import (
     create_engine,
     event,
     func,
+    inspect,
+    make_url,
     text,
 )
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.pool import NullPool
 
 meta = MetaData()
 _now = func.now()
@@ -64,7 +71,7 @@ stock_profiles = Table(
     Column("symbol", String(8), primary_key=True), Column("as_of", Date, primary_key=True),
     Column("minute", Integer, primary_key=True), Column("days", Integer, nullable=False),
     Column("volume", Float), Column("spread_bps", Float), Column("vol_2min_bps", Float), Column("ofi_mean", Float),
-    Column("ofi_sd", Float), Column("vwap_dist_bps", Float),
+    Column("ofi_sd", Float), Column("vwap_dist_bps", Float), Column("price", Float),
 )
 
 stock_behavior = Table(
@@ -156,6 +163,7 @@ feed_checks = Table(
     "feed_checks", meta,
     Column("day", Date, primary_key=True), Column("symbol", String(8), primary_key=True),
     Column("live_volume", Float), Column("full_volume", Float), Column("coverage", Float), Column("missing_minutes", Integer),
+    Column("flow", Float),  # how strong order flow was in the live feed against Alpaca's copy; 1 is equal
 )
 
 fx_rates = Table("fx_rates", meta, Column("day", Date, primary_key=True), Column("usd_ils", Float, nullable=False), Column("source", Text))
@@ -174,6 +182,11 @@ FOR EACH STATEMENT EXECUTE FUNCTION audit_log_append_only();
 """
 
 
+ANSWER_S = 5  # a database that takes longer counts as down, so that nothing waits for it for long
+_PG_ARGS = {"connect_timeout": ANSWER_S, "options": f"-c statement_timeout={ANSWER_S * 1000}", "keepalives_idle": 10,
+            "keepalives_interval": 5, "keepalives_count": 2, "tcp_user_timeout": ANSWER_S * 2000}
+
+
 def connect(url: str) -> Engine:
     """Open the database and create anything missing."""
     if url.startswith("postgres://"):
@@ -181,17 +194,26 @@ def connect(url: str) -> Engine:
     if url.startswith("postgresql://"):
         url = "postgresql+psycopg://" + url[len("postgresql://"):]
     if url.startswith("sqlite"):
-        engine = create_engine(url, connect_args={"check_same_thread": False, "timeout": 15})
+        engine = create_engine(url, connect_args={"check_same_thread": False, "timeout": ANSWER_S})
 
         @event.listens_for(engine, "connect")
         def _pragmas(conn, _):
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
     else:
-        # Neon closes idle connections, so check each one before use
-        engine = create_engine(url, pool_pre_ping=True, pool_size=4, max_overflow=4, connect_args={"connect_timeout": 10})
+        # Neon's pooled address ends in "-pooler". It shares connections between users, so neither the time
+        # limit nor the one-engine lock would hold there. One engine needs no pooler: use the direct address.
+        # Neon also closes idle connections, so check each one before use.
+        u = make_url(url)
+        u = u.set(host=(u.host or "").replace("-pooler.", ".", 1) or None)
+        engine = create_engine(u, pool_pre_ping=True, pool_size=4, max_overflow=4, pool_timeout=ANSWER_S, connect_args=_PG_ARGS)
     meta.create_all(engine)
     with engine.begin() as c:
+        for table in meta.sorted_tables:  # columns added since this database was made
+            have = {x["name"] for x in inspect(c).get_columns(table.name)}
+            for col in table.columns:
+                if col.name not in have:
+                    c.execute(text(f"ALTER TABLE {table.name} ADD COLUMN {col.name} {col.type.compile(engine.dialect)}"))
         if engine.dialect.name == "postgresql":
             c.execute(text(_APPEND_ONLY_PG))
         else:
@@ -199,3 +221,69 @@ def connect(url: str) -> Engine:
                 c.execute(text(f"CREATE TRIGGER IF NOT EXISTS audit_log_no_{op.lower()} BEFORE {op} ON audit_log "
                                "BEGIN SELECT RAISE(ABORT, 'audit_log can only be added to'); END"))
     return engine
+
+
+class OneEngine:
+    """Lets only one engine trade the real account, even if two servers run by mistake.
+
+    Postgres: an advisory lock on a connection of its own. The server frees it when that connection ends,
+    so a crashed engine never leaves it behind. SQLite: a lock on a file next to the database.
+    """
+
+    KEY = 7_209_411_835  # any fixed number that nothing else in this database uses
+
+    def __init__(self, engine: Engine):
+        self._pg = engine.dialect.name == "postgresql"
+        self._engine = create_engine(engine.url, poolclass=NullPool, isolation_level="AUTOCOMMIT", connect_args=_PG_ARGS) if self._pg else None
+        self._path = None if self._pg or not engine.url.database else f"{engine.url.database}.lock"
+        self._held = None  # the connection or the open file
+
+    def take(self) -> bool:
+        """True when this engine holds the lock, now or already."""
+        if self.held():
+            return True
+        self.release()
+        if self._pg:
+            c = self._engine.connect()
+            if c.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": self.KEY}).scalar():
+                self._held = c
+                return True
+            c.close()
+            return False
+        f = open(self._path or os.devnull, "a")  # noqa: SIM115
+        if self._path and not _lock_file(f):
+            f.close()
+            return False
+        self._held = f
+        return True
+
+    def held(self) -> bool:
+        if self._held is None:
+            return False
+        if self._pg:
+            try:
+                self._held.execute(text("SELECT 1"))
+            except DBAPIError:
+                return False
+        return True
+
+    def release(self) -> None:
+        held, self._held = self._held, None
+        if held is not None:
+            with contextlib.suppress(DBAPIError):
+                held.close()
+
+
+def _lock_file(f) -> bool:
+    try:
+        try:
+            import fcntl
+
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except ImportError:  # Windows
+            import msvcrt
+
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        return False
+    return True

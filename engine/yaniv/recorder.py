@@ -34,6 +34,7 @@ class Recorder:
 
     @property
     def waiting(self) -> int:
+        """Records that are not saved yet."""
         return len(self._q)
 
     def _run(self) -> None:
@@ -68,6 +69,13 @@ class Recorder:
                     return
                 time.sleep(self.retry_s)
                 self._wake.set()
+
+    def flush(self, wait_s: float) -> bool:
+        """Wait until everything is saved. False when the database did not take it in time."""
+        end = time.monotonic() + wait_s
+        while self._q and time.monotonic() < end:
+            time.sleep(0.02)
+        return not self._q
 
     def close(self, wait_s: float = 10) -> None:
         self._stop = True

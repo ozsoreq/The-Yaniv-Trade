@@ -7,10 +7,14 @@ the same second, the stop is assumed.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 
 from ..costs import FeeTable
 from ..model import LONG, BrokerEvent, BrokerPosition, EntryOrder, Sec
+
+MAX_QUOTE_AGE_S = 2  # an older quote is not a price anyone trades at, for example during a halt
+UNSOLD_PENALTY = 0.01  # a position that could not be sold is booked this much worse than its last price
 
 
 @dataclass(slots=True)
@@ -46,8 +50,11 @@ class SimBroker:
         self.orders: dict[str, _Order] = {}
         self.pos: dict[str, _Position] = {}
         self.last: dict[str, Sec] = {}
+        self.last_ts: dict[str, int] = {}
+        self.log: dict[str, list[BrokerEvent]] = {}  # every fill, by trade
         self.events: list[BrokerEvent] = []
-        self.sent = 0  # entry orders received, to prove that nothing is resent
+        self.sent = 0  # entry orders accepted
+        self.received: Counter[str] = Counter()  # by trade ID, to prove that nothing is resent
         # Practice emergency: replies are lost until the engine looks the order up
         self.mute = False
         self._muted: list[BrokerEvent] = []
@@ -55,6 +62,7 @@ class SimBroker:
     # -- calls from the engine -----------------------------------------------------------------
 
     def submit_entry(self, order: EntryOrder) -> None:
+        self.received[order.trade_id] += 1
         if order.trade_id in self.orders:
             self._emit(BrokerEvent("reject", order.trade_id, self.ts, info="duplicate order ID"))
             return
@@ -92,6 +100,35 @@ class SimBroker:
     def positions(self) -> list[BrokerPosition]:
         return [BrokerPosition(p.trade_id, p.symbol, p.side, p.qty, p.avg, p.stop, p.target) for p in self.pos.values()]
 
+    def history(self, trade_id: str) -> list[BrokerEvent]:
+        self.events = [e for e in self.events if e.trade_id != trade_id]
+        self._muted = [e for e in self._muted if e.trade_id != trade_id]
+        o = self.orders.get(trade_id)
+        over = [BrokerEvent("done", trade_id, self.ts)] if o and o.status == "done" else []
+        return self.log.get(trade_id, []) + over
+
+    def adopt(self, trade_id: str, p: BrokerPosition) -> None:
+        self.pos[trade_id] = _Position(trade_id, p.symbol, p.side, p.qty, p.avg_price, p.stop, p.target, self.ts)
+
+    def close_out(self) -> None:
+        """Pretend money only: end every order and book every open position at its last price. A price
+        that is no longer fresh gets a penalty, because the real one would probably have been worse."""
+        self.mute = False
+        self.events += self._muted
+        self._muted = []
+        for tid, o in self.orders.items():
+            if o.status != "done":
+                o.status = "done"
+                self._emit(BrokerEvent("done", tid, self.ts, info="cancelled"))
+        for p in list(self.pos.values()):
+            s = self.last.get(p.symbol)
+            touch = p.avg if s is None else s.bid if p.side == LONG else s.ask
+            if s is None:
+                s = Sec(touch, touch, touch, touch, 0, 0, 0, 0, 0, touch, touch, 0, 0, 0)
+            if s.age + self.ts - self.last_ts.get(p.symbol, 0) > MAX_QUOTE_AGE_S:
+                touch *= 1 - p.side * UNSOLD_PENALTY
+            self._fill(p.trade_id, p.symbol, -p.side, p.qty, touch, s, "exit")
+
     def equity(self) -> float:
         total = self.cash
         for p in self.pos.values():
@@ -113,6 +150,7 @@ class SimBroker:
         """Match resting orders against this second's prices. Called before the trader sees the second."""
         self.ts = ts
         self.last.update(secs)
+        self.last_ts.update(dict.fromkeys(secs, ts))
         for tid in list(self.pos):
             p = self.pos[tid]
             s = secs.get(p.symbol)
@@ -128,7 +166,7 @@ class SimBroker:
         order = o.o
         if self.ts == order.ts + self.delay_s:
             self._emit(BrokerEvent("ack", order.trade_id, self.ts))
-        if s is not None and s.age <= 2:
+        if s is not None and s.age <= MAX_QUOTE_AGE_S:
             buy = order.side == LONG
             touch, size = (s.ask, s.asz) if buy else (s.bid, s.bsz)
             base = touch + order.side * self.fees.table["slippage_per_share"]
@@ -142,7 +180,7 @@ class SimBroker:
                                    info="filled" if o.filled >= order.qty else "cancelled"))
 
     def _work_position(self, p: _Position, s: Sec) -> None:
-        if self.ts <= p.since:
+        if self.ts <= p.since or s.age > MAX_QUOTE_AGE_S:
             return
         long = p.side == LONG
         touch = s.bid if long else s.ask
@@ -187,5 +225,6 @@ class SimBroker:
             p.qty -= qty
             if p.qty == 0:
                 del self.pos[tid]
-        self._emit(BrokerEvent("fill", tid, self.ts, leg, qty, price,
-                               bid=mid - half * self.fees.stress, ask=mid + half * self.fees.stress))
+        e = BrokerEvent("fill", tid, self.ts, leg, qty, price, bid=mid - half * self.fees.stress, ask=mid + half * self.fees.stress)
+        self.log.setdefault(tid, []).append(e)
+        self._emit(e)

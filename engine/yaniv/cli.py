@@ -8,11 +8,13 @@ import json
 import logging
 import sys
 import time
+import uuid
 from datetime import date, timedelta
 from pathlib import Path
 
 from .clock import ny_today, previous_trading_day, trading_days
 from .config import Config, load_dotenv
+from .thresholds import GATE_UNSEEN_DAYS
 
 
 def _open(cfg: Config):
@@ -20,7 +22,10 @@ def _open(cfg: Config):
     from .store.files import R2, BarStore
     from .store.repo import Repo
 
-    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        sys.exit(f"DATA_DIR ({cfg.data_dir}) cannot be used: {e.strerror}.")
     repo = Repo(db.connect(cfg.db_url))
     repo.seed()
     remote = R2(cfg.r2_endpoint, cfg.r2_bucket, cfg.r2_key, cfg.r2_secret) if cfg.r2_endpoint and cfg.r2_bucket else None
@@ -35,8 +40,12 @@ def serve(a, cfg: Config) -> None:
     import uvicorn
 
     from .api.app import create_app
+    from .api.auth import LOCAL
 
-    uvicorn.run(create_app(cfg), host=a.host, port=a.port, log_level="info", access_log=False, ws_ping_interval=20)
+    if cfg.no_login and a.host not in LOCAL:
+        sys.exit("LOCAL_NO_LOGIN=1 works only on this computer. Remove it, or start without --host.")
+    uvicorn.run(create_app(cfg), host=a.host, port=a.port, log_level="info", access_log=False, ws_ping_interval=20, ws_max_size=65536,
+                limit_concurrency=1000)
 
 
 def demo(a, cfg: Config) -> None:
@@ -44,6 +53,8 @@ def demo(a, cfg: Config) -> None:
     from .jobs import refresh_profiles
 
     repo, store = _open(cfg)
+    if a.days < 1:
+        sys.exit("Ask for at least one day, for example --days 30.")
     end = previous_trading_day(ny_today())
     days = trading_days(end - timedelta(days=a.days * 2), end)[-a.days:]
     real = [d for d in store.days() if store.source(d) != "synthetic"]
@@ -88,8 +99,12 @@ def refresh(a, cfg: Config) -> None:
 
     async def go() -> None:
         day = previous_trading_day(ny_today())
-        for name, step in (("calendar", lambda: jobs.refresh_calendar(repo, cfg.sec_user_agent, ny_today())),
-                           ("companies", lambda: jobs.refresh_companies(repo, cfg, day))):
+        steps = (("calendar", lambda: jobs.refresh_calendar(repo, cfg.sec_user_agent, ny_today())),
+                           ("companies", lambda: jobs.refresh_companies(repo, cfg, day)))
+        if not cfg.sec_user_agent:
+            print("calendar and companies: skipped, because SEC_USER_AGENT is not set")
+            steps = ()
+        for name, step in steps:
             try:
                 await step()
                 print(f"{name}: done")
@@ -107,29 +122,37 @@ def refresh(a, cfg: Config) -> None:
 
 def backtest(a, cfg: Config, gate: bool = False) -> None:
     """The phase 2 test. With `gate`, the result is recorded; the unseen days are used up a little each time."""
-    from .backtest.walkforward import evaluate_gate, walk_forward
-    from .capabilities import settings_hash
-    from .gates import record
+    from . import __version__, gates
+    from .backtest import walkforward
+    from .capabilities import settings_hash, trading_id
+    from .store.db import weights as weights_table
 
     repo, store = _open(cfg)
     days = [d for d in store.days() if (not a.start or d >= a.start) and (not a.end or d <= a.end)][5:]
     if not gate:
         # Leave the final unseen days alone while ideas are being tried
-        days = days[:-60]
+        days = days[:-GATE_UNSEEN_DAYS]
     if len(days) <= a.train:
-        sys.exit(f"Not enough stored days: need more than {a.train + 5 + (0 if gate else 60)}, have {len(store.days())}.")
+        sys.exit(f"Not enough stored days: need more than {a.train + 5 + (0 if gate else GATE_UNSEEN_DAYS)}, have {len(store.days())}.")
     sv, settings = repo.settings()
-    _, ins = repo.instructions()
+    iv, ins = repo.instructions()
+    unseen = days[-GATE_UNSEEN_DAYS:]
+    if gate and (why := gates.look_refused(repo, unseen)):
+        sys.exit(why)
+    if not gate:
+        repo.set("tuned_to", max(repo.get("tuned_to") or "", days[-1].isoformat()))
     tried = repo.get("combinations", [])
-    key = settings_hash(settings, ins)
+    # Another learning length, other days or other code is another try, just like another setting
+    key = settings_hash(trading_id(settings, ins), a.train, a.step, str(a.start), str(a.end), __version__)
     if key not in tried:
         tried.append(key)
         repo.set("combinations", tried)
     fees = repo.fees()
     t0 = time.time()
-    res = walk_forward(store, days, settings, ins, fees, repo.events(days[0], days[-1]), train=a.train, step=a.step, cash=a.money, progress=print)
-    out = evaluate_gate(res, fees, start_money=a.money, source=store.source(days[-1]), combinations=len(tried))
-    out["settings_version"] = sv
+    events = repo.events(days[0], days[-1])
+    res = walkforward.walk_forward(store, days, settings, ins, fees, events, train=a.train, step=a.step, cash=a.money, progress=print)
+    out = walkforward.evaluate_gate(res, fees, start_money=a.money, source=", ".join(sorted({store.source(d) for d in days})),
+                                    combinations=len(tried), calendar=gates.calendar_gap(events, days[0], days[-1]))
     print(f"\n{len(res[1.0])} unseen days in {time.time() - t0:.0f} seconds. Weights were always fitted on earlier days only.")
     for label, s in (("All unseen days", out["all_unseen"]), ("Last 60 days", out["holdout"]), ("Last 60, double costs", out["holdout_doubled"])):
         print(f"  {label:22} {s['trades']:5} trades  net {s['net']:+10,.2f}  before costs {s['gross']:+10,.2f}  costs {s['cost']:9,.2f}")
@@ -137,9 +160,19 @@ def backtest(a, cfg: Config, gate: bool = False) -> None:
     for c in out["checks"]:
         print(f"  {'PASS' if c['ok'] else 'FAIL'}  {c['name']}: {c['detail']}")
     if gate:
-        record(repo, 2, out, "command line")
+        setup = {"id": uuid.uuid4().hex[:12], "trading": trading_id(settings, ins), "settings_version": sv, "instructions_version": iv, "train_days": a.train}
+        if out["passed"]:
+            print("\nFitting the final weights the same way, on the newest days")
+            w, first, last = walkforward.final_weights(store, days, settings, ins, events, a.train)
+        gates.record_past(repo, out, unseen, setup, "command line")
         repo.set("gate2_report", {k: v for k, v in out.items() if k != "checks"})
-        print("\nGate 2 passed." if out["passed"] else "\nGate 2 not passed. The design says to stop here rather than go live.")
+        if out["passed"]:
+            v = repo.add_version(weights_table, w.table, "Made the way gate 2 tested, on the newest days", status="proposed", trained_from=first, trained_to=last,
+                                 metrics={"kind": "fitted", "gate2": setup["id"], "train_days": a.train})
+            repo.audit("command line", "weights proposed", {"version": v})
+            print(f"\nGate 2 passed. Approve weights version {v} in the app before you start the paper trial.")
+        else:
+            print("\nGate 2 not passed. The design says to stop here rather than go live.")
     else:
         print("\nThis was a trial run on days before the final 60. Record the gate with: yaniv gate 2")
     if a.json:
@@ -165,7 +198,10 @@ def retune_now(a, cfg: Config) -> None:
     from .retune import retune
 
     repo, store = _open(cfg)
-    r = retune(repo, store, train_days=a.train, progress=print)
+    try:
+        r = retune(repo, store, train_days=a.train, progress=print)
+    except ValueError as e:
+        sys.exit(str(e))
     print(r["note"], "Approve or reject it in the app." if r["better"] else "The current weights stay.")
 
 
@@ -256,7 +292,14 @@ def main() -> None:
     a = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    a.fn(a, Config())
+    from sqlalchemy.exc import OperationalError
+
+    try:
+        a.fn(a, Config())
+    except OperationalError:
+        sys.exit("The database does not answer. Check DATABASE_URL, or leave it empty to use a file in DATA_DIR.")
+    except OSError as e:
+        sys.exit(f"{e.strerror or type(e).__name__}: {e.filename or 'check the network and DATA_DIR'}")
 
 
 if __name__ == "__main__":

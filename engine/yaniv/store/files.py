@@ -18,7 +18,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from ..clock import session
-from ..market.profiles import MAX_DAYS, Profile, build_profile, summarize_day
+from ..market.profiles import FIELDS, MAX_DAYS, Profile, build_profile, summarize_day
 from ..model import SEC_FIELDS, Sec
 from ..universe import ALL_SYMBOLS
 
@@ -134,7 +134,7 @@ class BarStore:
         path = self._summary_path(day)
         if path.exists():
             with np.load(path) as z:
-                if set(ALL_SYMBOLS) <= set(z.files):
+                if set(ALL_SYMBOLS) <= set(z.files) and z[ALL_SYMBOLS[0]].shape[1] == len(FIELDS):
                     return {k: z[k] for k in z.files}
         s = session(day)
         out = {}

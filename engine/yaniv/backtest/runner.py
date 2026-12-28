@@ -69,6 +69,8 @@ def run_day(day: date, bars: dict[str, dict[int, Sec]], profiles: dict[str, Prof
         secs = {sym: b[ts] for sym, b in cols if ts in b}
         broker.on_second(ts, secs)
         trader.on_second(ts, secs)
+    if trader.trades:
+        trader.close_out("could not be closed")
     return DayResult(day, cash, broker.equity(), trader.closed, trader.skipped, trader.halted)
 
 
@@ -87,6 +89,16 @@ def run_days(store: BarStore, days: list[date], settings: dict, instructions: di
         if on_day:
             on_day(r)
     return out
+
+
+def t_value(xs: list[float]) -> float:
+    """The average in units of its own uncertainty. Around zero for luck; above 2 is rarely luck."""
+    n = len(xs)
+    if n < 2 or not any(xs):
+        return 0.0
+    mean = sum(xs) / n
+    sd = (sum((x - mean) ** 2 for x in xs) / (n - 1)) ** 0.5
+    return round(max(-99.0, min(99.0, mean / max(sd / n**0.5, 1e-9))), 2)
 
 
 def summarize(days: list[DayResult], start_money: float) -> dict[str, Any]:

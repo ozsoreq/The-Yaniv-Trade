@@ -1,4 +1,8 @@
-"""One user, signed in with a passkey. The first passkey needs the setup code from the server's settings."""
+"""One user, signed in with a passkey. The first passkey needs the setup code from the server's settings.
+
+Nothing a stranger sends is kept in memory: challenges are signed instead of stored, and only used ones are
+remembered. Checking a session needs neither the database nor a free thread, so the kill switch never waits for them.
+"""
 
 from __future__ import annotations
 
@@ -7,13 +11,15 @@ import hashlib
 import hmac
 import json
 import secrets
+import struct
+import threading
 import time
 from typing import Any
 from urllib.parse import urlsplit
 
 import webauthn
 from fastapi import HTTPException, Request
-from webauthn.helpers import base64url_to_bytes
+from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 from webauthn.helpers.structs import (
     AuthenticatorSelectionCriteria,
     PublicKeyCredentialDescriptor,
@@ -26,126 +32,203 @@ from ..store.repo import Repo
 
 SESSION_S = 12 * 3600
 CHALLENGE_S = 300
-MAX_FAILS = 10
+MAX_FAILS = 10  # wrong setup codes in 15 minutes
+NOTE_EVERY_S = 600  # failed sign-ins reach the change log at most this often, with a count
+LOCAL = ("localhost", "127.0.0.1", "::1")
+
+
+def _same(a: str, b: str) -> bool:
+    return hmac.compare_digest(a.encode("utf-8", "replace"), b.encode("utf-8", "replace"))
 
 
 class Auth:
     def __init__(self, cfg: Config, repo: Repo):
         self.cfg, self.repo = cfg, repo
-        self.rp_id = urlsplit(cfg.ui_origin).hostname or "localhost"
-        if cfg.no_login and self.rp_id not in ("localhost", "127.0.0.1"):
+        origin = urlsplit(cfg.ui_origin)
+        if origin.scheme not in ("http", "https") or not origin.hostname:
+            raise RuntimeError("UI_ORIGIN must be the full address of the web app, for example https://trade.example.com")
+        self.rp_id = origin.hostname
+        if cfg.no_login and self.rp_id not in LOCAL:
             raise RuntimeError("LOCAL_NO_LOGIN=1 is only allowed when UI_ORIGIN is on localhost.")
         if cfg.no_login and cfg.has_broker:
             raise RuntimeError("LOCAL_NO_LOGIN=1 cannot be combined with a real broker account.")
         if not cfg.no_login and len(cfg.session_secret) < 32:
             raise RuntimeError("Set SESSION_SECRET to at least 32 random characters (or LOCAL_NO_LOGIN=1 on your own computer).")
         self._key = cfg.session_secret.encode() or secrets.token_bytes(32)
-        self._challenges: dict[bytes, float] = {}
+        self._version = repo.get("token_version", 1) if repo else 1  # sessions of an older version have ended
+        self._used: dict[bytes, float] = {}
         self._fails: list[float] = []
+        self._refused, self._noted = 0, 0.0
+        self._lock = threading.Lock()
 
     # -- session tokens ------------------------------------------------------------------------------
 
     def issue(self) -> str:
-        body = base64.urlsafe_b64encode(json.dumps({"exp": int(time.time()) + SESSION_S, "n": secrets.token_hex(8)}).encode()).decode()
+        doc = {"exp": int(time.time()) + SESSION_S, "v": self._version, "n": secrets.token_hex(8)}
+        body = base64.urlsafe_b64encode(json.dumps(doc).encode()).decode()
         return f"{body}.{self._sign(body)}"
 
     def _sign(self, body: str) -> str:
-        return hmac.new(self._key, body.encode(), hashlib.sha256).hexdigest()
+        return hmac.new(self._key, body.encode("utf-8", "replace"), hashlib.sha256).hexdigest()
+
+    def expires(self, token: str | None) -> float:
+        """When this session ends, or 0 if it is not a valid one."""
+        if self.cfg.no_login:
+            return float("inf")
+        body, _, sig = (token if isinstance(token, str) else "").partition(".")
+        if not sig or not _same(sig, self._sign(body)):
+            return 0.0
+        try:
+            d = json.loads(base64.urlsafe_b64decode(body))
+            return d["exp"] if d["v"] == self._version and d["exp"] > time.time() else 0.0
+        except (ValueError, KeyError):
+            return 0.0
 
     def valid(self, token: str | None) -> bool:
-        if self.cfg.no_login:
-            return True
-        body, _, sig = (token or "").partition(".")
-        if not sig or not hmac.compare_digest(sig, self._sign(body)):
-            return False
-        try:
-            return json.loads(base64.urlsafe_b64decode(body))["exp"] > time.time()
-        except (ValueError, KeyError):
-            return False
+        return self.expires(token) > 0
 
-    def require(self, request: Request) -> str:
+    async def require(self, request: Request) -> str:
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
         if not self.valid(token if scheme.lower() == "bearer" else None):
             raise HTTPException(401, "Sign in first.")
         return "owner"
+
+    def end_all_sessions(self) -> None:
+        """Every token issued so far stops working. Saved first, so a restart cannot bring one back."""
+        with self._lock:
+            self.repo.set("token_version", self._version + 1)
+            self._version += 1
+
+    # -- challenges ----------------------------------------------------------------------------------------
+
+    def _new_challenge(self, purpose: str) -> bytes:
+        body = struct.pack(">d", time.time() + CHALLENGE_S) + secrets.token_bytes(16)
+        return body + self._mac(purpose, body)
+
+    def _mac(self, purpose: str, body: bytes) -> bytes:
+        return hmac.new(self._key, f"challenge:{purpose}:".encode() + body, hashlib.sha256).digest()
+
+    def _read_challenge(self, credential: dict[str, Any], purpose: str) -> bytes:
+        try:
+            c = base64url_to_bytes(json.loads(base64url_to_bytes(credential["response"]["clientDataJSON"]))["challenge"])
+            body, mac = c[:24], c[24:]
+            if not hmac.compare_digest(mac, self._mac(purpose, body)):
+                raise ValueError
+            until = struct.unpack(">d", body[:8])[0]
+        except Exception:
+            raise HTTPException(400, "The passkey answer could not be read.") from None
+        if until < time.time():
+            raise HTTPException(400, "That took too long. Try again.")
+        return c
+
+    def _use_up(self, c: bytes) -> None:
+        """Each challenge works once. Called only after the passkey's signature was found right."""
+        with self._lock:
+            now = time.time()
+            self._used = {k: t for k, t in self._used.items() if t > now}
+            if c in self._used:
+                raise HTTPException(400, "That answer was already used. Try again.")
+            self._used[c] = now + CHALLENGE_S
 
     # -- passkeys ----------------------------------------------------------------------------------------
 
     def status(self) -> dict[str, bool]:
         return {"login_needed": not self.cfg.no_login, "has_passkey": bool(self.repo.passkeys())}
 
-    def _new_challenge(self) -> bytes:
-        now = time.time()
-        self._challenges = {c: t for c, t in self._challenges.items() if t > now}
-        c = secrets.token_bytes(32)
-        self._challenges[c] = now + CHALLENGE_S
-        return c
+    def _refuse(self, what: str) -> None:
+        with self._lock:
+            self._refused += 1
+            n, now = self._refused, time.time()
+            if now - self._noted < NOTE_EVERY_S:
+                return
+            self._noted, self._refused = now, 0
+        self.repo.audit("unknown", "sign-in refused", {"why": what, "times": n})
 
-    def _use_challenge(self, credential: dict[str, Any]) -> bytes:
-        try:
-            data = json.loads(base64url_to_bytes(credential["response"]["clientDataJSON"]))
-            c = base64url_to_bytes(data["challenge"])
-        except (KeyError, ValueError, TypeError):
-            raise HTTPException(400, "The passkey answer could not be read.") from None
-        if self._challenges.pop(c, 0) < time.time():
-            raise HTTPException(400, "The sign-in took too long. Try again.")
-        return c
-
-    def _throttle(self) -> None:
+    def may_register(self, code: str, token: str | None) -> bool:
+        """The setup code creates the first passkey. Later ones need an existing sign-in: then this returns True."""
+        if self.repo.passkeys():
+            if self.cfg.no_login or not self.valid(token):
+                raise HTTPException(403, "Sign in with an existing passkey before adding another.")
+            return True
         now = time.time()
         self._fails = [t for t in self._fails if t > now - 900]
         if len(self._fails) >= MAX_FAILS:
-            raise HTTPException(429, "Too many failed attempts. Wait 15 minutes.")
-
-    def may_register(self, code: str, token: str | None) -> None:
-        """The setup code creates the first passkey. Later ones need an existing sign-in."""
-        self._throttle()
-        if self.repo.passkeys():
-            if not self.valid(token):
-                raise HTTPException(403, "Sign in with an existing passkey before adding another.")
-        elif not self.cfg.setup_code or not hmac.compare_digest(code.encode(), self.cfg.setup_code.encode()):
-            self._fails.append(time.time())
+            raise HTTPException(429, "Too many wrong setup codes. Wait 15 minutes.")
+        if not self.cfg.setup_code or not _same(code, self.cfg.setup_code):
+            self._fails.append(now)
+            self._refuse("wrong setup code")
             raise HTTPException(403, "That setup code is not right.")
+        return False
 
-    def register_options(self) -> dict[str, Any]:
+    def register_options(self, another: bool) -> dict[str, Any]:
         o = webauthn.generate_registration_options(
-            rp_id=self.rp_id, rp_name="Yaniv Trade", user_name="owner", user_id=b"owner", challenge=self._new_challenge(),
+            rp_id=self.rp_id, rp_name="Yaniv Trade", user_name="owner", user_id=b"owner", challenge=self._new_challenge("another" if another else "first"),
             authenticator_selection=AuthenticatorSelectionCriteria(resident_key=ResidentKeyRequirement.PREFERRED,
                                                                    user_verification=UserVerificationRequirement.REQUIRED),
             exclude_credentials=[PublicKeyCredentialDescriptor(id=p["credential_id"]) for p in self.repo.passkeys()])
         return json.loads(webauthn.options_to_json(o))
 
-    def register(self, credential: dict[str, Any], name: str) -> str:
+    def register(self, credential: dict[str, Any], name: str, another: bool) -> str:
+        """The challenge for another passkey is only given out after a fresh check, so it proves that check."""
+        c = self._read_challenge(credential, "another" if another else "first")
         try:
             v = webauthn.verify_registration_response(
-                credential=credential, expected_challenge=self._use_challenge(credential), expected_rp_id=self.rp_id,
+                credential=credential, expected_challenge=c, expected_rp_id=self.rp_id,
                 expected_origin=self.cfg.ui_origin, require_user_verification=True)
-        except HTTPException:
-            raise
         except Exception:
             raise HTTPException(400, "The passkey could not be verified.") from None
+        self._use_up(c)
         self.repo.add_passkey(credential_id=v.credential_id, public_key=v.credential_public_key, sign_count=v.sign_count, name=name[:60])
         self.repo.audit("owner", "passkey added", {"name": name[:60]})
         return self.issue()
 
-    def login_options(self) -> dict[str, Any]:
+    def ask(self, purpose: str) -> dict[str, Any]:
+        """Options for signing in ("login") or for a fresh check by someone who is signed in ("check")."""
         o = webauthn.generate_authentication_options(
-            rp_id=self.rp_id, challenge=self._new_challenge(), user_verification=UserVerificationRequirement.REQUIRED,
+            rp_id=self.rp_id, challenge=self._new_challenge(purpose), user_verification=UserVerificationRequirement.REQUIRED,
             allow_credentials=[PublicKeyCredentialDescriptor(id=p["credential_id"]) for p in self.repo.passkeys()])
         return json.loads(webauthn.options_to_json(o))
 
-    def login(self, credential: dict[str, Any]) -> str:
-        self._throttle()
-        challenge = self._use_challenge(credential)
+    def login_options(self) -> dict[str, Any]:
+        return self.ask("login")
+
+    def _verify(self, credential: dict[str, Any], purpose: str) -> None:
+        c = self._read_challenge(credential, purpose)
         try:
             cid = base64url_to_bytes(credential["id"])
             key = next(p for p in self.repo.passkeys() if p["credential_id"] == cid)
             v = webauthn.verify_authentication_response(
-                credential=credential, expected_challenge=challenge, expected_rp_id=self.rp_id, expected_origin=self.cfg.ui_origin,
+                credential=credential, expected_challenge=c, expected_rp_id=self.rp_id, expected_origin=self.cfg.ui_origin,
                 credential_public_key=key["public_key"], credential_current_sign_count=key["sign_count"], require_user_verification=True)
         except Exception:
-            self._fails.append(time.time())
+            self._refuse("passkey not accepted")
             raise HTTPException(403, "That passkey was not accepted.") from None
+        self._use_up(c)
         self.repo.touch_passkey(cid, v.new_sign_count)
+
+    def login(self, credential: dict[str, Any]) -> str:
+        # No limit on tries: a signature cannot be guessed, and a limit would let strangers lock the owner out
+        self._verify(credential, "login")
         self.repo.audit("owner", "signed in")
         return self.issue()
+
+    def fresh(self, credential: dict[str, Any] | None) -> None:
+        """A session may be stolen, so the steps that matter most ask for the passkey again."""
+        if self.cfg.no_login:
+            return
+        if not credential:
+            raise HTTPException(403, "Confirm this with your passkey.")
+        self._verify(credential, "check")
+
+    def passkeys(self) -> list[dict[str, Any]]:
+        return [{"id": bytes_to_base64url(p["credential_id"]), "name": p["name"], "created_at": p["created_at"]} for p in self.repo.passkeys()]
+
+    def remove_passkey(self, passkey_id: str) -> None:
+        with self._lock:
+            keys = {bytes_to_base64url(p["credential_id"]): p for p in self.repo.passkeys()}
+            if passkey_id not in keys:
+                raise HTTPException(404, "That passkey does not exist.")
+            if len(keys) == 1:
+                raise HTTPException(409, "This is the only passkey. Add another one first, or you could not sign in again.")
+            self.repo.delete_passkey(keys[passkey_id]["credential_id"])
+        self.repo.audit("owner", "passkey removed", {"name": keys[passkey_id]["name"]})

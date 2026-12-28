@@ -6,13 +6,15 @@ from collections.abc import Callable, Iterable
 from datetime import date
 from typing import Any
 
-from .backtest.runner import summarize
+from . import gates
+from .backtest.runner import summarize, t_value
 from .backtest.walkforward import Job, _collect, _replay, process_pool
 from .market.events import CalendarEvent
 from .store.db import weights as weights_table
 from .store.files import BarStore
 from .store.repo import Repo
 from .strategy.fit import fit, quality
+from .thresholds import RETUNE_T, RETUNE_TRADES
 
 UNSEEN_DAYS = 20
 MIN_TRAIN_DAYS = 40
@@ -42,15 +44,22 @@ def retune(repo: Repo, store: BarStore, *, train_days: int = 120, events: Iterab
         new = fit([s for d in train for s in samples[d]])
         progress(f"Trading the last {UNSEEN_DAYS} days with both sets of weights")
         runs = {name: [pool.submit(_replay, job, d, w.table, fees, 1.0, 10_000.0) for d in unseen] for name, w in (("current", current), ("new", new))}
-        results = {k: summarize([f.result() for f in v], 10_000.0) for k, v in runs.items()}
+        replays = {k: [f.result() for f in v] for k, v in runs.items()}
+    results = {k: summarize(v, 10_000.0) for k, v in replays.items()}
     held_back = [s for d in unseen for s in samples[d]]
-    better = results["new"]["net"] > results["current"]["net"] and results["new"]["net"] > 0
+    a = results["new"]
+    t = t_value([x.net - y.net for x, y in zip(replays["new"], replays["current"], strict=True)])
+    why = (f"Only {a['trades']} trades on those days, and {RETUNE_TRADES} are needed to judge." if a["trades"] < RETUNE_TRADES
+           else "The new weights lost money." if a["net"] <= 0
+           else f"The advantage could be luck: its score is {t:.1f}, and {RETUNE_T:g} is needed." if t < RETUNE_T else None)
+    better = why is None
     metrics = {
-        "kind": "fitted", "current": results["current"], "new": results["new"], "current_version": current.version,
+        "kind": "fitted", "train_days": train_days, "gate2": gates.lineage(repo, settings, instructions, train_days),
+        "t_value": t, "why_not": why, "current": results["current"], "new": results["new"], "current_version": current.version,
         "fit_quality": quality(held_back, new), "training_signals": sum(len(samples[d]) for d in train),
         "unseen_from": unseen[0].isoformat(), "unseen_to": unseen[-1].isoformat(), "source": store.source(unseen[-1]),
     }
-    note = (f"Made ${results['new']['net']:,.2f} on {UNSEEN_DAYS} unseen days, against ${results['current']['net']:,.2f} for the current weights.")
+    note = (f"Made ${results['new']['net']:,.2f} on {UNSEEN_DAYS} unseen days, against ${results['current']['net']:,.2f} for the current weights." + (f" {why}" if why else ""))
     v = repo.add_version(weights_table, new.table, note, status="proposed" if better else "rejected", trained_from=train[0], trained_to=train[-1], metrics=metrics)
     repo.audit("engine", "weights proposed" if better else "new weights did not win", {"version": v, "note": note})
     return {"version": v, "better": better, "note": note, "metrics": metrics}

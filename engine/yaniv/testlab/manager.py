@@ -55,6 +55,7 @@ class RunManager:
     def __init__(self, repo: Repo, store: BarStore, publish: Publish):
         self.repo, self.store, self.publish = repo, store, publish
         self.active: dict[str, Run] = {}
+        self._starting = 0  # places taken by tests that are being prepared
         self._tasks: set[asyncio.Task] = set()
 
     def plan(self, req: dict[str, Any], *, live_day: date | None = None) -> dict[str, Any]:
@@ -73,7 +74,9 @@ class RunManager:
         try:
             settings = validate(req.get("settings") or saved, "test")
             variants = [{"label": str(v.get("label") or f"Setup {'AB'[i]}")[:40], "settings": validate(v["settings"], "test")}
-                        for i, v in enumerate(req.get("variants") or [])]
+                        for i, v in enumerate((req.get("variants") or [])[:2])]
+        except KeyError:
+            raise RunError("Each side of a comparison needs its checkboxes.") from None
         except SettingsError as e:
             raise RunError(str(e)) from None
         if kind == "follow":
@@ -107,8 +110,16 @@ class RunManager:
         }
 
     async def start(self, req: dict[str, Any], *, live_day: date | None = None, profiles: dict | None = None) -> str:
-        if len(self.active) >= MAX_RUNNING:
+        # The place is taken before the first wait, so requests that arrive together cannot all pass
+        if len(self.active) + self._starting >= MAX_RUNNING:
             raise RunError("Two tests are already running. Stop one first.")
+        self._starting += 1
+        try:
+            return await self._start(req, live_day, profiles)
+        finally:
+            self._starting -= 1
+
+    async def _start(self, req: dict[str, Any], live_day: date | None, profiles: dict | None) -> str:
         cfg = await asyncio.to_thread(self.plan, req, live_day=live_day)
         if profiles:
             cfg["profiles"] = {s: p.to_dict() for s, p in profiles.items()}
@@ -118,16 +129,24 @@ class RunManager:
             env={k: os.environ[k] for k in SAFE_ENV if k in os.environ}, limit=64 * 1024 * 1024,
         )
         run = Run(run_id, cfg, proc)
-        self.active[run_id] = run
         label = str(req.get("label") or "")[:80] or _label(cfg)
-        await asyncio.to_thread(self.repo.create_run, id=run_id, kind=cfg["kind"], status="running", label=label, source=cfg["source"],
-                                config={k: v for k, v in cfg.items() if k not in ("instructions", "events", "data_root", "profiles", "weights")}
-                                | {"weights_version": cfg["weights"]["version"], "weights_kind": cfg["weights"]["kind"]})
+        try:
+            await asyncio.to_thread(self._save_new, run, label)
+        except BaseException:
+            proc.kill()
+            raise
+        self.active[run_id] = run
         await self._write(run, cfg)
         task = asyncio.create_task(self._relay(run))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return run_id
+
+    def _save_new(self, run: Run, label: str) -> None:
+        cfg = run.cfg
+        self.repo.create_run(id=run.id, kind=cfg["kind"], status="running", label=label, source=cfg["source"],
+                             config={k: v for k, v in cfg.items() if k not in ("instructions", "events", "data_root", "profiles", "weights")}
+                             | {"weights_version": cfg["weights"]["version"], "weights_kind": cfg["weights"]["kind"]})
 
     async def _write(self, run: Run, msg: dict) -> None:
         try:

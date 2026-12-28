@@ -13,6 +13,7 @@ from datetime import UTC, date, datetime
 from typing import Any
 
 import httpx
+import numpy as np
 
 from ..clock import session
 from ..market.bars import BarBuilder
@@ -25,6 +26,7 @@ log = logging.getLogger(__name__)
 BASE = "https://data.alpaca.markets"
 PER_MINUTE = 190  # the free plan allows 200
 PAGE = 10_000
+QUOTE_STEP_S = 0.1  # the live feed sends at most one quote per stock in this time, so past quotes are thinned alike
 SHARES_SINCE = date(2025, 11, 3)  # quote sizes were in lots of 100 before this date
 # Sale conditions that do not reflect the current price: average-price, late, prior-reference,
 # derivatively priced, official open/close and extended-hours prints.
@@ -115,7 +117,7 @@ class AlpacaHistory:
                             keep[k].append(float(r[k]))
                     yield t, r
 
-        quotes, trades = rows("quotes", start - 60), rows("trades", start)
+        quotes, trades = thin(rows("quotes", start - 60)), rows("trades", start)
         q, tr = await anext(quotes, None), await anext(trades, None)
         for sec in range(start, end):
             edge = sec + 1
@@ -159,6 +161,26 @@ class AlpacaHistory:
             for d, s in todo:
                 tg.create_task(one(d, s))
         return done
+
+
+async def thin(quotes: AsyncIterator[tuple[float, dict]]) -> AsyncIterator[tuple[float, dict]]:
+    """Only the last quote of each tenth of a second. Order flow adds up every quote, so more quotes give more flow."""
+    last: tuple[float, dict] | None = None
+    async for q in quotes:
+        if last and int(q[0] / QUOTE_STEP_S) != int(last[0] / QUOTE_STEP_S):
+            yield last
+        last = q
+    if last:
+        yield last
+
+
+def flow_strength(live: dict[int, Sec], full: dict[int, Sec]) -> float | None:
+    """How much ten-second order flow swings in our own recording against Alpaca's copy. 1 is equal."""
+    both = sorted(live.keys() & full.keys())
+    if len(both) < 600:
+        return None
+    a, b = (np.convolve([x[t].ofi for t in both], np.ones(10), "valid").std() for x in (live, full))
+    return round(float(a / b), 3) if b else None
 
 
 def _iso(ts: int) -> str:

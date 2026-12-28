@@ -34,7 +34,7 @@ class SymbolState:
     """All running totals for one stock during one session. Index i is seconds since the session start."""
 
     __slots__ = ("symbol", "profile", "i", "mid", "sec", "c_ofi", "c_bv", "c_sv", "c_v", "c_pv", "c_sq",
-                 "hi", "lo", "hi_prev", "lo_prev", "window", "dist_hi", "dist_lo", "sig", "offset", "first")
+                 "hi", "lo", "hi_prev", "lo_prev", "scale", "window", "dist_hi", "dist_lo", "sig", "offset", "first")
 
     def __init__(self, symbol: str, profile: Profile | None, *, window: int = 300, offset: int = 0):
         self.symbol = symbol
@@ -57,10 +57,21 @@ class SymbolState:
         self.dist_lo: deque[tuple[int, float]] = deque()
         self.sec: Sec | None = None
         self.sig = Signals()
+        self.scale = 0.0  # today's price against the profile's: far from 1 only after a stock split
 
     @property
     def usable(self) -> bool:
         return self.profile is not None and self.profile.usable
+
+    def set_window(self, window: int) -> None:
+        """Change the breakout look-back in the middle of a session."""
+        if window == self.window:
+            return
+        self.window = window
+        self.hi.clear()
+        self.lo.clear()
+        for k in range(max(self.first, self.i - window), self.i + 1):
+            self._extreme(k, self.mid[k])
 
     def warm(self, seconds: int) -> bool:
         return self.i - self.first >= seconds
@@ -112,6 +123,10 @@ class SymbolState:
             lo.popleft()
         self.hi_prev = hi[0][1] if hi else m
         self.lo_prev = lo[0][1] if lo else m
+        self._extreme(i, m)
+
+    def _extreme(self, i: int, m: float) -> None:
+        hi, lo = self.hi, self.lo
         while hi and hi[-1][1] <= m:
             hi.pop()
         hi.append((i, m))
@@ -135,10 +150,12 @@ class SymbolState:
 
         g.price = m
         g.spread_bps = (s.ask - s.bid) / m * 1e4
-        sd = p.ofi_sd[minute]
+        # Shares of today's price, compared with shares of the profile's price
+        k = self.scale = self.scale or (m / p.price if p.price else 1.0)
+        sd, usual = p.ofi_sd[minute] / k, p.ofi_mean[minute] / k
         ofi10 = back(self.c_ofi, 10)
-        g.flow_10s = (ofi10 - p.ofi_mean[minute]) / sd
-        g.flow_prev_30s = (back(self.c_ofi, 40) - ofi10 - 3 * p.ofi_mean[minute]) / (sd * 1.7320508)
+        g.flow_10s = (ofi10 - usual) / sd
+        g.flow_prev_30s = (back(self.c_ofi, 40) - ofi10 - 3 * usual) / (sd * 1.7320508)
         buys, sells = back(self.c_bv, 30), back(self.c_sv, 30)
         g.buy_share_30s = buys / (buys + sells) if buys + sells > 0 else 0.5
         g.momentum_60s_bps = ret(60)
@@ -147,7 +164,7 @@ class SymbolState:
         vol = self.c_v[i]
         g.vwap_bps = (m * vol / self.c_pv[i] - 1) * 1e4 if vol > 0 and self.c_pv[i] > 0 else 0.0
         g.vwap_z = g.vwap_bps / p.vwap_dist_bps[minute]
-        g.volume_vs_normal = back(self.c_v, 60) / p.volume[minute]
+        g.volume_vs_normal = back(self.c_v, 60) * k / p.volume[minute]
         normal = p.vol_2min_bps[minute]
         n = min(VOL_WINDOW, i - self.first)
         if n >= 60:

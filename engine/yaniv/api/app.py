@@ -8,12 +8,13 @@ import os
 import signal
 from contextlib import asynccontextmanager
 from datetime import date, time, timedelta
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response, WebSocket
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from .. import __version__, capabilities, gates, results
 from ..capabilities import SettingsError, diff_settings, validate
@@ -21,7 +22,7 @@ from ..clock import is_trading_day, ny_today
 from ..config import Config
 from ..costs import FeeTable, expenses
 from ..live import EngineError, LiveEngine
-from ..market.events import KINDS
+from ..market.events import BY_USER, KINDS
 from ..sources.alerts import Alerts
 from ..store import db
 from ..store.files import R2, BarStore
@@ -31,9 +32,14 @@ from ..testlab.manager import RunError
 from ..universe import SETUP_LABELS, STOCKS, SYMBOLS
 from .auth import Auth
 from .hub import Hub
+from .limit import BodyLimit
 
 log = logging.getLogger(__name__)
 Who = Any  # the signed-in user, from Depends
+RowId = Annotated[int, Path(ge=1, lt=2**31)]
+Slider = Annotated[float, Query(allow_inf_nan=False)]
+LIST_DAYS = 90  # how far ahead the calendar shows public events
+FAR_DAYS = 730
 
 
 class Confirm(BaseModel):
@@ -42,6 +48,7 @@ class Confirm(BaseModel):
 
 class ModeIn(Confirm):
     mode: Literal["paper", "live"]
+    passkey: dict | None = None  # a fresh answer, needed for live
 
 
 class SettingsIn(Confirm):
@@ -66,11 +73,48 @@ class EventIn(BaseModel):
     time: str | None = None
     symbol: str | None = None
     title: str = Field("", max_length=120)
+    far: bool = False  # yes, more than 90 days ahead
 
 
 class EarningsIn(BaseModel):
     day: date
     time: str | None = None
+
+
+Price = Annotated[float, Field(strict=True, ge=0, lt=1e9, allow_inf_nan=False)]
+
+
+class BrokerPrices(BaseModel):
+    label: str = Field(min_length=1, max_length=60)
+    commission_per_share: Price
+    commission_min: Price
+    clearing_per_share: Price
+    data_monthly: Price
+    note: str = Field("", max_length=300)
+
+
+class Regulatory(BaseModel):
+    sec_per_million: Price
+    finra_per_share: Price
+    finra_max: Price
+
+
+class Hosting(BaseModel):
+    server_monthly: Price
+    database_monthly: Price
+    interface_monthly: Price
+    storage_monthly: Price
+    server_hourly: Price
+    storage_gb_monthly: Price
+
+
+class PriceTable(BaseModel):
+    active_broker: str
+    brokers: dict[str, BrokerPrices] = Field(max_length=12)
+    regulatory: Regulatory
+    slippage_per_share: Price
+    hosting: Hosting
+    tax_pct: Annotated[Price, Field(le=100)]
 
 
 class FeesIn(BaseModel):
@@ -82,9 +126,9 @@ class RunIn(BaseModel):
     kind: Literal["replay", "follow", "compare"]
     from_: str | None = Field(None, alias="from")
     to: str | None = None
-    speed: float = 1
+    speed: float = Field(1, allow_inf_nan=False)
     symbols: list[str] | None = None
-    start_money: float = 10_000
+    start_money: float = Field(10_000, allow_inf_nan=False)
     settings: dict | None = None
     variants: list[dict] | None = None
     double_costs: bool = False
@@ -93,7 +137,7 @@ class RunIn(BaseModel):
 
 class RunCommand(BaseModel):
     cmd: Literal["pause", "resume", "stop", "speed", "drill", "kill", "rearm"]
-    value: float | None = None
+    value: float | None = Field(None, allow_inf_nan=False)
     key: str | None = None
 
 
@@ -109,6 +153,11 @@ class Passkey(BaseModel):
 
 class SetupCode(BaseModel):
     code: str = ""
+    passkey: dict | None = None  # a fresh answer from an existing passkey, needed to add another
+
+
+class Fresh(BaseModel):
+    passkey: dict | None = None
 
 
 def _time(v: str | None) -> str | None:
@@ -143,12 +192,22 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
         await engine.close()
 
     app = FastAPI(title="Yaniv Trade engine", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(BodyLimit)
     app.add_middleware(CORSMiddleware, allow_origins=[cfg.ui_origin], allow_methods=["*"], allow_headers=["authorization", "content-type"])
     app.state.engine, app.state.repo, app.state.store, app.state.auth = engine, repo, store, auth
     me = Depends(auth.require)
 
-    for err in (EngineError, SettingsError, RunError):
+    # Handlers that use the database are plain functions: they run in worker threads, so a slow database holds up
+    # neither trading nor the kill switch. `changing` lets one change at a time check, save and apply.
+    changing = engine.changing
+
+    for err in (EngineError, SettingsError, RunError, gates.GateError):
         app.add_exception_handler(err, lambda _, e: JSONResponse({"detail": str(e)}, 409))
+
+    @app.exception_handler(RequestValidationError)
+    async def not_valid(_: Request, e: RequestValidationError) -> JSONResponse:
+        where = {str(x["loc"][-1]) for x in e.errors() if x.get("loc")}
+        return JSONResponse({"detail": f"Something in the request is not valid: {', '.join(sorted(where)[:5])}."}, 422)
 
     # -- open to everyone ----------------------------------------------------------------------------
 
@@ -162,13 +221,15 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
 
     @app.post("/auth/register/options")
     def register_options(body: SetupCode, request: Request) -> dict:
-        auth.may_register(body.code, request.headers.get("authorization", "").partition(" ")[2])
-        return auth.register_options()
+        if another := auth.may_register(body.code, _token(request)):
+            auth.fresh(body.passkey)
+        return auth.register_options(another)
 
     @app.post("/auth/register")
     def register(body: Passkey, request: Request) -> dict[str, str]:
-        auth.may_register(body.code, request.headers.get("authorization", "").partition(" ")[2])
-        return {"token": auth.register(body.credential, body.name)}
+        with changing:
+            another = auth.may_register(body.code, _token(request))
+            return {"token": auth.register(body.credential, body.name, another)}
 
     @app.post("/auth/login/options")
     def login_options() -> dict:
@@ -190,7 +251,35 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
             run = engine.runs.active.get(ch.partition(":")[2])
             return {"t": "snapshot", **run.snapshot()} if run else {"t": "gone"}
 
-        await hub.serve(socket, auth.valid, snapshot)
+        await hub.serve(socket, auth.expires, snapshot)
+
+    # -- sessions and passkeys ---------------------------------------------------------------------------
+
+    @app.post("/auth/check/options")
+    def check_options(_: Who = me) -> dict:
+        return auth.ask("check")
+
+    @app.get("/auth/passkeys")
+    def list_passkeys(_: Who = me) -> list[dict]:
+        return auth.passkeys()
+
+    @app.post("/auth/passkeys/{passkey_id}/remove")
+    def remove_passkey(passkey_id: str, body: Fresh, _: Who = me) -> dict[str, str]:
+        """Ends every session too, because the lost device may still be signed in. The caller gets a new one."""
+        auth.fresh(body.passkey)
+        auth.remove_passkey(passkey_id)
+        end_sessions()
+        return {"token": auth.issue()}
+
+    @app.post("/auth/sign-out-everywhere")
+    def sign_out_everywhere(who: Who = me) -> dict:
+        end_sessions()
+        repo.audit(who, "signed out everywhere")
+        return {"ok": True}
+
+    def end_sessions() -> None:
+        auth.end_all_sessions()
+        engine._on_loop(hub.sign_out)
 
     # -- status and control ----------------------------------------------------------------------------
 
@@ -199,25 +288,25 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
         today = [d for d in repo.daily(engine.mode, ny_today())]
         return {**engine.status(), "today": today[0] if today else None, "version": __version__}
 
-    # The kill switch runs on the event loop itself, so a busy database or thread pool cannot hold it up
+    # The kill switch runs on the event loop itself and needs neither the database nor a free thread
     @app.post("/kill")
     async def kill(who: Who = me) -> dict:
-        if engine.trader:
-            engine.trader.kill()
-        await asyncio.to_thread(engine.kill_record, who)
-        return {"killed": True}
+        engine.kill(who)
+        return {"killed": True, "saved": await engine.saved()}
 
     @app.post("/rearm")
-    async def rearm(body: Confirm, who: Who = me) -> dict:
+    def rearm(body: Confirm, who: Who = me) -> dict:
         if body.confirm.strip().upper() != "RESUME":
             raise EngineError("Type RESUME to release the kill switch.")
-        engine.rearm(who)
+        with changing:
+            engine.rearm(who)
         return {"killed": False}
 
     @app.post("/mode")
-    async def set_mode(body: ModeIn, who: Who = me) -> dict:
-        engine.request_mode(body.mode, body.confirm, who)
-        return {"mode": engine.mode}
+    def set_mode(body: ModeIn, who: Who = me) -> dict:
+        with changing:
+            engine.request_mode(body.mode, body.confirm, who, lambda: auth.fresh(body.passkey))
+        return {"mode": body.mode}
 
     @app.get("/audit")
     def audit(_: Who = me) -> list[dict]:
@@ -231,9 +320,9 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
 
     @app.get("/gates")
     def get_gates(_: Who = me) -> dict:
-        trial = repo.get("trial") or {}
-        days = len(repo.daily("paper", date.fromisoformat(trial["start"]))) if trial.get("start") else 0
-        return {"gates": gates.status(repo), "live_locked": gates.live_allowed(repo), "trial": {**trial, "days": days, "needed": gates.TRIAL_DAYS},
+        trial = {k: v for k, v in (repo.get("trial") or {}).items() if k != "fees"}
+        return {"gates": gates.status(repo), "live_locked": gates.live_allowed(repo), "looks": repo.get("gate2_looks", []),
+                "trial": {**trial, "days": len(gates.trial_days(repo)), "needed": gates.TRIAL_DAYS},
                 "live_cap": repo.get("live_cap"), "scale_up_blocked": gates.scale_up_blocked(repo, ny_today())}
 
     @app.post("/gates/{n}/check")
@@ -244,7 +333,9 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
             case 3:
                 r = gates.check_drills(repo)
             case 4:
-                r = gates.check_paper(repo, _replay_trial(repo, store))
+                if engine.trader:
+                    raise EngineError("This check replays weeks of prices, which would slow down trading. Run it after the market closes.")
+                r = gates.check_paper(repo, gates.replay_trial(repo, store))
             case 5:
                 r = gates.check_small_live(repo)
             case 2:
@@ -254,32 +345,25 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
         return gates.record(repo, n, r, who)
 
     @app.post("/trial/start")
-    async def start_trial(who: Who = me) -> dict:
+    def start_trial(who: Who = me) -> dict:
         if engine.mode != "paper":
             raise EngineError("The paper trial runs in Paper mode.")
-        for n in (1, 2, 3):
-            if not gates.passed(repo, n):
-                raise EngineError(f"Gate {n} ({gates.TITLES[n].lower()}) must pass before the paper trial.")
-        weights, _info = repo.active_weights()
-        trial = {"start": ny_today().isoformat(), "active": True, "settings_version": repo.settings()[0],
-                 "instructions_version": repo.instructions()[0], "weights_version": weights.version}
-        repo.set("trial", trial)
-        repo.audit(who, "paper trial started", trial)
-        return trial
+        with changing:
+            return gates.start_trial(repo, engine.now(), who)
 
     @app.post("/trial/end")
-    async def end_trial(body: Confirm, who: Who = me) -> dict:
+    def end_trial(body: Confirm, who: Who = me) -> dict:
         if body.confirm.strip().upper() != "END TRIAL":
             raise EngineError("Type END TRIAL to confirm. Its days will not count.")
-        repo.set("trial", {**(repo.get("trial") or {}), "active": False})
-        repo.audit(who, "paper trial ended early")
-        return repo.get("trial")
+        with changing:
+            return gates.end_trial(repo, who)
 
     @app.post("/scale-up")
-    async def scale_up(body: Confirm, who: Who = me) -> dict:
+    def scale_up(body: Confirm, who: Who = me) -> dict:
         if body.confirm.strip().upper() != "DOUBLE":
             raise EngineError("Type DOUBLE to confirm.")
-        return {"usd": engine.scale_up(who)}
+        with changing:
+            return {"usd": engine.scale_up(who)}
 
     # -- capabilities --------------------------------------------------------------------------------------
 
@@ -290,18 +374,19 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
                 "mode": engine.mode, "versions": repo.versions(db.capabilities)}
 
     @app.put("/capabilities")
-    async def put_capabilities(body: SettingsIn, who: Who = me) -> dict:
-        v, old = repo.settings()
-        if body.base_version != v:
-            raise EngineError("The settings changed since you opened this page. Reload it and try again.")
-        clean = engine.check_settings(body.doc, body.confirm)
-        changes = diff_settings(old, clean)
-        if not changes:
-            return {"version": v, "changes": []}
-        new = repo.add_version(db.capabilities, clean, body.note)
-        repo.audit(who, "capabilities changed", {"from": v, "to": new, "changes": changes})
-        engine.apply_settings()
-        return {"version": new, "changes": changes}
+    def put_capabilities(body: SettingsIn, who: Who = me) -> dict:
+        with changing:
+            v, old = repo.settings()
+            if body.base_version != v:
+                raise EngineError("The settings changed since you opened this page. Reload it and try again.")
+            clean = engine.check_settings(body.doc, body.confirm)
+            changes = diff_settings(old, clean)
+            if not changes:
+                return {"version": v, "changes": []}
+            new = repo.add_version(db.capabilities, clean, body.note)
+            repo.audit(who, "capabilities changed", {"from": v, "to": new, "changes": changes})
+            engine.apply_settings()
+            return {"version": new, "changes": changes}
 
     # -- stocks ------------------------------------------------------------------------------------------------
 
@@ -338,54 +423,69 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
         }
 
     @app.put("/stocks/{symbol}")
-    async def put_stock(symbol: str, body: StockIn, who: Who = me) -> dict:
-        s = _stock(symbol)
-        engine.check_unlocked()
-        v, ins = repo.instructions()
-        if body.base_version != v:
-            raise EngineError("The instructions changed since you opened this page. Reload it and try again.")
-        new = {**ins, s.symbol: {**ins[s.symbol], **body.model_dump(exclude={"base_version"})}}
-        nv = repo.add_version(db.stock_instructions, new, f"{s.symbol} edited")
-        repo.audit(who, "stock instructions changed", {"stock": s.symbol, "from": v, "to": nv})
-        engine.apply_settings()
-        return {"version": nv}
+    def put_stock(symbol: str, body: StockIn, who: Who = me) -> dict:
+        with changing:
+            s = _stock(symbol)
+            engine.check_unlocked()
+            v, ins = repo.instructions()
+            if body.base_version != v:
+                raise EngineError("The instructions changed since you opened this page. Reload it and try again.")
+            new = {**ins, s.symbol: {**ins[s.symbol], **body.model_dump(exclude={"base_version"})}}
+            nv = repo.add_version(db.stock_instructions, new, f"{s.symbol} edited")
+            repo.audit(who, "stock instructions changed", {"stock": s.symbol, "from": v, "to": nv})
+            engine.apply_settings()
+            return {"version": nv}
 
     @app.put("/stocks/{symbol}/earnings")
-    async def put_earnings(symbol: str, body: EarningsIn, who: Who = me) -> dict:
-        s = _stock(symbol)
-        if body.day < ny_today():
-            raise HTTPException(422, "That date has already passed.")
-        if not is_trading_day(body.day):
-            raise HTTPException(422, "The market is closed on that day.")
-        repo.confirm_earnings(s.symbol, body.day, _time(body.time), "entered by you")
-        repo.audit(who, "earnings date set", {"stock": s.symbol, "day": body.day.isoformat(), "time": body.time})
-        engine.apply_settings()
-        return {"ok": True}
+    def put_earnings(symbol: str, body: EarningsIn, who: Who = me) -> dict:
+        with changing:
+            s = _stock(symbol)
+            if body.day < ny_today():
+                raise HTTPException(422, "That date has already passed.")
+            if body.day > ny_today() + timedelta(days=FAR_DAYS):
+                raise HTTPException(422, "That date is more than two years away.")
+            if not is_trading_day(body.day):
+                raise HTTPException(422, "The market is closed on that day.")
+            repo.confirm_earnings(s.symbol, body.day, _time(body.time), BY_USER)
+            repo.audit(who, "earnings date set", {"stock": s.symbol, "day": body.day.isoformat(), "time": body.time})
+            engine.apply_settings()
+            return {"ok": True}
 
     @app.get("/calendar")
     def get_calendar(_: Who = me) -> dict:
         today = ny_today()
-        return {"events": repo.calendar_rows(today, today + timedelta(days=90)), "kinds": KINDS}
+        near = today + timedelta(days=LIST_DAYS)
+        rows = repo.calendar_rows(today, today + timedelta(days=FAR_DAYS))
+        return {"events": [r for r in rows if r["day"] <= near or r["source"] == BY_USER], "kinds": KINDS, "far_days": LIST_DAYS}
 
     @app.post("/calendar")
-    async def add_event(body: EventIn, who: Who = me) -> dict:
-        if body.kind not in KINDS or body.kind == "earnings":
-            raise HTTPException(422, "Choose a kind of event. Earnings dates are set on the stock's page.")
-        if body.symbol and body.symbol not in STOCKS:
-            raise HTTPException(422, "That is not one of the ten stocks.")
-        if body.end_day and body.end_day < body.day:
-            raise HTTPException(422, "The last day is before the first.")
-        repo.add_calendar(**{**body.model_dump(), "time": _time(body.time), "symbol": body.symbol or None}, confirmed=True, source="entered by you")
-        repo.audit(who, "event added", body.model_dump(mode="json"))
-        engine.apply_settings()
-        return {"ok": True}
+    def add_event(body: EventIn, who: Who = me) -> dict:
+        with changing:
+            if body.kind not in KINDS or body.kind == "earnings":
+                raise HTTPException(422, "Choose a kind of event. Earnings dates are set on the stock's page.")
+            if body.symbol and body.symbol not in STOCKS:
+                raise HTTPException(422, "That is not one of the ten stocks.")
+            if body.end_day and body.end_day < body.day:
+                raise HTTPException(422, "The last day is before the first.")
+            today, last = ny_today(), body.end_day or body.day
+            if last < today:
+                raise HTTPException(422, "That date has already passed.")
+            if last > today + timedelta(days=FAR_DAYS):
+                raise HTTPException(422, "That date is more than two years away.")
+            if body.day > today + timedelta(days=LIST_DAYS) and not body.far:
+                raise EngineError(f"That is more than {LIST_DAYS} days away. Check the year, then confirm it.")
+            repo.add_calendar(**{**body.model_dump(exclude={"far"}), "time": _time(body.time), "symbol": body.symbol or None}, confirmed=True, source=BY_USER)
+            repo.audit(who, "event added", body.model_dump(mode="json"))
+            engine.apply_settings()
+            return {"ok": True}
 
     @app.delete("/calendar/{row_id}")
-    async def delete_event(row_id: int, who: Who = me) -> dict:
-        repo.delete_calendar(row_id)
-        repo.audit(who, "event deleted", {"id": row_id})
-        engine.apply_settings()
-        return {"ok": True}
+    def delete_event(row_id: RowId, who: Who = me) -> dict:
+        with changing:
+            repo.delete_calendar(row_id)
+            repo.audit(who, "event deleted", {"id": row_id})
+            engine.apply_settings()
+            return {"ok": True}
 
     # -- results ---------------------------------------------------------------------------------------------------
 
@@ -430,33 +530,35 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
         return {"doc": repo.fees(), "versions": repo.versions(db.fee_rates)}
 
     @app.put("/fees")
-    async def put_fees(body: FeesIn, who: Who = me) -> dict:
-        doc = {**body.doc, "applies_from": body.applies_from.isoformat()}
-        try:
-            for b in doc["brokers"]:
-                FeeTable(doc, b).round_trip_bps(200, 10, 0.02)
-                FeeTable(doc, b).running_monthly()
-            assert doc["active_broker"] in doc["brokers"] and 0 <= float(doc["tax_pct"]) <= 100
-            assert _numbers(doc)
-        except (KeyError, TypeError, ValueError, AssertionError):
-            raise HTTPException(422, "The price table is incomplete or has a number that is not valid.") from None
-        v = repo.add_version(db.fee_rates, doc, "Edited in the app", applies_from=body.applies_from)
-        repo.audit(who, "prices changed", {"version": v, "applies_from": body.applies_from.isoformat()})
-        return {"version": v}
+    def put_fees(body: FeesIn, who: Who = me) -> dict:
+        with changing:
+            engine.check_unlocked()
+            try:
+                doc = PriceTable.model_validate(body.doc).model_dump()
+                assert doc["active_broker"] in doc["brokers"]
+            except (ValidationError, AssertionError):
+                raise HTTPException(422, "The price table is incomplete or has a number that is not valid.") from None
+            now = repo.fees()["applies_from"]
+            if body.applies_from.isoformat() < now:
+                raise HTTPException(422, f"The current prices apply from {now}. Choose that day or a later one.")
+            doc["applies_from"] = body.applies_from.isoformat()
+            v = repo.add_version(db.fee_rates, doc, "Edited in the app", applies_from=body.applies_from)
+            repo.audit(who, "prices changed", {"version": v, "applies_from": body.applies_from.isoformat()})
+            return {"version": v}
 
     @app.get("/weights")
     def get_weights(_: Who = me) -> list[dict]:
         return repo.weight_versions()
 
     @app.post("/weights/{version}/{decision}")
-    async def decide(version: int, decision: Literal["approve", "reject"], who: Who = me) -> dict:
-        engine.check_unlocked()
-        if not repo.decide_weights(version, decision == "approve"):
-            raise EngineError("Those weights are no longer waiting for a decision.")
-        repo.audit(who, f"weights {decision}d" if decision == "approve" else "weights rejected", {"version": version})
-        if engine.trader and decision == "approve":
-            engine.trader.weights = repo.active_weights()[0]
-        return {"ok": True}
+    def decide(version: RowId, decision: Literal["approve", "reject"], who: Who = me) -> dict:
+        with changing:
+            engine.check_unlocked()
+            if not repo.decide_weights(version, decision == "approve"):
+                raise EngineError("Those weights are no longer waiting for a decision.")
+            repo.audit(who, f"weights {decision}d" if decision == "approve" else "weights rejected", {"version": version})
+            engine.apply_settings()
+            return {"ok": True}
 
     # -- test tab ----------------------------------------------------------------------------------------------------------
 
@@ -502,7 +604,7 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
         return _run(run_id)
 
     @app.delete("/tests/{run_id}")
-    async def delete_test(run_id: str, who: Who = me) -> dict:
+    def delete_test(run_id: str, who: Who = me) -> dict:
         if run_id in engine.runs.active:
             raise EngineError("Stop the test first.")
         _run(run_id)
@@ -517,7 +619,7 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
         return {"ok": True}
 
     @app.get("/tests/{run_id}/expenses")
-    def test_expenses(run_id: str, variant: int | None = None, trade_share: float = 1.0, size_mult: float = 1.0, slippage_mult: float = 1.0,
+    def test_expenses(run_id: str, variant: int | None = None, trade_share: Slider = 1.0, size_mult: Slider = 1.0, slippage_mult: Slider = 1.0,
                       _: Who = me) -> dict:
         r = _run(run_id)
         res = r["result"] or {}
@@ -540,15 +642,16 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
         return {"version": v, "changes": diff_settings(old, _copy_doc(run_id, variant))}
 
     @app.post("/tests/{run_id}/copy")
-    async def copy_settings(run_id: str, body: CopyIn, who: Who = me) -> dict:
-        v, old = repo.settings()
-        clean = engine.check_settings(_copy_doc(run_id, body.variant), body.confirm)
-        changes = diff_settings(old, clean)
-        if changes:
-            v = repo.add_version(db.capabilities, clean, f"Copied from test {run_id}")
-            repo.audit(who, "settings copied from a test", {"test": run_id, "to": v, "changes": changes})
-            engine.apply_settings()
-        return {"version": v, "changes": changes}
+    def copy_settings(run_id: str, body: CopyIn, who: Who = me) -> dict:
+        with changing:
+            v, old = repo.settings()
+            clean = engine.check_settings(_copy_doc(run_id, body.variant), body.confirm)
+            changes = diff_settings(old, clean)
+            if changes:
+                v = repo.add_version(db.capabilities, clean, f"Copied from test {run_id}")
+                repo.audit(who, "settings copied from a test", {"test": run_id, "to": v, "changes": changes})
+                engine.apply_settings()
+            return {"version": v, "changes": changes}
 
     def _run(run_id: str) -> dict:
         r = repo.run(run_id)
@@ -565,28 +668,5 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
     return app
 
 
-def _numbers(x: Any) -> bool:
-    """No negative or infinite prices anywhere in the table."""
-    if isinstance(x, dict):
-        return all(_numbers(v) for v in x.values())
-    if isinstance(x, bool) or isinstance(x, str):
-        return True
-    return isinstance(x, int | float) and 0 <= x < 1e9
-
-
-def _replay_trial(repo: Repo, store: BarStore) -> dict[str, float] | None:
-    """Replay the paper trial's days with the trial's own settings, for gate 4."""
-    from ..backtest.runner import run_days
-
-    trial = repo.get("trial") or {}
-    if not trial.get("start"):
-        return None
-    days = [d["day"] for d in repo.daily("paper", date.fromisoformat(trial["start"]))]
-    have = store.days()
-    if not days or not set(days) <= set(have):
-        return None
-    first = repo.daily("paper", days[0])[0]
-    r = run_days(store, days, repo.settings()[1], repo.instructions()[1], repo.active_weights()[0], FeeTable(repo.fees()),
-                 repo.events(days[0], days[-1]), first["start_equity"])
-    return {"net": sum(t["net"] for t in r.trades), "trades": len(r.trades)}
-
+def _token(request: Request) -> str:
+    return request.headers.get("authorization", "").partition(" ")[2]

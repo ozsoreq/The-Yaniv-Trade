@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from .clock import next_trading_day, previous_trading_day
-from .feed.alpaca import AlpacaHistory, completeness
+from .feed.alpaca import AlpacaHistory, completeness, flow_strength
 from .market.profiles import MAX_DAYS
 from .retune import retune
 from .sources import calendars, fx
@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 LOW_COVERAGE = 0.95
+FLOW_RANGE = (0.8, 1.25)  # outside this, live signals are clearly weaker or stronger than the tested ones
 
 
 async def after_close(e: LiveEngine, day: date) -> None:
@@ -45,7 +46,8 @@ async def after_close(e: LiveEngine, day: date) -> None:
             raise
         except Exception as err:
             log.warning("%s failed: %s", name, err)
-            e._say("job_failed", f"{name} did not finish: {type(err).__name__}. It is tried again tomorrow.")
+            why = str(err) if isinstance(err, ValueError) else type(err).__name__
+            e._say("job_failed", f"{name} did not finish: {why}. It is tried again tomorrow.")
 
 
 async def saturday(e: LiveEngine, train_days: int) -> None:
@@ -62,19 +64,26 @@ async def saturday(e: LiveEngine, train_days: int) -> None:
 
 async def fetch_day(e: LiveEngine, day: date) -> None:
     """Prefer Alpaca's full copy of the day for testing. Without it, keep what we recorded live."""
+    if any(e.store.source(d) == "synthetic" for d in e.store.days()):
+        raise ValueError("this data folder holds made-up prices, and real ones must not be mixed in")
     live = {s: e.live_store.load(day, (s,))[s] for s in ALL_SYMBOLS if e.live_store.has(day, s)}
     if e.cfg.has_alpaca:
         a = AlpacaHistory(e.cfg.alpaca_key, e.cfg.alpaca_secret)
         if e.store.days() or live:
             await a.download(e.store, [day], today=day)
         if live:
-            low = []
+            low, odd = [], []
             for sym, r in (await completeness(a, day, live)).items():
-                e.repo.save_feed_check(day, sym, **r)
+                flow = flow_strength(live[sym], e.store.load(day, (sym,))[sym]) if e.store.has(day, sym) else None
+                e.repo.save_feed_check(day, sym, **r, flow=flow)
+                if flow is not None and not FLOW_RANGE[0] <= flow <= FLOW_RANGE[1]:
+                    odd.append(f"{sym} {flow:.2f}×")
                 if r["coverage"] < LOW_COVERAGE:
                     low.append(f"{sym} {r['coverage']:.0%}")
             if low:
                 e._say("feed_check", f"The live feed missed volume that Alpaca shows: {', '.join(low)}. It may not cover every exchange.", alert=True)
+            if odd:
+                e._say("flow_check", f"Order flow in the live feed differs from the prices used for testing: {', '.join(odd)}. Signals may be weaker or stronger than tested.", alert=True)
     elif live:
         for sym in live:
             src, dst = e.live_store.path(day, sym), e.store.path(day, sym)

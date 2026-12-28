@@ -45,14 +45,19 @@ def test_gates_lock_live_and_drills_unlock_gate_3(tmp_path):
 def test_paper_gate_compares_with_the_replay(tmp_path):
     repo = Repo(db.connect(f"sqlite:///{tmp_path}/x.db"))
     repo.seed()
-    days = trading_days(date(2026, 11, 2), date(2026, 12, 1))[:20]
-    repo.set("trial", {"start": days[0].isoformat(), "active": True})
+    days = trading_days(date(2026, 11, 2), date(2026, 12, 1))[-20:]
+    repo.set("trial", {"start": days[0].isoformat(), "active": True, "settings_version": 1, "instructions_version": 1, "weights_version": 1})
     for d in days:
         repo.save_day("paper", d, start_equity=10_000, end_equity=10_001, net=1.0, cost=0.5, largest_drop=0, trades=1, wins=1, settings_version=1)
     from test_repo import trade
 
-    repo.save_batch("paper", [("trade", trade(i, 1.0)) for i in range(20)])
-    assert gates.check_paper(repo, {"net": 25.0, "trades": 21})["passed"]
-    assert not gates.check_paper(repo, {"net": 90.0, "trades": 21})["passed"]
-    assert not gates.check_paper(repo, {"net": 25.0, "trades": 60})["passed"]
+    paper = [trade(i, 1.0) for i in range(20)]
+    repo.save_batch("paper", [("trade", t) for t in paper])
+    replay = lambda net, extra=0, **change: {"trades": [{**t, "net": net, **change} for t in paper] + [trade(100 + i, 1.0) for i in range(extra)]}  # noqa: E731
+    assert gates.check_paper(repo, replay(1.25, extra=1))["passed"]
+    assert not gates.check_paper(repo, replay(4.5, extra=1))["passed"], "the same trades, but another profit"
+    assert not gates.check_paper(repo, replay(1.25, extra=40))["passed"], "most of the replay's trades did not happen"
+    assert not gates.check_paper(repo, replay(1.0, symbol="AMZN"))["passed"], "the same total from other trades"
+    assert gates.check_paper(repo, {"trades": [{**t, "entry_ts": t["entry_ts"] + 4} for t in paper]})["passed"]
+    assert not gates.check_paper(repo, {"trades": [{**t, "entry_ts": t["entry_ts"] + 60} for t in paper]})["passed"]
     assert not gates.check_paper(repo, None)["passed"]

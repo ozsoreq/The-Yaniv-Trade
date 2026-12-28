@@ -146,18 +146,21 @@ class Worker:
     def _close_day(self, day: date, start: float) -> float:
         assert self.lab is not None
         tr = self.lab.trader
+        if tr.trades:
+            tr.close_out("could not be closed" if self.lab.ts >= tr.end_ts - 1 else "test ended")
         end = self.lab.broker.equity()
         self.days.append(DayResult(day, start, end, list(tr.closed), tr.skipped, tr.halted))
         send("day", day=day, net=round(end - start, 2), trades=len(tr.closed), halted=tr.halted, done=len(self.days))
         return end
 
     def replay(self) -> None:
-        cash = float(self.cfg["start_money"])
+        cash, killed = float(self.cfg["start_money"]), False
         for day in map(date.fromisoformat, self.cfg["days"]):
             send("progress", text=f"Loading {day}")
             bars = list(self.store.load(day).items())
             lab = self.lab = self._lab(day, cash, self.store.profiles_before(day))
             self.hist, self.hist_from = {}, 0
+            lab.trader.killed = killed  # it stays stopped until it is released, also on the next day
             tr = lab.trader
             send("start_day", day=day, open_ts=tr.start_ts, close_ts=tr.end_ts)
             due = time.monotonic()
@@ -178,6 +181,7 @@ class Worker:
             finally:
                 self.tick(force=True)
                 cash = self._close_day(day, cash)
+                killed = lab.trader.killed
 
     def follow(self) -> None:
         """Pretend trades on live prices. The engine sends each second as it is built."""
@@ -195,7 +199,7 @@ class Worker:
                 secs = {s: Sec(*v) for s, v in c["secs"].items()}
                 if c.get("warm"):
                     lab.trader.warm(c["ts"], secs)
-                    lab.broker.last.update(secs)
+                    lab.broker.on_second(c["ts"], secs)
                     continue
                 if c["ts"] >= lab.trader.end_ts:
                     return

@@ -40,6 +40,8 @@ def breakout(st: SymbolState, rules: Rules, side: int) -> Candidate | None:
     g, c = st.sig, rules.caps["breakout"]
     if side * g.flow_10s < c["min_flow"] or g.volume_vs_normal < c["min_volume"]:
         return None
+    if not st.warm(int(c["window_minutes"] * 60)):
+        return None  # a 30-minute high needs 30 minutes of prices
     if side == LONG and not g.price > st.hi_prev or side == SHORT and not g.price < st.lo_prev:
         return None
     heavy = rules.extra.get("breakout_min_volume")
@@ -92,12 +94,13 @@ def snapback(st: SymbolState, rules: Rules, side: int) -> Candidate | None:
 CHECKS = {"breakout": breakout, "pullback": pullback, "snapback": snapback}
 
 
-def find(st: SymbolState, rules: Rules, mode: str) -> list[Candidate]:
+def find(st: SymbolState, rules: Rules, mode: str, every: bool = False) -> list[Candidate]:
+    """`every` also looks for setups that are switched off, so that weights exist when one is switched on."""
     if not st.warm(WARMUP_S):
         return []
     out = []
     for setup, check in CHECKS.items():
-        if not rules.on(setup):
+        if not (every or rules.on(setup)):
             continue
         for side in allowed_sides(setup, mode, rules):
             c = check(st, rules, side)

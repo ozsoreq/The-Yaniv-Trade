@@ -161,12 +161,21 @@ def default_settings() -> dict:
         for setup in ("breakout", "pullback", "snapback"):
             if setup not in s.setups:
                 o[setup] = {"enabled": False}
-        doc["stocks"][s.symbol] = o
+        # A value equal to the one for all stocks is not a choice of its own, so the stock follows later changes
+        own = {k: {p: v for p, v in c.items() if v != doc["all"][k][p]} for k, c in o.items()}
+        doc["stocks"][s.symbol] = {k: c for k, c in own.items() if c}
     return validate(doc)
 
 
 def settings_hash(*docs: Any) -> str:
     return hashlib.sha256(json.dumps(docs, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def trading_id(settings: dict, instructions: dict) -> str:
+    """Two setups with the same ID make the same decisions. Notes, alerts and re-tuning do not count."""
+    rules = resolve_all(settings, instructions)
+    return settings_hash({s: {"active": r.active, "rules": r.extra, **{k: v for k, v in r.caps.items() if k not in ("phone_alerts", "weekly_retune")}}
+                          for s, r in rules.items()})
 
 
 def effective(doc: dict, symbol: str, key: str) -> dict:
@@ -204,14 +213,21 @@ def validate(doc: dict, mode: str = "test") -> dict:
             "enabled": given["enabled"],
             **{p.key: _check_param(cap, p, given.get(p.key, p.default), "") for p in cap.params},
         }
-    for sym, caps in (doc.get("stocks") or {}).items():
+    stocks = doc.get("stocks") or {}
+    if not isinstance(stocks, dict):
+        raise SettingsError("The settings for single stocks are not valid.")
+    for sym, caps in stocks.items():
         if sym not in STOCKS:
             raise SettingsError(f"{sym} is not one of the ten stocks.")
+        if not isinstance(caps, dict):
+            raise SettingsError(f"The settings for {sym} are not valid.")
         out = {}
-        for key, given in (caps or {}).items():
+        for key, given in caps.items():
             cap = BY_KEY.get(key)
             if cap is None:
                 raise SettingsError(f"Unknown capability: {key}.")
+            if not isinstance(given, dict):
+                raise SettingsError(f"{cap.label} for {sym} is not valid.")
             o: dict = {}
             if "enabled" in given:
                 if not isinstance(given["enabled"], bool):
@@ -220,7 +236,7 @@ def validate(doc: dict, mode: str = "test") -> dict:
             for p in cap.params:
                 if p.key in given:
                     o[p.key] = _check_param(cap, p, given[p.key], f" for {sym}")
-            o = {k: v for k, v in o.items() if v != clean["all"][key].get(k)}
+            # Kept even when it equals the value for all stocks: that value may change, and this choice stays
             if o:
                 out[key] = o
         if out:
@@ -311,7 +327,6 @@ class Rules:
     def get(self, key: str, param: str) -> Any:
         return self.caps[key][param]
 
-
     def state(self) -> dict[str, Any]:
         """Plain data for the restart journal."""
         return {k: getattr(self, k) for k in self.__slots__}
@@ -322,6 +337,14 @@ class Rules:
         for k in cls.__slots__:
             setattr(r, k, state[k])
         return r
+
+
+def quiet(rules: Rules, ny: int) -> str:
+    """Which quiet hour `ny` (seconds since midnight in New York) falls in, or an empty string."""
+    q = rules.caps["quiet_hours"]
+    if ny < q["_open_until"]:
+        return "quiet hours: market open"
+    return "quiet hours: lunch" if q["_from"] <= ny < q["_to"] else ""
 
 
 def resolve_all(settings: dict, instructions: dict) -> dict[str, Rules]:

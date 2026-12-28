@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
 from . import gates
 from .broker.sim import SimBroker
@@ -26,6 +27,7 @@ from .model import Sec
 from .recorder import Recorder
 from .risk import ALWAYS_ON
 from .sources.alerts import Alerts
+from .store import db
 from .store.files import BarStore
 from .store.repo import Repo
 from .testlab.manager import RunManager
@@ -33,12 +35,16 @@ from .trader import Trader
 from .universe import ALL_SYMBOLS
 
 log = logging.getLogger(__name__)
+T = TypeVar("T")
 
 EARLY_S = 600  # connect ten minutes before the open
 CLOSE_DELAY_S = 0.15  # wait this long after a second ends for its last events
 CHECKPOINT_S = 60
 HISTORY = 1800
 IDLE_STOP_S = 600
+LOCK_CHECK_S = 5
+KILL_SAVE_S = 2  # the kill switch answers after this long, saved or not
+OTHER_ENGINE = "another copy of the engine may be trading this account"
 
 
 class Feed(Protocol):
@@ -80,6 +86,17 @@ class LiveEngine:
         self.slowest_ms = 0.0
         self.behind = 0
         self._reload = False
+        self.killed = bool(repo.get("killed"))  # known here first, so that no database is needed to stay stopped
+        self._kills = 0
+        self.one_engine = db.OneEngine(repo.engine)
+        self.changing = threading.Lock()  # held by a request while it checks, saves and applies a change
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._loop_thread = 0
+        self._switching = False
+        self._hold: str | None = None  # why live trading opens nothing new
+        self._told: str | None = None
+        self._logged: tuple[date, str] | None = None  # the day and mode that `log` and `px` show
+        self._balance_at = ""  # when the broker's balance was read
         self._demote: str | None = None
         self._peak = 0.0
         self._drop = 0.0
@@ -94,7 +111,8 @@ class LiveEngine:
     # ------------------------------------------------------------------------------------------
 
     async def run(self) -> None:
-        self.repo.close_stale_runs()
+        self._loop, self._loop_thread = asyncio.get_running_loop(), threading.get_ident()
+        await asyncio.to_thread(self.repo.close_stale_runs)
         while True:
             try:
                 now = self.now()
@@ -110,9 +128,13 @@ class LiveEngine:
             except asyncio.CancelledError:
                 raise
             except Exception as e:
+                # The full error can name the database's address and user, so it goes to the server's log only
                 log.exception("engine loop failed")
-                self.problem = f"{type(e).__name__}: {e}"
-                self._say("engine_error", f"The trading session could not run: {e}", alert=True)
+                why = str(e) if isinstance(e, EngineError) else f"an error in the engine ({type(e).__name__}). The server's log has the details."
+                self.problem = f"The trading session could not run: {why}"
+                if self.problem != self._told:
+                    self._told = self.problem
+                    self._say("engine_error", self.problem, alert=True)
                 await asyncio.sleep(10)
             await asyncio.sleep(5)
 
@@ -136,47 +158,111 @@ class LiveEngine:
                 self.feed = self._feed_factory()
                 self._feed_task = asyncio.create_task(self.feed.run())
             broker = await self._open_broker(tasks)
-            trader = self.trader = await asyncio.to_thread(self._make_trader, s, broker)
+            trader = await asyncio.to_thread(self._make_trader, s, broker)
             await self._warm_up(trader, s)
-            journal = await asyncio.to_thread(self.repo.get, f"journal:{self.mode}")
+            journal, killed, shown = await asyncio.to_thread(self._saved, s)
+            self._show_again(s, shown)
             trader.recover(journal)
-            if self.repo.get("killed"):
-                trader.killed, trader.halted = True, "kill switch"
-            elif trader.killed:
-                trader.rearm()  # released while the engine was down
-            self._start_peak(trader)
+            # Whoever remembers the kill switch is believed: this process, the database or the saved day.
+            # Only the user releases it.
+            self.killed = trader.killed = self.killed or killed or trader.killed
+            self.trader = trader
+            self._told = None
+            await asyncio.to_thread(self._start_peak, trader, await self._cash_moved(broker))
             await self._seconds(trader, broker, s)
             if self._reload:
+                self._keep_peak()
                 await asyncio.to_thread(self._checkpoint, s)
                 return
             await self._close_day(trader, broker, s)
         finally:
             for t in tasks:
                 t.cancel()
+            if self.mode != "live":
+                await asyncio.to_thread(self.one_engine.release)
             if not self._reload:
                 self._feed_task.cancel()
                 self.feed = None
             self.trader = None
 
     async def _open_broker(self, tasks: list[asyncio.Task]) -> SimBroker | TastyBroker:
+        self._hold = None
         if self.mode == "live":
-            if why := gates.live_allowed(self.repo):
-                self.set_mode_now("paper", "engine")
+            why, ours = await asyncio.to_thread(lambda: (gates.live_revoked(self.repo), self._open_trades("live")))
+            if why and not ours:
+                self.set_mode_now("paper", "engine", why)
+                self._reload = False
                 self._say("mode", f"Live trading is locked: {why}", alert=True)
             else:
+                if not await asyncio.to_thread(self.one_engine.take):
+                    raise EngineError("Another copy of the engine is already trading this account. This copy waits until that one stops.")
+                self._hold = why and "live trading is locked"  # look after what is open, and open nothing new
                 assert self.tasty is not None and self.feed is not None
                 broker = TastyBroker(self.tasty, self.cfg.tasty_account, self.feed.quote)
+                self._balance_at = datetime.now(UTC).isoformat()
                 await broker.load()
-                tasks.append(asyncio.create_task(broker.listen()))
+                tasks += [asyncio.create_task(broker.listen()), asyncio.create_task(self._stay_the_only_one())]
                 self.broker = broker
                 return broker
-        cash = float(self.repo.get("paper_money", 10_000.0))
-        sim = SimBroker(FeeTable(self.repo.fees()), cash)
+        self.broker = await asyncio.to_thread(self._pretend_broker)
+        return self.broker
+
+    def _pretend_broker(self) -> SimBroker:
+        sim = SimBroker(FeeTable(self.repo.fees()), float(self.repo.get("paper_money", 10_000.0)))
         journal = self.repo.get("journal:paper")
         if journal and self.day and journal.get("day") == self.day.day.isoformat():
             _restore_sim(sim, journal)
-        self.broker = sim
         return sim
+
+    async def _stay_the_only_one(self) -> None:
+        """Keep checking the lock on the real account. Without it nothing new is opened."""
+        while True:
+            await asyncio.sleep(LOCK_CHECK_S)
+            try:
+                mine = await asyncio.wait_for(asyncio.to_thread(self.one_engine.take), 2 * LOCK_CHECK_S)
+            except Exception:
+                mine = False
+            if not mine and self._hold is None:
+                self._hold = OTHER_ENGINE
+                self._say("lock_lost", "The engine can no longer prove that it is the only one trading this account. It opens nothing new and keeps "
+                                       "looking after open trades.", alert=True)
+            elif mine and self._hold == OTHER_ENGINE:
+                self._hold = None
+                self._say("lock_back", "The engine is again the only one trading this account. New trades are allowed.")
+
+    async def _cash_moved(self, broker: SimBroker | TastyBroker) -> float:
+        """Real money paid in or taken out since the balance was last read."""
+        if not isinstance(broker, TastyBroker):
+            return 0.0
+        saved = await asyncio.to_thread(self.repo.get, "live_peak")
+        if not saved or not saved.get("at"):
+            return 0.0
+        try:
+            return await broker.cash_moved(datetime.fromisoformat(saved["at"]))
+        except Exception as e:
+            log.warning("could not read deposits and withdrawals: %s", type(e).__name__)
+            self._say("cash_unknown", "Deposits and withdrawals could not be read. A withdrawal may look like a loss to the 5% limit.")
+            return 0.0
+
+    def _open_trades(self, mode: str) -> bool:
+        """Did the last saved second of this mode still have open trades?"""
+        return bool((self.repo.get(f"journal:{mode}") or {}).get("trades"))
+
+    def _saved(self, s: Session) -> tuple[dict | None, bool, list[dict]]:
+        """What a restarted engine reads back: the day so far, the kill switch, and what the screen showed."""
+        shown = []
+        if self._logged != (s.day, self.mode):
+            shown = [{"t": "trade", "r": r} for r in self.repo.trades(self.mode, s.day, s.day)]
+            shown += [{"t": "decision", "r": r} for r in self.repo.decisions(self.mode, s.day)]
+        return self.repo.get(f"journal:{self.mode}"), bool(self.repo.get("killed")), shown
+
+    def _show_again(self, s: Session, shown: list[dict]) -> None:
+        if self._logged == (s.day, self.mode):
+            return
+        self._logged = (s.day, self.mode)
+        notes = [m for m in self.log if m["t"] == "note" and m["r"]["ts"] >= s.open_ts - 6 * 3600]
+        self.log = deque(sorted([*notes, *shown], key=lambda m: m["r"].get("exit_ts") or m["r"]["ts"]), maxlen=300)
+        self.px = {k: deque(((ts, _mid(x)) for ts, x in rows[-HISTORY:]), maxlen=HISTORY) for k, rows in self.buffer.items()}
 
     def _make_trader(self, s: Session, broker: SimBroker | TastyBroker) -> Trader:
         sv, settings = self.repo.settings()
@@ -215,6 +301,8 @@ class LiveEngine:
             wait = sec + 1 + CLOSE_DELAY_S - self.now()
             if wait > 0:
                 await asyncio.sleep(wait)
+                if self._reload:
+                    return  # the mode changed during the wait, so nobody would look after a new trade
             t0 = time.perf_counter()
             assert self.feed is not None
             secs = self.feed.take(sec)
@@ -223,6 +311,7 @@ class LiveEngine:
             self.behind = max(0, int(self.now() - sec - 2))
             if time.monotonic() - saved > CHECKPOINT_S:
                 saved = time.monotonic()
+                self._keep_peak()
                 asyncio.get_running_loop().run_in_executor(None, self._checkpoint, s)
             sec += 1
             if self.now() - sec > 5:
@@ -231,14 +320,15 @@ class LiveEngine:
     def step(self, trader: Trader, broker: SimBroker | TastyBroker, sec: int, secs: dict[str, Sec]) -> None:
         for sym, x in secs.items():
             self.buffer.setdefault(sym, []).append((sec, x))
-            self.px.setdefault(sym, deque(maxlen=HISTORY)).append((sec, round((x.bid + x.ask) / 2, 3)))
+            self.px.setdefault(sym, deque(maxlen=HISTORY)).append((sec, _mid(x)))
         trader.db_ok = self.recorder.ok
+        trader.hold = "the mode is being switched" if self._switching else self._hold
         if isinstance(broker, SimBroker):
             broker.on_second(sec, secs)
         trader.on_second(sec, secs)
         self._watch(trader, sec)
         self.runs.frame(sec, secs)
-        px = {k: [round((x.bid + x.ask) / 2, 3)] for k, x in secs.items() if k in trader.symbols}
+        px = {k: [_mid(x)] for k, x in secs.items() if k in trader.symbols}
         self.publish("live", {"t": "tick", "view": trader.view(), "t0": sec, "px": px})
 
     def _watch(self, trader: Trader, sec: int) -> None:
@@ -260,14 +350,20 @@ class LiveEngine:
             self._say("account_stop", f"{self._demote} Everything is being closed and the system returns to paper trading.", alert=True)
         if self._demote and not trader.trades:
             self.set_mode_now("paper", "engine", self._demote)
+            # The limit has done its job. If the user goes live again, it is measured from that day's balance.
+            self.recorder.put("live", "state", {"key": "live_peak", "value": None})
 
-    def _start_peak(self, trader: Trader) -> None:
+    def _keep_peak(self) -> None:
+        if self.mode == "live" and self._demote is None:
+            self.recorder.put("live", "state", {"key": "live_peak", "value": {"peak": self._peak, "at": self._balance_at}})
+
+    def _start_peak(self, trader: Trader, moved: float = 0.0) -> None:
+        """`moved` is money paid in or taken out. Only that moves the highest point; a loss never does."""
         eq = trader.day_start_equity
         self._high, self._drop, self._demote = eq, 0.0, None
         if self.mode == "live":
-            saved = self.repo.get("live_peak") or {"peak": eq, "last": eq}
-            # Money paid in or taken out moves the high-water mark with it
-            self._peak = saved["peak"] + (eq - saved["last"])
+            saved = self.repo.get("live_peak") or {"peak": eq}
+            self._peak = max(saved["peak"] + moved, eq)
 
     def _emit(self, kind: str, r: dict[str, Any]) -> None:
         if kind == "note":
@@ -301,15 +397,23 @@ class LiveEngine:
         start = trader.day_start_equity
         if isinstance(broker, TastyBroker):
             await broker.settle()
+            trader.hear()
             end = await broker.refresh_equity()
-            self.repo.set("live_peak", {"peak": self._peak, "last": end})
+            if left := [f"{t.open_qty} {t.symbol}" for t in trader.trades.values() if t.open_qty]:
+                self._say("held_overnight", f"URGENT: the market closed and the account still holds {' and '.join(left)} shares. The stop orders ended with "
+                                            "the day, so nothing protects them overnight. The engine closes them at the next open. You can also "
+                                            "close them yourself at tastytrade.", alert=True)
         else:
+            if trader.trades:
+                trader.close_out("could not be closed")
             end = broker.equity()
-            self.repo.set("paper_money", end)
+            self.recorder.put(self.mode, "state", {"key": "paper_money", "value": end})
+        self._keep_peak()
         real = trader.closed
-        self.repo.save_day(self.mode, s.day, start_equity=start, end_equity=end, net=round(sum(t["net"] for t in real), 2),
-                           cost=round(sum(t["cost"] for t in real), 2), largest_drop=round(self._drop, 2), trades=len(real),
-                           wins=sum(t["net"] > 0 for t in real), settings_version=trader.versions[0])
+        self.recorder.put(self.mode, "day", {
+            "day": s.day, "start_equity": start, "end_equity": end, "net": round(sum(t["net"] for t in real), 2),
+            "cost": round(sum(t["cost"] for t in real), 2), "largest_drop": round(self._drop, 2), "trades": len(real),
+            "wins": sum(t["net"] > 0 for t in real), "settings_version": trader.versions[0]})
         await asyncio.to_thread(self._checkpoint, s)
         self.buffer, self.px = {}, {}
         self._say("day_end", f"The day is over: {sum(t['net'] for t in real):+,.2f} dollars after costs in {len(real)} trades.")
@@ -327,20 +431,22 @@ class LiveEngine:
         in_session = is_trading_day(today) and session(today).open_ts - 1800 < now < session(today).close_ts + 1200
         if in_session:
             return
-        if self.repo.get("jobs_after_close") != last.isoformat():
+        if await asyncio.to_thread(self.repo.get, "jobs_after_close") != last.isoformat():
             self.job = "Daily refresh"
             try:
                 await after_close(self, last)
             finally:
-                self.repo.set("jobs_after_close", last.isoformat())
+                await asyncio.to_thread(self.repo.set, "jobs_after_close", last.isoformat())
                 self.job = None
-        _, settings = self.repo.settings()
-        if today.weekday() == 5 and settings["all"]["weekly_retune"]["enabled"] and self.repo.get("jobs_saturday") != today.isoformat():
+        if today.weekday() != 5:
+            return
+        (_, settings), done = await asyncio.to_thread(lambda: (self.repo.settings(), self.repo.get("jobs_saturday")))
+        if settings["all"]["weekly_retune"]["enabled"] and done != today.isoformat():
             self.job = "Weekly re-tuning"
             try:
                 await saturday(self, int(settings["all"]["weekly_retune"]["train_days"]))
             finally:
-                self.repo.set("jobs_saturday", today.isoformat())
+                await asyncio.to_thread(self.repo.set, "jobs_saturday", today.isoformat())
                 self.job = None
 
     def _maybe_stop(self, now: float) -> None:
@@ -359,23 +465,61 @@ class LiveEngine:
     # Commands from the interface
     # ------------------------------------------------------------------------------------------
 
+    # Except for the kill switch these use the database, so requests call them from a worker thread. What
+    # the trading loop reads is then changed on the loop itself, between two seconds.
+
+    def _on_loop(self, fn: Callable[[], T]) -> T:
+        if self._loop is None or threading.get_ident() == self._loop_thread:
+            return fn()
+
+        async def run() -> T:
+            return fn()
+
+        return asyncio.run_coroutine_threadsafe(run(), self._loop).result(10)
+
+    def kill(self, who: str) -> None:
+        """Stop first: memory, then the broker. Writing it down comes last and can wait."""
+        self.killed = True
+        try:
+            if self.trader:
+                self.trader.kill()
+        finally:
+            self.kill_record(who)
+
+    async def saved(self, wait_s: float = KILL_SAVE_S) -> bool:
+        """Give the recorder a moment. It needs no thread of its own, because all of them may be stuck."""
+        end = time.monotonic() + wait_s
+        while self.recorder.waiting and time.monotonic() < end:
+            await asyncio.sleep(0.05)
+        return not self.recorder.waiting
+
     def kill_record(self, who: str) -> None:
-        """Remember the kill switch across restarts. The trader itself has already been stopped."""
-        self.repo_safe(lambda: self.repo.set("killed", True))
-        self.repo_safe(lambda: self.repo.audit(who, "kill switch pressed", {"mode": self.mode}))
+        """Remember the kill switch across restarts. The recorder keeps trying until the database takes it."""
+        self.killed = True
+        self._kills += 1
+        self.recorder.put(self.mode, "state", {"key": "killed", "value": True})
+        self.recorder.put(self.mode, "audit", {"who": who, "action": "kill switch pressed", "detail": {"mode": self.mode}})
 
     def rearm(self, who: str) -> None:
+        if not self.recorder.flush(KILL_SAVE_S):
+            raise EngineError("The database does not answer, so trading stays stopped. Try again when it is back.")
+        kills = self._kills
+        # Also in the saved trading days, where a restart would find it again. The switch itself comes last.
+        for mode in ("paper", "live"):
+            if (saved := self.repo.get(f"journal:{mode}")) and saved.get("killed"):
+                self.repo.set(f"journal:{mode}", {**saved, "killed": False})
         self.repo.set("killed", False)
-        if self.trader:
-            self.trader.rearm()
         self.repo.audit(who, "kill switch released", {"mode": self.mode})
 
-    def repo_safe(self, fn: Callable[[], None]) -> None:
-        """The kill switch must work even when the database does not."""
-        try:
-            fn()
-        except Exception as e:
-            log.error("could not record it: %s", type(e).__name__)
+        def release() -> None:
+            if self._kills != kills:
+                self.kill_record(who)  # pressed again in the meantime: the newer press wins, also in the database
+                raise EngineError("The kill switch was pressed again, so trading stays stopped.")
+            self.killed = False
+            if self.trader:
+                self.trader.rearm()
+
+        self._on_loop(release)
 
     def trial_running(self) -> bool:
         return bool((self.repo.get("trial") or {}).get("active"))
@@ -397,40 +541,70 @@ class LiveEngine:
 
     def apply_settings(self) -> None:
         """New trades use the new version at once; open trades keep theirs."""
-        if self.trader:
-            sv, settings = self.repo.settings()
-            iv, instructions = self.repo.instructions()
-            rules = resolve_all(settings, instructions)
-            day = self.trader.session.day
-            self.trader.use_rules(rules, session_blocks(rules, self.repo.events(day, day), day), (sv, iv))
+        if self.trader is None:
+            return
+        sv, settings = self.repo.settings()
+        iv, instructions = self.repo.instructions()
+        rules = resolve_all(settings, instructions)
+        day = ny_datetime(self.now()).date() if self.day is None else self.day.day
+        blocks = session_blocks(rules, self.repo.events(day, day), day)
+        weights, _ = self.repo.active_weights()
+
+        def apply() -> None:
+            if self.trader:
+                self.trader.use_rules(rules, blocks, (sv, iv))
+                self.trader.weights = weights
             self.alerts.enabled = settings["all"]["phone_alerts"]["enabled"]
             self._alert_trades = bool(settings["all"]["phone_alerts"]["trades"])
 
-    def request_mode(self, mode: str, confirm: str, who: str) -> None:
+        self._on_loop(apply)
+
+    def request_mode(self, mode: str, confirm: str, who: str, check: Callable[[], None] = lambda: None) -> None:
+        """`check` asks for the passkey once more, after everything else is in order."""
         if mode == self.mode:
             return
         if mode not in ("paper", "live"):
             raise EngineError("Choose paper or live.")
-        if self.trader and self.trader.trades:
-            raise EngineError("There are open trades. Close them before switching.")
+        if self.mode == "live" and self.trader is None and self._open_trades("live"):
+            raise EngineError("The last saved state still has open trades, and the trading session is not running right now to close them. Try again when it runs.")
         if mode == "live":
+            _, settings = self.repo.settings()
+            if off := stop_loss_off(settings):
+                raise EngineError(f"The stop loss is off for {', '.join(off)}. Turn it on in Capabilities before switching to real money.")
             if why := gates.live_allowed(self.repo):
                 raise EngineError(f"Live trading is locked. {why}")
             if not self.cfg.has_broker:
                 raise EngineError("No tastytrade account is connected to the engine.")
             if confirm.strip().upper() != "TRADE REAL MONEY":
                 raise EngineError("Type TRADE REAL MONEY to confirm.")
-            if self.trial_running():
-                self.repo.set("trial", {**self.repo.get("trial"), "active": False})
-            if not self.repo.get("live_cap"):
-                self.repo.set("live_cap", {"usd": gates.SMALL_LIVE_USD, "since": ny_today().isoformat()})
-        self.set_mode_now(mode, who)
+            check()
 
-    def set_mode_now(self, mode: str, who: str, why: str = "") -> None:
-        self.repo_safe(lambda: self.repo.set("mode", mode))
-        self.repo_safe(lambda: self.repo.audit(who, f"switched to {mode}", {"why": why} if why else None))
+        def hold() -> None:
+            if self.trader and self.trader.trades:
+                raise EngineError("There are open trades. Close them before switching.")
+            self._switching = True
+
+        self._on_loop(hold)  # from here on nothing new is opened, however long the database takes
+        try:
+            if mode == "live":
+                gates.finish_trial(self.repo)
+                if not self.repo.get("live_cap"):
+                    self.repo.set("live_cap", {"usd": gates.SMALL_LIVE_USD, "since": ny_today().isoformat()})
+            self.repo.set("mode", mode)
+            self.repo.audit(who, f"switched to {mode}")
+            self._on_loop(lambda: self._switch(mode))
+        finally:
+            self._switching = False
+
+    def _switch(self, mode: str) -> None:
         self.mode = mode
         self._reload = True
+
+    def set_mode_now(self, mode: str, who: str, why: str = "") -> None:
+        """The engine's own decision to go back to paper. It holds at once, and is saved as soon as possible."""
+        self.recorder.put(self.mode, "state", {"key": "mode", "value": mode})
+        self.recorder.put(self.mode, "audit", {"who": who, "action": f"switched to {mode}", "detail": {"why": why} if why else None})
+        self._switch(mode)
 
     def scale_up(self, who: str) -> float:
         if why := gates.scale_up_blocked(self.repo, ny_today()):
@@ -458,16 +632,18 @@ class LiveEngine:
             elif now < s.open_ts:
                 why = "The market is closed."
         _, info = self.repo.active_weights()
+        _, settings = self.repo.settings()
         return {
             "mode": self.mode, "running": self.trader is not None, "why_not": why, "job": self.job,
             "next_open": s.open_ts, "next_close": s.close_ts, "early_close": s.is_early_close, "now": int(now),
-            "killed": bool(self.repo.get("killed")), "trial": self.repo.get("trial"),
+            "killed": self.killed, "trial": {k: v for k, v in (self.repo.get("trial") or {}).items() if k != "fees"},
             "feed": {"connected": bool(self.feed and self.feed.connected), "delayed": bool(self.feed and self.feed.delayed),
                      "error": self.feed.error if self.feed else None},
             "connections": self.cfg.connections(), "db_ok": self.recorder.ok, "records_waiting": self.recorder.waiting,
             "speed": {"slowest_ms": round(self.slowest_ms, 1), "behind_s": self.behind},
             "weights": {"version": info["version"], "kind": (info["metrics"] or {}).get("kind", "fitted")},
-            "live_cap": self.repo.get("live_cap"), "stop_loss_off": stop_loss_off(self.repo.settings()[1]),
+            "live_cap": self.repo.get("live_cap"), "stop_loss_off": stop_loss_off(settings),
+            "not_as_tested": gates.differences(self.repo) if self.mode == "live" else [],
         }
 
     def snapshot(self) -> dict[str, Any]:
@@ -499,12 +675,17 @@ class LiveEngine:
             with contextlib.suppress(Exception):
                 await self.tasty.close()
         await asyncio.to_thread(self.recorder.close)
+        await asyncio.to_thread(self.one_engine.release)
+
+
+def _mid(x: Sec) -> float:
+    return round((x.bid + x.ask) / 2, 3)
 
 
 def _restore_sim(sim: SimBroker, journal: dict[str, Any]) -> None:
     """The pretend broker lives inside the engine, so after a restart it is rebuilt from the journal."""
     from .broker.sim import _Position
-    from .model import Trade
+    from .model import BrokerEvent, Trade
 
     sim.cash = journal["day_start_equity"] + journal["realized"]
     for d in journal["trades"]:
@@ -513,6 +694,7 @@ def _restore_sim(sim: SimBroker, journal: dict[str, Any]) -> None:
             sim.cash -= (t.side if f.leg == "entry" else -t.side) * f.price * f.qty + sum(f.fees.values())
         if t.open_qty:
             sim.pos[t.id] = _Position(t.id, t.symbol, t.side, t.open_qty, t.avg_entry, t.stop, t.target, journal["ts"])
+        sim.log[t.id] = [BrokerEvent("fill", t.id, f.ts, f.leg, f.qty, f.price) for f in t.fills]
 
 
 class _Prefixed:

@@ -43,6 +43,10 @@ class FeeTable:
         self._sec, self._taf, self._taf_max = r["sec_per_million"] / 1e6, r["finra_per_share"], r["finra_max"]
         self.slippage = self.table["slippage_per_share"] * stress
 
+    def normal(self) -> FeeTable:
+        """The same prices without stress."""
+        return self if self.stress == 1.0 else FeeTable(self.table, self.broker)
+
     def side_fees(self, price: float, qty: int, selling: bool, first_fill: bool = True) -> dict[str, float]:
         """Dollar fees for one fill. The minimum commission is charged once per order."""
         com = self._com * qty

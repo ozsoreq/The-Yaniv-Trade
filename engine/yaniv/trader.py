@@ -12,10 +12,11 @@ from __future__ import annotations
 import uuid
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 from .broker.base import Broker
-from .capabilities import Rules
+from .capabilities import Rules, quiet
 from .clock import Session, iso_utc
 from .costs import FeeTable
 from .market.events import Window, active_block
@@ -65,7 +66,8 @@ class Trader:
     ):
         self.session = session
         self.broker = broker
-        self.fees = fees
+        self.fees = fees  # what is really paid, and doubled in the doubled-cost test
+        self.plan_fees = fees.normal()  # what decisions assume, so that test makes the same trades
         self.weights = weights
         self.mode = mode
         self.versions = versions
@@ -78,18 +80,15 @@ class Trader:
 
         self.rules = rules
         self.next_rules: dict[str, Rules] | None = None
-        self.extended = any(rules[s].on("extended_hours") for s in self.symbols)
-        self.start_ts = session.open_ts - 5400 if self.extended else session.open_ts
-        self.end_ts = session.close_ts + 7200 if self.extended else session.close_ts
+        extended = any(rules[s].on("extended_hours") for s in self.symbols)
+        self.start_ts = session.open_ts - 5400 if extended else session.open_ts
+        self.end_ts = session.close_ts + 7200 if extended else session.close_ts
         offset = session.open_ts - self.start_ts
         self.states = {
-            s: SymbolState(s, profiles.get(s), offset=offset,
-                           window=int(rules[s].get("breakout", "window_minutes") * 60) if s in rules else 300)
+            s: SymbolState(s, profiles.get(s), offset=offset, window=_window(rules[s]) if s in rules else 300)
             for s in (*STOCKS, *GUIDES)
         }
-        strength = rules[self.symbols[0]].get("market_filter", "trend_strength")
-        self.market = MarketMode(("QQQ", "SPY"), strength)
-        self.bank_market = MarketMode(("KBE", "SPY"), strength)
+        self.markets = markets(rules)
 
         self.ts = 0
         self.feed_ts = 0  # last second in which any price arrived
@@ -102,9 +101,10 @@ class Trader:
         self.loss_streak: Counter[str] = Counter()
         self.paused_until: dict[str, int] = {}
         self.foreign: dict[str, str] = {}  # stocks with shares we did not buy
-        self.halted: str | None = None  # why trading is over for the day
-        self.killed = False
+        self.stopped: str | None = None  # why trading is over for the day; only a new day clears it
+        self.killed = False  # the kill switch; only the user clears it
         self.db_ok = True
+        self.hold: str | None = None  # why nothing new may open for the moment, set by the driver
         self.status: dict[str, str] = {}  # why each stock is not being traded now
         self.skipped: Counter[str] = Counter()
         self._said: dict[tuple[str, str], int] = {}
@@ -121,8 +121,7 @@ class Trader:
         if secs:
             self.feed_ts = ts
         self._update_signals(ts, secs)
-        self.market.update(self.states)
-        self.bank_market.update(self.states)
+        self._update_market()
 
     def on_second(self, ts: int, secs: dict[str, Sec]) -> None:
         self.ts = ts
@@ -137,17 +136,18 @@ class Trader:
         self._update_signals(ts, secs)
 
         # 2. Classify the market
-        self.market.update(self.states)
-        self.bank_market.update(self.states)
+        self._update_market()
 
         # Hear from the broker, then look after what is open before considering anything new
-        for e in self.broker.drain():
-            self._on_broker_event(e)
+        self.hear()
         self._check_limits()
         for t in list(self.trades.values()):
             self._manage(t)
         if self.next_rules is not None:
             self.rules, self.next_rules = self.next_rules, None
+            self.markets = markets(self.rules, self.markets)
+            for sym, r in self.rules.items():
+                self.states[sym].set_window(_window(r))
         if secs:
             self._consider_entries()
 
@@ -167,16 +167,30 @@ class Trader:
                 if guide.usable and guide.i >= 0:
                     st.sig.vs_market_60s_bps = st.sig.momentum_60s_bps - guide.sig.momentum_60s_bps
 
+    def _update_market(self) -> None:
+        for m in self.markets.values():
+            m.update(self.states, self.ts - self.start_ts)
+
+    @property
+    def market(self) -> MarketMode:
+        """The market as the first stock sees it, for the interface."""
+        return self.markets[market_key(self.rules[self.symbols[0]])]
+
     def market_mode(self, symbol: str) -> str:
-        return (self.bank_market if self.rules[symbol].guide == "KBE" else self.market).mode
+        return self.markets[market_key(self.rules[symbol])].mode
 
     # ------------------------------------------------------------------------------------------
     # Limits that apply to everything
     # ------------------------------------------------------------------------------------------
 
     @property
+    def halted(self) -> str | None:
+        """Why nothing trades, or None."""
+        return "kill switch" if self.killed else self.stopped
+
+    @property
     def silent_s(self) -> int:
-        return self.ts - self.feed_ts
+        return self.ts - self.feed_ts if self.feed_ts else 0
 
     def unrealized(self) -> float:
         total = 0.0
@@ -199,10 +213,10 @@ class Trader:
                 self._feed_alerted = True
                 self._note("feed_lost", f"No prices for {self.silent_s} seconds. Closing open positions.", alert=True)
             self._close_all("price feed lost")
-        if not self.halted:
+        if not self.stopped:  # also while the kill switch is on, so that releasing it cannot skip this
             limit = ALWAYS_ON.daily_loss_pct / 100 * self.day_start_equity
             if self.day_pnl() <= -limit:
-                self.halted = "daily loss limit reached"
+                self.stopped = "daily loss limit reached"
                 self._note("daily_loss", f"Down {-self.day_pnl():,.2f} dollars today. Everything is being closed and trading stops until tomorrow.", alert=True)
         if self.halted:
             self._close_all(self.halted)
@@ -210,20 +224,30 @@ class Trader:
     def kill(self) -> None:
         """The kill switch: close everything, cancel all orders, stay stopped."""
         self.killed = True
-        self.halted = "kill switch"
         self._note("kill", "Kill switch pressed. Everything is being closed and all orders cancelled.", alert=True)
         self.broker.cancel_all()
         self._close_all("kill switch")
+        self._journal()
 
     def rearm(self) -> None:
         if self.killed:
             self.killed = False
-            self.halted = None
-            self._note("rearm", "The kill switch was released.")
+            self._note("rearm", "The kill switch was released." + (f" Trading stays off for today: {self.stopped}." if self.stopped else ""))
+            self._journal()
 
     def stop_trading(self, why: str) -> None:
-        self.halted = why
+        self.stopped = why
         self._close_all(why)
+        self._journal()
+
+    def close_out(self, why: str) -> None:
+        """Pretend money only: the day or the test is over, so book whatever is still open now."""
+        for t in self.trades.values():
+            if t.open_qty:
+                t.exit_reason = why
+                self._note("not_closed", f"{t.symbol} was still open. It is booked at its last price: {why}.")
+        self.broker.close_out()
+        self.hear()
 
     def use_rules(self, rules: dict[str, Rules], blocks: dict[str, list[Window]], versions: tuple[int, int]) -> None:
         """New settings apply to new trades at once. Open trades keep the rules they started with."""
@@ -240,6 +264,11 @@ class Trader:
     # Broker events
     # ------------------------------------------------------------------------------------------
 
+    def hear(self) -> None:
+        """Take in everything the broker reported."""
+        for e in self.broker.drain():
+            self._on_broker_event(e)
+
     def _on_broker_event(self, e: BrokerEvent) -> None:
         t = self.trades.get(e.trade_id)
         if e.kind == "error":
@@ -255,6 +284,8 @@ class Trader:
                 # The broker never received it. It is dropped, not resent.
                 t.entry_done = True
                 self._note("order_dropped", f"The broker has no record of the {t.symbol} order. It was dropped, not resent.")
+            if t.missing and t.open_qty:
+                self._book_unknown(t, t.open_qty)
         elif e.kind == "reject":
             t.acked = t.entry_done = True
             self._note("rejected", f"The broker refused the {t.symbol} order: {e.info}", alert=True)
@@ -367,7 +398,8 @@ class Trader:
             return
         if t.exit_sent_ts:
             # An exit that has not filled is asked for again; it can only ever close what is open.
-            if self.ts - t.exit_sent_ts >= EXIT_RETRY_S and self.silent_s < FEED_SILENT_S:
+            # That does not wait for prices: a closing order that got no answer matters most when they are gone.
+            if self.ts - t.exit_sent_ts >= EXIT_RETRY_S:
                 self._exit(t, t.exit_reason or "exit", t.open_qty)
             return
 
@@ -411,8 +443,7 @@ class Trader:
         if t.stop is None:
             return
         new, kind = t.stop, t.stop_kind
-        if rules.on("break_even_stop") and not t.break_even_done and gain >= t.stop_dist * rules.get("break_even_stop", "trigger_mult"):
-            t.break_even_done = True
+        if rules.on("break_even_stop") and gain >= t.stop_dist * rules.get("break_even_stop", "trigger_mult"):
             cost = t.cost_bps / 1e4 * t.avg_entry
             even = t.avg_entry + t.side * cost
             if (even - new) * t.side > 0:
@@ -431,7 +462,7 @@ class Trader:
             self._journal()
 
     def _flatten_ts(self, rules: Rules) -> int:
-        if self.extended:
+        if rules.on("extended_hours"):
             return self.end_ts - 600
         if not rules.on("close_eod"):
             return self.session.close_ts - 60
@@ -443,13 +474,18 @@ class Trader:
     # Entries
     # ------------------------------------------------------------------------------------------
 
+    @property
+    def last_entry_ts(self) -> int:
+        """After this second no stock may open a new trade today."""
+        return max(self._flatten_ts(self.rules[s]) for s in self.symbols) - 60
+
     def _blocked(self, sym: str, st: SymbolState, rules: Rules) -> str:
         """Why this stock cannot be entered right now, or an empty string."""
         ts, ny = self.ts, self.session.ny_seconds(self.ts)
         if self.halted:
             return self.halted
-        if not self.db_ok:
-            return "database is down"
+        if why := self._waiting():
+            return why
         if not rules.active:
             return "switched off"
         if sym in self.foreign:
@@ -466,11 +502,8 @@ class Trader:
         if why := active_block(self.blocks.get(sym, ()), ts):
             return why
         if regular and rules.on("quiet_hours"):
-            q = rules.caps["quiet_hours"]
-            if ny < q["_open_until"]:
-                return "quiet hours: market open"
-            if q["_from"] <= ny < q["_to"]:
-                return "quiet hours: lunch"
+            if why := quiet(rules, ny):
+                return why
         if rules.on("spread_filter"):
             widest = rules.get("spread_filter", "max_bps")
             if not regular:
@@ -486,6 +519,9 @@ class Trader:
             if mode == UNKNOWN:
                 return "waiting for enough market data"
         return ""
+
+    def _waiting(self) -> str | None:
+        return self.hold or (None if self.db_ok else "database is down")
 
     def _consider_entries(self) -> None:
         if self.silent_s >= FEED_SILENT_S:
@@ -510,7 +546,7 @@ class Trader:
                 expected = self.weights.expected_bps(sym, c.setup, features(g, c.side, c.stretch_bps), g.vol_2min_bps)
                 spread = st.sec.ask - st.sec.bid
                 nominal = max(1, int(self.equity() * 0.25 * rules.get("volatility_sizing", "size_pct") / 100 // g.price))
-                cost = self.fees.round_trip_bps(g.price, nominal, spread)
+                cost = self.plan_fees.round_trip_bps(g.price, nominal, spread)
                 if veto := instruction_veto(c, self.states, rules, minutes):
                     self._refuse(c, veto, expected, cost)
                 elif expected < EDGE_MULTIPLE * cost:
@@ -545,7 +581,7 @@ class Trader:
             risk_pct=rules.get("volatility_sizing", "risk_pct") if rules.on("volatility_sizing") else None,
             size_pct=rules.get("volatility_sizing", "size_pct"),
             leverage=rules.get("leverage", "multiple") if rules.on("leverage") else 1.0, stop_on=stop_on,
-            stopped=self.halted or (None if self.db_ok else "database is down"),
+            stopped=self.halted or self._waiting(),
         )
         if not verdict.qty:
             self._refuse(c, verdict.why, expected, cost)
@@ -609,7 +645,7 @@ class Trader:
         """Everything a restarted engine needs besides what the broker knows."""
         return {
             "day": self.session.day.isoformat(), "ts": self.ts, "day_start_equity": self.day_start_equity,
-            "entries_today": self.entries_today, "realized": self.realized, "halted": self.halted,
+            "entries_today": self.entries_today, "realized": self.realized, "stopped": self.stopped,
             "killed": self.killed, "loss_streak": dict(self.loss_streak), "paused_until": self.paused_until,
             "trades": [t.to_dict() for t in self.trades.values()],
             "trade_rules": {i: r.state() for i, r in self.trade_rules.items()},
@@ -619,58 +655,103 @@ class Trader:
         self.emit("journal", self.journal())
 
     def recover(self, journal: dict[str, Any] | None) -> list[str]:
-        """Rebuild state after a restart. The broker's positions are the truth; the journal adds detail."""
+        """Rebuild state after a restart. The broker's records are the truth; the journal adds detail."""
         notes: list[str] = []
-        j = journal if journal and journal.get("day") == self.session.day.isoformat() else None
-        known: dict[str, Trade] = {}
-        if j:
-            self.day_start_equity = j["day_start_equity"]
-            self.entries_today = j["entries_today"]
-            self.realized = j["realized"]
-            self.halted, self.killed = j["halted"], j["killed"]
-            self.loss_streak = Counter(j["loss_streak"])
-            self.paused_until = dict(j["paused_until"])
-            known = {d["id"]: Trade.from_dict(d) for d in j["trades"]}
-            self.trade_rules = {i: Rules.restore(r) for i, r in j["trade_rules"].items()}
-        held = self.broker.positions()
-        for p in held:
-            t = known.pop(p.trade_id, None) if p.trade_id else None
-            if p.trade_id is None:
-                # Shares this engine never bought may be the owner's own. Leave them alone.
-                self.foreign[p.symbol] = f"the account already holds {p.qty} shares that the engine did not buy"
-                self._note("foreign", f"{p.symbol}: {self.foreign[p.symbol]}. They are left untouched and {p.symbol} is not traded today.", alert=True)
-                continue
-            if t is None:
-                t = self._adopt(p)
-                notes.append(f"Found {p.qty} {p.symbol} at the broker from an order the engine had lost track of. Closing it.")
-            elif p.qty != t.open_qty:
-                notes.append(f"{p.symbol}: the broker holds {p.qty} shares, the engine remembered {t.open_qty}. Using the broker's number.")
-                if t.filled < p.qty:
-                    self._backfill(t, p)
-                else:
-                    t.closed = t.filled - p.qty
-            else:
-                notes.append(f"{p.symbol}: position of {p.qty} shares confirmed with the broker.")
-            t.recovered = t.acked = True
-            t.entry_done = True
-            t.stop = p.stop
-            t.exit_sent_ts = 0
-            self.trades[t.id] = t
-        for t in known.values():
-            # Remembered but not held: the broker closed it, or it never filled. Ask what happened.
+        self.ts = self.ts or self.session.open_ts
+        today = bool(journal) and journal.get("day") == self.session.day.isoformat()
+        if journal:
+            if today:
+                self.day_start_equity = journal["day_start_equity"]
+                self.entries_today = journal["entries_today"]
+                self.realized = journal["realized"]
+                self.stopped, self.killed = journal["stopped"], journal["killed"]
+                self.loss_streak = Counter(journal["loss_streak"])
+                self.paused_until = dict(journal["paused_until"])
+            for d in journal["trades"]:
+                t = Trade.from_dict(d)
+                # Of an earlier day only shares that were never closed matter. Their whole result counts today.
+                if today or t.open_qty:
+                    self.trades[t.id] = t
+                    self.trade_rules[t.id] = Rules.restore(journal["trade_rules"][t.id])
+
+        # What was bought and sold while the engine was down
+        positions = self.broker.positions()
+        for t in list(self.trades.values()):
             t.recovered = True
-            t.acked = False
-            t.lookups = 1
+            for e in _not_booked(t, self.broker.history(t.id)):
+                if e.kind == "done":
+                    t.entry_done = True
+                else:
+                    self._on_fill(t, e)
+                    if e.leg != "entry":
+                        notes.append(f"{t.symbol}: {e.qty} shares were closed at {e.price:,.2f} while the engine was down.")
             t.exit_sent_ts = 0
-            self.trades[t.id] = t
-            self.broker.lookup(t.id)
-            notes.append(f"{t.symbol}: no open position at the broker. Looking up what happened to the order.")
-        for t in self.trades.values():
-            if t.setup == "recovered" or (t.stop is None and self._rules_of(t).on("stop_loss") and t.open_qty):
-                self._exit(t, "found without protection after a restart")
+
+        held: set[str] = set()
+        for p in positions:
+            t = self.trades.get(p.trade_id) if p.trade_id else self._ours(p, held)
+            if t is None and p.trade_id is None:
+                # Shares this engine never bought may be the owner's own. Leave them alone.
+                self._foreign(p.symbol, p.qty)
+                continue
+            qty = p.qty
+            if t is None:
+                t = self.trades[p.trade_id] = self._adopt(p)
+                notes.append(f"Found {qty} {p.symbol} at the broker from an order the engine had lost track of. Closing it.")
+            elif p.trade_id is None:
+                qty = min(p.qty, t.open_qty)
+                if p.qty > qty:
+                    self._foreign(p.symbol, p.qty - qty)
+                self.broker.adopt(t.id, BrokerPosition(t.id, p.symbol, p.side, qty, p.avg_price, p.stop, p.target))
+            held.add(t.id)
+            if qty > t.open_qty:
+                notes.append(f"{p.symbol}: the broker holds {qty} shares, the engine remembered {t.open_qty}. Using the broker's number.")
+                self._backfill(t, qty - t.open_qty, p.avg_price)
+            elif qty < t.open_qty:
+                self._book_unknown(t, t.open_qty - qty)
+            else:
+                notes.append(f"{p.symbol}: position of {qty} shares confirmed with the broker.")
+            if not t.entry_done:
+                self.broker.cancel_entry(t.id)
+            t.acked = t.entry_done = True
+            t.stop = p.stop
+
+        for t in list(self.trades.values()):
+            if t.id in held:
+                if t.setup == "recovered" or not today or (t.stop is None and self._rules_of(t).on("stop_loss")):
+                    self._exit(t, "found without protection after a restart" if today or t.setup == "recovered" else "held over from an earlier day")
+            elif t.done:
+                self._finish(t)
+            elif not today and not self.broker.is_real_money:
+                del self.trades[t.id]  # pretend positions end with their day
+            else:
+                # Remembered but not held: the broker closed it, or it never filled. Ask what happened.
+                t.missing = t.open_qty > 0
+                t.acked = False
+                t.lookups = 1
+                self.broker.lookup(t.id)
+                notes.append(f"{t.symbol}: no open position at the broker. Looking up what happened to the order.")
         for n in notes:
             self._note("recovered", n)
+        self._journal()
         return notes
+
+    def _ours(self, p: BrokerPosition, held: set[str]) -> Trade | None:
+        """Our own trade behind a position that no order of today explains, such as one left from yesterday."""
+        return next((t for t in self.trades.values() if t.id not in held and t.symbol == p.symbol and t.side == p.side and t.open_qty), None)
+
+    def _foreign(self, symbol: str, qty: int) -> None:
+        self.foreign[symbol] = f"the account already holds {qty} shares that the engine did not buy"
+        self._note("foreign", f"{symbol}: {self.foreign[symbol]}. They are left untouched and {symbol} is not traded today.", alert=True)
+
+    def _book_unknown(self, t: Trade, qty: int) -> None:
+        """Shares that are gone from the broker without a record. A loss must never vanish, so assume the stop price."""
+        price = t.stop0 if t.stop0 > 0 else t.avg_entry
+        t.missing, t.entry_done = False, True
+        self._note("unknown_exit", f"The broker no longer holds {qty} {t.symbol} and shows no sale. The trade is booked at {price:,.2f}, "
+                                   "its stop price. Check the real price in your tastytrade account.", alert=True)
+        t.exit_reason = "closed outside the engine"
+        self._on_fill(t, BrokerEvent("fill", t.id, self.ts, "exit", qty, price))
 
     def _adopt(self, p: BrokerPosition) -> Trade:
         return Trade(
@@ -681,16 +762,15 @@ class Trader:
             fills=[Fill(self.ts, "entry", p.qty, p.avg_price, p.avg_price, p.avg_price, {})],
         )
 
-    def _backfill(self, t: Trade, p: BrokerPosition) -> None:
-        """Entry shares that filled while the engine was down."""
-        extra = p.qty - t.open_qty
-        t.fills.append(Fill(self.ts, "entry", extra, p.avg_price, p.avg_price, p.avg_price, {}))
+    def _backfill(self, t: Trade, extra: int, price: float) -> None:
+        """Entry shares that the broker holds but does not explain."""
+        t.fills.append(Fill(self.ts, "entry", extra, price, price, price, {}))
         if not t.filled:
             self.entries_today += 1
             t.entry_ts = t.submitted_ts
-            t.best = p.avg_price
+            t.best = price
         t.filled += extra
-        t.avg_entry = p.avg_price
+        t.avg_entry = price
 
     # ------------------------------------------------------------------------------------------
 
@@ -729,6 +809,33 @@ class Trader:
             "killed": self.killed, "feed_silent_s": self.silent_s, "db_ok": self.db_ok,
             "stocks": tiles, "positions": positions,
         }
+
+
+def _not_booked(t: Trade, history: list[BrokerEvent]) -> list[BrokerEvent]:
+    """The part of the broker's history that the trade does not have yet, leg by leg."""
+    have = Counter()
+    for f in t.fills:
+        have[f.leg] += f.qty
+    out = []
+    for e in history:
+        known = min(have[e.leg], e.qty) if e.kind == "fill" else 0
+        have[e.leg] -= known
+        if e.kind != "fill" or e.qty > known:
+            out.append(replace(e, qty=e.qty - known))
+    return out
+
+
+def market_key(rules: Rules) -> tuple[str, float]:
+    return rules.guide, rules.get("market_filter", "trend_strength")
+
+
+def markets(rules: dict[str, Rules], old: dict[tuple[str, float], MarketMode] | None = None) -> dict[tuple[str, float], MarketMode]:
+    """One market reading for each pair of index funds and strength that some stock uses."""
+    return {k: (old or {}).get(k) or MarketMode((k[0], "SPY"), k[1]) for k in map(market_key, rules.values())}
+
+
+def _window(rules: Rules) -> int:
+    return int(rules.get("breakout", "window_minutes") * 60)
 
 
 def _hhmm(seconds: int) -> str:

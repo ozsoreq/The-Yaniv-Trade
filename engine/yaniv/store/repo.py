@@ -8,7 +8,7 @@ from typing import Any
 from sqlalchemy import Engine, Table, delete, desc, func, insert, select, update
 
 from ..capabilities import default_settings
-from ..clock import ny_datetime
+from ..clock import ny_datetime, ny_today
 from ..costs import DEFAULT_FEES
 from ..market.events import CalendarEvent
 from ..market.profiles import Profile
@@ -37,10 +37,8 @@ class Repo:
             c.execute(insert(table).values(**values))
 
     def _upsert(self, table: Table, keys: dict[str, Any], values: dict[str, Any]) -> None:
-        where = [table.c[k] == v for k, v in keys.items()]
         with self.engine.begin() as c:
-            if not c.execute(update(table).where(*where).values(**values)).rowcount:
-                c.execute(insert(table).values(**keys, **values))
+            _upsert(c, table, keys, values)
 
     def ping(self) -> None:
         with self.engine.connect() as c:
@@ -90,8 +88,15 @@ class Repo:
             c.execute(insert(table).values(version=v, doc=doc, note=note, **extra))
         return v
 
+    def version(self, table: Table, v: int) -> dict:
+        r = self._one(select(table.c.doc).where(table.c.version == v))
+        if r is None:
+            raise KeyError(f"{table.name} has no version {v}")
+        return r["doc"]
+
     def versions(self, table: Table, limit: int = 50) -> list[dict]:
-        return self._rows(select(table.c.version, table.c.note, table.c.created_at).order_by(desc(table.c.version)).limit(limit))
+        extra = [table.c.applies_from] if "applies_from" in table.c else []
+        return self._rows(select(table.c.version, table.c.note, table.c.created_at, *extra).order_by(desc(table.c.version)).limit(limit))
 
     def settings(self) -> tuple[int, dict]:
         return self.latest(t.capabilities)
@@ -100,8 +105,11 @@ class Repo:
         return self.latest(t.stock_instructions)
 
     def fees(self) -> dict:
-        """The price table that applies today."""
-        r = self._one(select(t.fee_rates).where(t.fee_rates.c.applies_from <= date.today() + timedelta(days=1))
+        """The price table that applies today. During a paper trial it is the trial's own."""
+        trial = self.get("trial") or {}
+        if trial.get("active") and trial.get("fees"):
+            return trial["fees"]
+        r = self._one(select(t.fee_rates).where(t.fee_rates.c.applies_from <= ny_today())
                       .order_by(desc(t.fee_rates.c.applies_from), desc(t.fee_rates.c.version)))
         return r["doc"] if r else self.latest(t.fee_rates)[1]
 
@@ -231,6 +239,13 @@ class Repo:
                     c.execute(insert(t.trades).values(mode=mode, day=_day(r["entry_ts"]), doc=r, **{k: r[k] for k in keys}))
                 elif kind == "journal":
                     _set_state(c, f"journal:{mode}", r)
+                elif kind == "state":
+                    _set_state(c, r["key"], r["value"])
+                elif kind == "audit":
+                    c.execute(insert(t.audit_log).values(**r))
+                elif kind == "day":
+                    r = dict(r)
+                    _upsert(c, t.daily_results, {"day": r.pop("day"), "mode": mode}, r)
 
     def save_day(self, mode: str, day: date, **values: Any) -> None:
         self._upsert(t.daily_results, {"day": day, "mode": mode}, values)
@@ -330,9 +345,18 @@ class Repo:
     def add_passkey(self, **row: Any) -> None:
         self._add(t.passkeys, **row)
 
+    def delete_passkey(self, credential_id: bytes) -> None:
+        with self.engine.begin() as c:
+            c.execute(delete(t.passkeys).where(t.passkeys.c.credential_id == credential_id))
+
     def touch_passkey(self, credential_id: bytes, sign_count: int) -> None:
         with self.engine.begin() as c:
             c.execute(update(t.passkeys).where(t.passkeys.c.credential_id == credential_id).values(sign_count=sign_count))
+
+
+def _upsert(c, table: Table, keys: dict[str, Any], values: dict[str, Any]) -> None:
+    if not c.execute(update(table).where(*(table.c[k] == v for k, v in keys.items())).values(**values)).rowcount:
+        c.execute(insert(table).values(**keys, **values))
 
 
 def _set_state(c, key: str, value: Any) -> None:

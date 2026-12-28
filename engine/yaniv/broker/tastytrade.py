@@ -81,12 +81,12 @@ class TastyClient:
             raise TastyError(r.status_code, msg or f"HTTP {r.status_code}")
         return r.json().get("data") if r.content else None
 
-    async def items(self, path: str) -> list[dict]:
+    async def items(self, path: str, **query: Any) -> list[dict]:
         out: list[dict] = []
         page = 0
         while True:
             token = await self.access_token()
-            r = await self.http.get(path, headers={"Authorization": f"Bearer {token}"}, params={"per-page": 200, "page-offset": page})
+            r = await self.http.get(path, headers={"Authorization": f"Bearer {token}"}, params={**query, "per-page": 200, "page-offset": page})
             if r.status_code // 100 != 2:
                 raise TastyError(r.status_code, f"HTTP {r.status_code}")
             body = r.json()
@@ -123,6 +123,9 @@ class _Trade:
     entry_over: bool = False
     protected: bool = False  # a stop or target for the right number of shares is working
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    log: list[BrokerEvent] = field(default_factory=list)  # every fill, for a restarted engine
+    asked: dict[str, tuple[float, float]] = field(default_factory=dict)  # order tag -> quote when it was decided
+    exit_quote: tuple[float, float] | None = None  # the same for the exit being placed now
 
     @property
     def open_qty(self) -> int:
@@ -160,8 +163,23 @@ class TastyBroker:
     def positions(self) -> list[BrokerPosition]:
         return self._positions
 
+    def history(self, trade_id: str) -> list[BrokerEvent]:
+        t = self.trades.get(trade_id)
+        if t is None:
+            return []
+        self._events = [e for e in self._events if e.trade_id != trade_id or e.kind not in ("fill", "done")]
+        return t.log + ([BrokerEvent("done", t.id, int(time.time()))] if t.entry_over else [])
+
+    def adopt(self, trade_id: str, p: BrokerPosition) -> None:
+        t = self.trades.get(trade_id)
+        if t is None:
+            # Exits of an earlier day may have used x1, x2 and so on, and an ID must never repeat
+            t = self.trades[trade_id] = _Trade(trade_id, p.symbol, p.side, p.qty, exits=50, entry_over=True)
+        t.filled = t.closed + p.qty
+
     def submit_entry(self, order: EntryOrder) -> None:
         t = self.trades[order.trade_id] = _Trade(order.trade_id, order.symbol, order.side, order.qty, order.stop, order.target)
+        t.asked["e"] = self.quote(t.symbol)
         self._go(self._submit(t, order), t.id)
 
     def cancel_entry(self, trade_id: str) -> None:
@@ -174,6 +192,7 @@ class TastyBroker:
 
     def exit_market(self, trade_id: str, qty: int) -> None:
         if t := self.trades.get(trade_id):
+            t.exit_quote = t.exit_quote or self.quote(t.symbol)
             self._go(self._exit(t, qty), t.id)
 
     def lookup(self, trade_id: str) -> None:
@@ -278,7 +297,7 @@ class TastyBroker:
         t.orders[ext] = d
         if d.get("complex-order-id") and t.complex_id is None:
             t.complex_id = int(d["complex-order-id"])
-        bid, ask = self.quote(t.symbol)
+        bid, ask = self._decided_at(t, tag, d)
         for lg in d.get("legs", []):
             for f in lg.get("fills") or []:
                 if f["fill-id"] in t.seen:
@@ -290,6 +309,7 @@ class TastyBroker:
                 else:
                     t.closed += qty
                 self._emit("fill", tid, leg=leg, qty=qty, price=float(f["fill-price"]), bid=bid, ask=ask, ts=_ts(f.get("filled-at")))
+                t.log.append(self._events[-1])
         if d.get("status") in TERMINAL:
             if leg == "entry" and not t.entry_over:
                 t.entry_over = True
@@ -304,6 +324,16 @@ class TastyBroker:
             elif leg == "stop" and d["status"] == "Rejected" and t.open_qty and not t.exiting:
                 self._error(tid, "the stop order was rejected, so the position is being closed")
                 self.exit_market(tid, t.open_qty)
+
+    @staticmethod
+    def _decided_at(t: _Trade, tag: str, d: dict[str, Any]) -> tuple[float, float]:
+        """The quote a fill is measured against. By the time the fill is reported the price may have moved
+        already, so real slippage only shows against the moment of the decision, or the stop's own price."""
+        if tag[0] in "ex":
+            return t.asked.get(tag, (0.0, 0.0))
+        price = float(d.get("stop-trigger") or d.get("price") or 0)
+        bid, ask = t.asked.get("e", (0.0, 0.0))
+        return (price, price + ask - bid) if t.side == LONG else (price - ask + bid, price)
 
     async def _refresh_trade(self, t: _Trade) -> None:
         for ext, d in list(t.orders.items()):
@@ -393,7 +423,9 @@ class TastyBroker:
                 working = [d for ext, d in t.orders.items() if "-x" in ext and d.get("status") not in TERMINAL]
                 if qty > 0 and not working:
                     t.exits += 1
+                    t.asked[f"x{t.exits}"] = t.exit_quote or (0.0, 0.0)
                     d = await self.c.call("POST", f"/accounts/{self.account}/orders", json=self._order(t, f"x{t.exits}", qty, False))
+                    t.exit_quote = None
                     self.on_order(d["order"])
                 if t.open_qty > qty:  # part of the position keeps running
                     t.exiting = False
@@ -458,7 +490,7 @@ class TastyBroker:
             self._rebuild(tid, ds)
             for d in ds:
                 self.on_order(d)
-        self._events.clear()  # the trader starts from positions, not from old fills
+        self._events.clear()  # the trader asks for these with history()
         held = {p["symbol"]: p for p in (await self.c.call("GET", f"/accounts/{self.account}/positions"))["items"]
                 if p["instrument-type"] == "Equity" and p["symbol"] in SYMBOLS and float(p["quantity"])}
         self._positions = []
@@ -470,6 +502,15 @@ class TastyBroker:
                 t.protected = any(d.get("status") not in TERMINAL for e, d in t.orders.items() if e.endswith("-s"))
             self._positions.append(BrokerPosition(t.id if t else None, sym, side, qty, float(p["average-open-price"]),
                                                   t.stop if t and t.protected else None, t.target if t else None))
+
+    async def cash_moved(self, since: datetime) -> float:
+        """Dollars paid in (positive) or taken out (negative) after `since`. Trading results are not included."""
+        rows = await self.c.items(f"/accounts/{self.account}/transactions", **{"type": "Money Movement", "start-date": since.date().isoformat()})
+        total = 0.0
+        for r in rows:
+            if r.get("transaction-sub-type") in ("Deposit", "Withdrawal", "Transfer") and _ts(r.get("executed-at")) > since.timestamp():
+                total += float(r["value"]) * (-1 if r.get("value-effect") == "Debit" else 1)
+        return total
 
     async def refresh_equity(self) -> float:
         b = await self.c.call("GET", f"/accounts/{self.account}/balances")

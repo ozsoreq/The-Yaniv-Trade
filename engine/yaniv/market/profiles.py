@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import numpy as np
 
 MINUTES = 390
-FIELDS = ("volume", "spread_bps", "var_2min", "ofi_mean", "ofi_var", "vwap_dist")
+FIELDS = ("volume", "spread_bps", "var_2min", "ofi_mean", "ofi_var", "vwap_dist", "price")
 MIN_DAYS = 5
 MAX_DAYS = 20
 
@@ -28,6 +28,7 @@ class Profile:
     ofi_mean: list[float]  # 10-second order flow
     ofi_sd: list[float]
     vwap_dist_bps: list[float]  # typical distance from VWAP
+    price: float = 0.0  # what `volume` and the flow values were measured at; a stock split changes it
 
     @property
     def usable(self) -> bool:
@@ -37,7 +38,7 @@ class Profile:
         return [
             {"minute": m, "volume": self.volume[m], "spread_bps": self.spread_bps[m],
              "vol_2min_bps": self.vol_2min_bps[m], "ofi_mean": self.ofi_mean[m], "ofi_sd": self.ofi_sd[m],
-             "vwap_dist_bps": self.vwap_dist_bps[m]}
+             "vwap_dist_bps": self.vwap_dist_bps[m], "price": self.price}
             for m in range(MINUTES)
         ]
 
@@ -47,7 +48,7 @@ class Profile:
 
         return {"days": self.days, "volume": r(self.volume), "spread_bps": r(self.spread_bps),
                 "vol_2min_bps": r(self.vol_2min_bps), "ofi_mean": r(self.ofi_mean), "ofi_sd": r(self.ofi_sd),
-                "vwap_dist_bps": r(self.vwap_dist_bps)}
+                "vwap_dist_bps": r(self.vwap_dist_bps), "price": round(self.price, 4)}
 
     @classmethod
     def from_dict(cls, d: dict) -> Profile:
@@ -57,7 +58,8 @@ class Profile:
     def from_rows(cls, days: int, rows: Sequence[dict]) -> Profile:
         rows = sorted(rows, key=lambda r: r["minute"])
         return cls(days, *([r[k] for r in rows] for k in
-                           ("volume", "spread_bps", "vol_2min_bps", "ofi_mean", "ofi_sd", "vwap_dist_bps")))
+                           ("volume", "spread_bps", "vol_2min_bps", "ofi_mean", "ofi_sd", "vwap_dist_bps")),
+                   price=rows[0].get("price") or 0.0)
 
 
 def summarize_day(cols: dict[str, np.ndarray]) -> np.ndarray:
@@ -98,7 +100,7 @@ def summarize_day(cols: dict[str, np.ndarray]) -> np.ndarray:
         if b - a < 30:
             continue
         out[m] = (vol[a:b].sum(), np.median(spread[a:b]), np.mean(r5[a:b] ** 2) * 24,
-                  ofi10[a:b].mean(), ofi10[a:b].var(), np.median(dist[a:b]))
+                  ofi10[a:b].mean(), ofi10[a:b].var(), np.median(dist[a:b]), np.median(mid[a:b]))
     return out
 
 
@@ -117,12 +119,20 @@ def _smooth(x: np.ndarray, w: int = 5) -> np.ndarray:
 
 
 def build_profile(summaries: Sequence[np.ndarray]) -> Profile:
-    """Combine day summaries, oldest first. Only the last MAX_DAYS usable days count."""
+    """Combine day summaries, oldest first. Only the last MAX_DAYS usable days count.
+
+    Shares are first turned into shares of the latest day's price, so days before a stock split still compare.
+    """
     good = [s for s in summaries if not np.isnan(s).all()][-MAX_DAYS:]
     if not good:
         z = [0.0] * MINUTES
         return Profile(0, z, z, z, z, z, z)
     a = np.stack(good)
+    price = float(np.nanmedian(a[-1, :, 6]))
+    scale = np.nanmedian(a[:, :, 6], axis=1)[:, None] / price
+    a[:, :, 0] *= scale
+    a[:, :, 3] *= scale
+    a[:, :, 4] *= scale**2
     with np.errstate(all="ignore"):
         import warnings
 
@@ -139,4 +149,5 @@ def build_profile(summaries: Sequence[np.ndarray]) -> Profile:
         ofi_mean=_smooth(mean[:, 3]).tolist(),
         ofi_sd=np.maximum(np.sqrt(_smooth(ofi_var)), 1.0).tolist(),
         vwap_dist_bps=np.maximum(_smooth(med[:, 5]), 1.0).tolist(),
+        price=price,
     )

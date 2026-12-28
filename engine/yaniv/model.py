@@ -59,7 +59,9 @@ class BrokerEvent:
     qty: int = 0
     price: float = 0.0
     info: str = ""
-    # Quote at the moment of the fill, used to split cost into spread and slippage
+    # The quote this fill is measured against, used to split cost into spread and slippage. The pretend
+    # broker gives the quote at the fill. A real broker gives the quote when the order was decided, so
+    # that a price running away before the fill counts as slippage. Zero when it is not known.
     bid: float = 0.0
     ask: float = 0.0
 
@@ -119,13 +121,13 @@ class Trade:
     exit_sent_ts: int = 0
     exit_ts: int = 0
     partial_done: bool = False
-    break_even_done: bool = False
     stop_kind: str = "stop loss"
     against_s: int = 0
     past_stop_s: int = 0
     best: float = 0.0
     fills: list[Fill] = field(default_factory=list)
     recovered: bool = False
+    missing: bool = False  # after a restart: the broker no longer holds these shares
 
     @property
     def open_qty(self) -> int:

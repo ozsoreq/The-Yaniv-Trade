@@ -67,7 +67,7 @@ STOCKS: dict[str, Stock] = {
             "News, Elon Musk's statements, delivery counts.",
             "Breakout only, half size, wide stop. Never bet against a strong move.",
             "Quarterly deliveries, due in the first days of January.",
-            {"guide": "QQQ", "avoid_events": ["deliveries"]},
+            {"guide": "QQQ", "avoid_events": ["deliveries"], "never_fade": True},
             "Dec 2025", (53.8, 81.5, 96.8, 97.7, 94.8), 1.08, "4.8%", next_report=("2027-01-20", "2027-01-31"),
         ),
         Stock(
@@ -124,7 +124,7 @@ STOCKS: dict[str, Stock] = {
             "Interest rates and the Fed.",
             "Pullback and snap-back. Compare with bank stocks, not QQQ.",
             "Fed days, and other large banks' reports.",
-            {"guide": "KBE", "avoid_events": ["fed", "bank_earnings"], "avoid_event_days": ["fed", "bank_earnings"]},
+            {"guide": "KBE", "avoid_events": ["fed", "bank_earnings"]},
             "Dec 2025", (130.9, 122.3, 145.7, 166.8, 168.2), 20.02, "2.4–3.1%", next_report=("2027-01-11", "2027-01-20"),
         ),
     ]

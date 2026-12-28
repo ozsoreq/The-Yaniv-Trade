@@ -14,13 +14,15 @@ from datetime import date
 
 import numpy as np
 
-from ..capabilities import resolve_all
+from ..capabilities import quiet, resolve_all
 from ..clock import session
 from ..market.events import CalendarEvent, active_block, session_blocks
 from ..market.profiles import Profile
-from ..market.regime import UNKNOWN, WILD, MarketMode
+from ..market.regime import UNKNOWN, WILD
 from ..market.signals import SymbolState
 from ..model import Sec
+from ..risk import ALWAYS_ON
+from ..trader import market_key, markets
 from ..universe import GUIDES, SETUPS, SYMBOLS
 from .model import FEATURES, Weights, features
 from .setups import find, instruction_veto
@@ -42,13 +44,13 @@ class Sample:
 
 def collect_day(day: date, bars: dict[str, dict[int, Sec]], profiles: dict[str, Profile], settings: dict,
                 instructions: dict, events: Iterable[CalendarEvent] = ()) -> list[Sample]:
-    """All setup signals of one day, whether or not they would have been traded."""
+    """All setup signals of one day that the trader's filters let through, for every setup and both directions."""
     s = session(day)
     rules = resolve_all(settings, instructions)
     blocks = session_blocks(rules, events, day)
     states = {x: SymbolState(x, profiles.get(x), window=int(rules[x].get("breakout", "window_minutes") * 60) if x in rules else 300)
               for x in (*SYMBOLS, *GUIDES)}
-    market, bank = MarketMode(("QQQ", "SPY")), MarketMode(("KBE", "SPY"))
+    modes = markets(rules)
     found: list[tuple[int, str, str, int, tuple[float, ...], float]] = []
     last: dict[tuple[str, str], int] = {}
     cols = list(bars.items())
@@ -60,21 +62,25 @@ def collect_day(day: date, bars: dict[str, dict[int, Sec]], profiles: dict[str, 
                 st.update(i, b[ts])
                 if st.usable:
                     st.compute()
-        market.update(states)
-        bank.update(states)
+        for m in modes.values():
+            m.update(states, i)
         for sym in SYMBOLS:
             st, r = states[sym], rules[sym]
             guide = states[r.guide]
             if not (st.usable and guide.usable and st.i == i and guide.i >= 0):
                 continue
             st.sig.vs_market_60s_bps = st.sig.momentum_60s_bps - guide.sig.momentum_60s_bps
-            mode = (bank if r.guide == "KBE" else market).mode
-            if mode in (WILD, UNKNOWN) or st.sig.spread_bps > r.get("spread_filter", "max_bps"):
+            mode = modes[market_key(r)].mode
+            if r.on("market_filter") and mode in (WILD, UNKNOWN) or st.sec.age > ALWAYS_ON.max_price_age_s:
+                continue
+            if r.on("spread_filter") and st.sig.spread_bps > r.get("spread_filter", "max_bps"):
+                continue
+            if r.on("quiet_hours") and quiet(r, s.ny_seconds(ts)):
                 continue
             hold = int(r.get("time_limit", "seconds"))
             if ts + hold >= s.close_ts - 600:
                 continue
-            for c in find(st, r, mode):
+            for c in find(st, r, mode, every=True):
                 key = (sym, c.setup)
                 if i - last.get(key, -SPACING_S) < SPACING_S or active_block(blocks[sym], ts):
                     continue

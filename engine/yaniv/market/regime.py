@@ -10,6 +10,7 @@ UP, DOWN, SIDEWAYS, WILD, UNKNOWN = "trend_up", "trend_down", "sideways", "too_w
 LOOKBACK = 600
 WILD_RATIO = 2.5
 WARMUP = 300
+MAX_SILENT_S = 10  # older index prices say nothing about the market now
 
 
 class MarketMode:
@@ -20,9 +21,10 @@ class MarketMode:
         self.strength = strength
         self.mode = UNKNOWN
 
-    def update(self, states: dict[str, SymbolState]) -> str:
+    def update(self, states: dict[str, SymbolState], i: int) -> str:
+        """`i` is the current second of the session."""
         a, b = (states.get(g) for g in self.guides)
-        if a is None or b is None or not (a.usable and b.usable and a.warm(WARMUP) and b.warm(WARMUP)):
+        if a is None or b is None or not all(s.usable and s.warm(WARMUP) and i - s.i + s.sec.age <= MAX_SILENT_S for s in (a, b)):
             self.mode = UNKNOWN
             return self.mode
         scores = []

@@ -14,6 +14,7 @@ from ..risk import ALWAYS_ON
 from ..strategy.setups import Candidate
 from ..trader import FEED_LOST_S, Trader
 
+DRILL_ROOM_S = 180  # time a drill may need before the day's last entry
 PRACTICE = "practice"  # setup name of positions that drills open; left out of a run's results
 
 
@@ -62,7 +63,7 @@ class LabEngine:
         self.trader.ts = self.ts
         # Bars of today are on disk, so signals are rebuilt before trading resumes
         self.trader.states = old.states
-        self.trader.market, self.trader.bank_market = old.market, old.bank_market
+        self.trader.markets = old.markets
         self.trader.feed_ts = self.ts
         self.trader.db_ok = self.db_up
         self.trader.recover(self.saved)
@@ -95,6 +96,10 @@ class LabEngine:
             return f"Trading is stopped ({self.trader.halted}). Start a new test to practice again."
         if not self.secs:
             return "Wait until prices arrive."
+        if self.ts >= self.trader.last_entry_ts - DRILL_ROOM_S:
+            return "It is too close to the end of the day to practice this. Start a test on a full day and press it earlier."
+        if len(self.trader.symbols) < cls.needs_stocks:
+            return f"This practice needs at least {cls.needs_stocks} stocks. Start a new test with more stocks."
         self.drills.append(cls(self))
         self._out("note", {"ts": self.ts, "kind": "drill", "text": f"Drill started: {cls.label}.", "alert": False})
         return None
@@ -126,6 +131,7 @@ class Drill:
 
     key = label = expects = ""
     needs_position = True
+    needs_stocks = 1
     timeout = 60
 
     def __init__(self, lab: LabEngine):
@@ -250,7 +256,6 @@ class NoReply(Drill):
 
     def begin(self) -> None:
         self.lab.broker.mute = True
-        self.sent = self.lab.broker.sent
         self.id = self.lab.practice_entry()
         if self.id is None:
             self.lab.broker.mute = False
@@ -263,7 +268,7 @@ class NoReply(Drill):
         self.lab.broker.lookup(self.id)
         t = self.lab.trader.trades.get(self.id)
         looked = self.lab.trader._events_seen["lookup"] > 0
-        once = self.lab.broker.sent == self.sent + 1
+        once = self.lab.broker.received[self.id] == 1  # the strategy may trade meanwhile; that is another ID
         held = sum(p.qty for p in self.lab.broker.positions() if p.trade_id == self.id)
         known = t.open_qty if t else 0
         ok = looked and once and held == known
@@ -298,8 +303,9 @@ class DatabaseDown(Drill):
 
 class PositionLimits(Drill):
     key, label = "position_limits", "Position limits"
-    expects = "A fourth position and an eleventh trade are refused."
+    expects = "A fourth position and an eleventh trade are refused. Needs at least three stocks."
     needs_position = False
+    needs_stocks = ALWAYS_ON.max_open_positions
 
     def begin(self) -> None:
         self.used: list[str] = []

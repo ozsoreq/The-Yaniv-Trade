@@ -16,6 +16,8 @@ KINDS = {**NEWS_KINDS, "earnings": "earnings report", "retail_sales": "retail sa
          "product_launch": "product launch", "court_ruling": "court ruling", "deliveries": "quarterly deliveries",
          "export_limits": "chip export news", "other": "event"}
 
+BY_USER = "entered by you"
+
 
 @dataclass(frozen=True)
 class CalendarEvent:
@@ -26,6 +28,7 @@ class CalendarEvent:
     end_day: date | None = None  # last day, for a window of possible dates
     title: str = ""
     confirmed: bool = True
+    for_all: bool = False  # entered by the user for all stocks, so it pauses all of them
 
     @property
     def last_day(self) -> date:
@@ -37,13 +40,14 @@ class CalendarEvent:
         return cls(d["kind"], _date(d["day"]), d.get("symbol"),
                    time.fromisoformat(at) if at else None,
                    _date(d["end_day"]) if d.get("end_day") else None, d.get("title") or "",
-                   bool(d.get("confirmed", True)))
+                   bool(d.get("confirmed", True)),
+                   d.get("for_all", d.get("source") == BY_USER and not d.get("symbol")))
 
     def to_dict(self) -> dict:
         return {"kind": self.kind, "day": self.day.isoformat(), "symbol": self.symbol,
                 "time": self.at.strftime("%H:%M") if self.at else None,
                 "end_day": self.end_day.isoformat() if self.end_day else None, "title": self.title,
-                "confirmed": self.confirmed}
+                "confirmed": self.confirmed, "for_all": self.for_all}
 
 
 def _date(v: str | date) -> date:
@@ -82,7 +86,7 @@ def blocks_for(symbol: str, rules: Rules, events: Iterable[CalendarEvent], s: Se
             continue
         if e.kind in avoid and e.symbol in (None, symbol):
             out.append((*whole, f"{e.title or KINDS.get(e.kind, e.kind)} today"))
-        elif e.symbol == symbol:
+        elif e.symbol == symbol or (e.for_all and e.kind not in NEWS_KINDS):
             out.append((*whole, f"{e.title or KINDS.get(e.kind, e.kind)} today"))
         if e.kind in NEWS_KINDS and rules.on("news_block"):
             name = KINDS[e.kind]
