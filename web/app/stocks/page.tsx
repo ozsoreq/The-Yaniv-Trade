@@ -2,13 +2,13 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { Confirm, Failed, Loading } from "@/components/ui";
+import { Confirm, Failed, Head, Loading } from "@/components/ui";
 import { api } from "@/lib/api";
-import { day, nyDay } from "@/lib/format";
+import { day, dayRange, nyDay } from "@/lib/format";
 import { useAction, useData } from "@/lib/hooks";
 import type { CalEvent, Report, StockRow } from "@/lib/types";
 
-const reportDate = (r: Report | null) => (!r ? "Not known" : r.confirmed ? `${day(r.day)}${r.time ? `, ${r.time}` : ""}` : `Around ${day(r.day, false)} to ${day(r.end_day ?? r.day)}`);
+const reportDate = (r: Report | null) => (!r ? "Not known" : r.confirmed ? `${day(r.day)}${r.time ? `, ${r.time}` : ""}` : `Around ${dayRange(r.day, r.end_day ?? r.day)}`);
 
 export default function Stocks() {
   const { data, error } = useData<StockRow[]>("/stocks");
@@ -16,14 +16,15 @@ export default function Stocks() {
   const groups = [...new Set(data.map((s) => s.group))];
   return (
     <>
-      <div className="head"><div><h1>Stocks</h1><p className="muted">The ten stocks the system trades. Until you confirm an earnings date, a stock is not traded during its whole estimated window.</p></div></div>
-      <section className="panel"><div className="scroll"><table>
-        <thead><tr><th>Stock</th><th>How we trade it</th><th>Next earnings report</th><th>Traded</th></tr></thead>
+      <Head title="Stocks">The ten stocks the system trades. Until you confirm an earnings date, a stock is not traded during its whole estimated window.</Head>
+      <section className="panel"><div className="scroll"><table className="fold">
+        <thead><tr><th>Stock</th><th>Group</th><th>How we trade it</th><th>Next earnings report</th><th>Traded</th></tr></thead>
         <tbody>{groups.flatMap((g) => data.filter((s) => s.group === g).map((s) => <tr key={s.symbol}>
-          <td className="nowrap"><Link href={`/stocks/${s.symbol}`} className="strong">{s.symbol}</Link><br /><span className="small muted">{s.name}</span><br /><span className="tiny">{s.group}</span></td>
+          <td className="nowrap"><Link href={`/stocks/${s.symbol}`} className="stock-link"><b>{s.symbol}</b><span>{s.name}</span></Link></td>
+          <td className="muted nowrap corner">{s.group}</td>
           <td className="wide">{s.how}</td>
-          <td>{reportDate(s.next_report)}{s.next_report && !s.next_report.confirmed && <><br /><span className="tag">Not confirmed</span></>}</td>
-          <td>{s.active ? "Yes" : "No"}</td></tr>))}</tbody>
+          <td className="nowrap" data-k="Next earnings report">{reportDate(s.next_report)}{s.next_report && !s.next_report.confirmed && <><br /><span className="tiny">Not confirmed</span></>}</td>
+          <td data-k="Traded">{s.active ? "Yes" : <b>No</b>}</td></tr>))}</tbody>
       </table></div></section>
       <Calendar symbols={data.map((s) => s.symbol)} />
     </>
@@ -42,11 +43,11 @@ function Calendar({ symbols }: { symbols: string[] }) {
   return (
     <section className="panel">
       <h2>Events that pause trading, next {data.far_days} days</h2>
-      {data.events.length ? <div className="scroll"><table><thead><tr><th>Day</th><th>Time, New York</th><th>Event</th><th>Stock</th><th>Source</th><th /></tr></thead>
-        <tbody>{data.events.map((e) => <tr key={e.id}><td className="nowrap">{day(e.day)}{e.end_day && e.end_day !== e.day && ` to ${day(e.end_day)}`}</td><td>{e.time ?? "Not known"}</td><td>{e.title || data.kinds[e.kind]}</td><td>{e.symbol ?? "All"}</td>
-          <td className="small muted">{e.source}{!e.confirmed && ", not confirmed"}</td><td className="n"><button className="link small" disabled={action.busy} onClick={() => void action.run(async () => { await api.del(`/calendar/${e.id}`); await reload(); })}>Remove</button></td></tr>)}</tbody></table></div> : <p className="muted">None.</p>}
-      <h3>Add an event</h3>
-      <form className="row" style={{ alignItems: "end" }} onSubmit={(e) => { e.preventDefault(); if (f.day > nyDay(Date.now() / 1000 + data.far_days * 86400)) setAsking(true); else void add(false); }}>
+      {data.events.length ? <div className="scroll"><table className="fold three"><thead><tr><th>Day</th><th>Time, New York</th><th>Event</th><th>Stock</th><th>Source</th><th /></tr></thead>
+        <tbody>{data.events.map((e) => <tr key={e.id}><td className="nowrap">{e.end_day && e.end_day !== e.day ? dayRange(e.day, e.end_day) : day(e.day)}</td><td data-k="Time, New York">{e.time ?? "Not known"}</td><td className="full">{e.title || data.kinds[e.kind]}</td><td data-k="Stock">{e.symbol ?? "All"}</td>
+          <td className="small muted" data-k="Source">{e.source}{!e.confirmed && ", not confirmed"}</td><td className="n corner"><button className="link small" disabled={action.busy} onClick={() => void action.run(async () => { await api.del(`/calendar/${e.id}`); await reload(); })}>Remove</button></td></tr>)}</tbody></table></div> : <p className="muted">None.</p>}
+      <h3 className="rule">Add an event</h3>
+      <form className="form-row" onSubmit={(e) => { e.preventDefault(); if (f.day > nyDay(Date.now() / 1000 + data.far_days * 86400)) setAsking(true); else void add(false); }}>
         <label className="field"><span>Kind</span><select value={f.kind} onChange={(e) => set({ ...f, kind: e.target.value })}>{Object.entries(data.kinds).filter(([k]) => k !== "earnings").map(([k, v]) => <option key={k} value={k}>{v[0].toUpperCase() + v.slice(1)}</option>)}</select></label>
         <label className="field"><span>Day</span><input type="date" required min={today} value={f.day} onChange={(e) => set({ ...f, day: e.target.value })} /></label>
         <label className="field"><span>Time, New York</span><input type="time" value={f.time} onChange={(e) => set({ ...f, time: e.target.value })} /></label>

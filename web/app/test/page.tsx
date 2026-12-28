@@ -4,18 +4,24 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { CapabilityEditor, changed } from "@/components/CapabilityEditor";
-import { Confirm, Dialog, Failed, Icon, Loading, MadeUp, Seg } from "@/components/ui";
+import { PriceLoading } from "@/components/PriceLoading";
+import { Confirm, Dialog, Failed, Head, Icon, Loading, Progress, Seg } from "@/components/ui";
 import { api } from "@/lib/api";
-import { count, day, isMadeUp, signed, tone } from "@/lib/format";
+import { count, dayRange, isMadeUp, signed, testName, tone } from "@/lib/format";
 import { useAction, useData } from "@/lib/hooks";
 import type { Capabilities, RunRow, SettingsDoc, TestOptions } from "@/lib/types";
 
 type Kind = "replay" | "follow" | "compare";
 const SPEEDS: [string, string][] = [["1", "1×"], ["5", "5×"], ["15", "15×"], ["60", "60×"], ["0", "Maximum"]];
 
+const noPrices = ({ history: h }: TestOptions) =>
+  h?.loading ? `Real prices are loading. ${h.stored} of the ${h.first_replay} days needed for a first replay are in.`
+    : h?.on ? "Not enough stored prices yet. The engine loads them by itself, and this page shows when it starts."
+    : "No stored prices yet. Add your Alpaca keys to the engine’s secrets, and it loads real past prices by itself.";
+
 export default function TestPage() {
   const router = useRouter();
-  const { data: o, error } = useData<TestOptions>("/tests/options");
+  const { data: o, error } = useData<TestOptions>("/tests/options", 15_000);
   const { data: caps } = useData<Capabilities>("/capabilities");
   const { data: runs, reload } = useData<RunRow[]>("/tests", 5000);
   const [kind, setKind] = useState<Kind>("replay");
@@ -44,46 +50,46 @@ export default function TestPage() {
     });
     router.push(`/test/${r.id}`);
   });
-  const why = past && !o.days.length ? "No stored prices yet. Download past prices with the command line first, or make up some with “yaniv demo”."
+  const why = past && !o.days.length ? noPrices(o)
     : past && !chosen.length ? "No stored prices on those days." : !past && !o.live_prices ? "Live prices are not arriving. This needs a funded tastytrade account and an open US market."
     : !symbols.length ? "Choose at least one stock." : kind === "compare" && JSON.stringify(a) === JSON.stringify(b) ? "Both setups are the same. Change the checkboxes of one of them." : "";
-  const setup = (n: number, which: "a" | "b", label: string) => <div className="row between"><span>{label}: <span className="muted">{n ? `${count(n, "difference")} from your saved settings` : "same as your saved settings"}</span></span><button className="btn small" type="button" onClick={() => setEditing(which)}>Change checkboxes</button></div>;
+  const setup = (n: number, which: "a" | "b", label: string) => <div className="setup"><span>{label}: <span className="muted">{n ? `${count(n, "difference")} from your saved settings` : "same as your saved settings"}</span></span><button className="btn small" type="button" onClick={() => setEditing(which)}>Change checkboxes</button></div>;
+  const drilled = o.drills.filter((d) => o.drill_state[d.key]?.passed).length;
   return (
     <>
-      <div className="head"><div><h1>Test</h1><p className="muted">The whole app with pretend money. No order ever leaves the system, and nothing here changes paper or live trading.</p></div></div>
-      {chosen.some((d) => isMadeUp(o.sources[d])) && past && <MadeUp />}
-      <div className="cols">
-        <form className="panel" onSubmit={(e) => { e.preventDefault(); if (!why) void go(); }}>
-          <div className="stack">
-            <Seg label="Kind of test" value={kind} onChange={setKind} options={[["replay", "Replay past days"], ["follow", "Follow today’s market"], ["compare", "Compare two setups"]]} />
-            {past && <div className="cols" style={{ gap: 14 }}>
-              <label className="field"><span>First day</span><input type="date" min={o.days[0]} max={o.days.at(-1)} value={from} onChange={(e) => { setFrom(e.target.value); if (e.target.value > to) setTo(e.target.value); }} /></label>
-              <label className="field"><span>Last day</span><input type="date" min={from} max={o.days.at(-1)} value={to} onChange={(e) => setTo(e.target.value)} /></label></div>}
-            {past && <p className="tiny">{chosen.length ? `${count(chosen.length, "stored trading day")} chosen. ` : ""}{o.days.length > 0 && `Prices are stored from ${day(o.days[0])} to ${day(o.days.at(-1)!)}.`}</p>}
-            {kind === "replay" && <div className="field"><span>Speed</span><Seg label="Speed" value={speed} onChange={setSpeed} options={SPEEDS} /></div>}
-            <div className="field"><span>Stocks</span><div className="chips">{caps.symbols.map((s) => <label key={s}><input type="checkbox" checked={symbols.includes(s)} onChange={(e) => setSymbols(e.target.checked ? caps.symbols.filter((x) => x === s || symbols.includes(x)) : symbols.filter((x) => x !== s))} />{s}</label>)}</div></div>
-            <div className="cols" style={{ gap: 14 }}>
-              <label className="field"><span>Pretend starting money, $</span><input type="number" min={500} max={1000000} step={500} required value={money} onChange={(e) => setMoney(e.target.value)} /></label>
-              <div className="field"><span>Trading costs</span><Seg label="Trading costs" value={doubled ? "2" : "1"} onChange={(v) => setDoubled(v === "2")} options={[["1", "Normal"], ["2", "Doubled"]]} /></div></div>
-            {kind === "compare" ? <>{setup(nA, "a", "Setup A")}{setup(nB, "b", "Setup B")}</> : setup(nA, "a", "Checkboxes")}
-          </div>
-          <Failed text={start.error} />
-          <div className="row"><button className="btn primary" disabled={!!why || start.busy}><Icon name="play" />Start test</button>{why && <span className="small muted" style={{ flex: 1 }}>{why}</span>}</div>
-        </form>
-        <section className="panel"><h2>Practice emergencies</h2><p className="muted">Start a replay, then press one of these on its page to watch the safety limits work. Gate 3 needs all nine to pass.</p>
-          <ul className="check-list">{o.drills.map((d) => { const s = o.drill_state[d.key]; return <li key={d.key}><Icon name={s ? (s.passed ? "ok" : "no") : "wait"} color={s ? (s.passed ? "var(--good-mark)" : "var(--bad-mark)") : "var(--ink-3)"} /><span>{d.label}{s && <span className="muted">, {s.passed ? "passed" : "failed"}</span>}<br /><span className="small muted">{d.expects}</span></span></li>; })}</ul></section>
-      </div>
+      <Head title="Test">The whole app with pretend money. No order ever leaves the system, and nothing here changes paper or live trading.</Head>
+      {o.history && <PriceLoading h={o.history} />}
+      <form className="panel" onSubmit={(e) => { e.preventDefault(); if (!why) void go(); }}>
+        <Seg label="Kind of test" value={kind} onChange={setKind} options={[["replay", "Replay past days"], ["follow", "Follow today’s market"], ["compare", "Compare two setups"]]} />
+        <div className="test-form">
+          {past && <label className="field"><span>First day</span><input type="date" min={o.days[0]} max={o.days.at(-1)} value={from} onChange={(e) => { setFrom(e.target.value); if (e.target.value > to) setTo(e.target.value); }} /></label>}
+          {past && <label className="field"><span>Last day</span><input type="date" min={from} max={o.days.at(-1)} value={to} onChange={(e) => setTo(e.target.value)} /></label>}
+          <label className="field"><span>Pretend starting money, $</span><input type="number" min={500} max={1000000} step={500} required value={money} onChange={(e) => setMoney(e.target.value)} /></label>
+          <div className="field"><span>Trading costs</span><Seg label="Trading costs" value={doubled ? "2" : "1"} onChange={(v) => setDoubled(v === "2")} options={[["1", "Normal"], ["2", "Doubled"]]} /></div>
+          {kind === "replay" && <div className="field"><span>Speed</span><Seg label="Speed" value={speed} onChange={setSpeed} options={SPEEDS} /></div>}
+        </div>
+        <div className="field"><span>Stocks</span><div className="chips">{caps.symbols.map((s) => <label key={s}><input type="checkbox" checked={symbols.includes(s)} onChange={(e) => setSymbols(e.target.checked ? caps.symbols.filter((x) => x === s || symbols.includes(x)) : symbols.filter((x) => x !== s))} />{s}</label>)}</div></div>
+        {kind === "compare" ? <div className="cols setups">{setup(nA, "a", "Setup A")}{setup(nB, "b", "Setup B")}</div> : setup(nA, "a", "Checkboxes")}
+        <Failed text={start.error} />
+        <div className="start rule"><button className="btn primary big" disabled={!!why || start.busy}><Icon name="play" />Start test</button>
+          <div className="small muted">{why ? <p>{why}</p> : past && <p>{count(chosen.length, "stored trading day")} chosen.{o.days.length > 0 && ` Prices are stored from ${dayRange(o.days[0], o.days.at(-1)!)}.`}</p>}
+            {past && chosen.some((d) => isMadeUp(o.sources[d])) && <p className="made-up"><Icon name="warn" size={14} />These prices are made up. They show how the app works, and say nothing about whether the strategy makes money.</p>}</div></div>
+      </form>
       <section className="panel"><h2>Earlier tests</h2>
-        {!runs?.length ? <p className="muted">None yet.</p> : <div className="scroll"><table>
+        {!runs?.length ? <p className="muted">None yet.</p> : <div className="scroll"><table className="fold three">
           <thead><tr><th>Test</th><th>Status</th><th className="n">Trades</th><th className="n">After costs</th><th /></tr></thead>
           <tbody>{runs.map((r) => {
             const parts = r.summary ? [{ label: "", summary: r.summary }] : r.variants;
-            return <tr key={r.id}><td><Link href={`/test/${r.id}`}>{r.label}</Link><br /><span className="tiny">{new Date(`${r.created_at.slice(0, 19)}Z`).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}{isMadeUp(r.source) && ", made-up prices"}</span></td>
-              <td>{r.status[0].toUpperCase() + r.status.slice(1)}</td><td className="n">{parts.map((p) => <div key={p.label}>{p.summary.trades}</div>)}</td>
-              <td className="n">{parts.map((p) => <div key={p.label}>{p.label && <span className="muted">{p.label} </span>}<span className={`strong ${tone(p.summary.net)}`}>{signed(p.summary.net)}</span></div>)}</td>
-              <td className="n">{r.status !== "running" && <button className="link small" disabled={remove.busy} onClick={() => setDeleting(r)}>Delete</button>}</td></tr>;
+            return <tr key={r.id}><td><Link href={`/test/${r.id}`} className="strong">{testName(r.kind, r.days, r.label)}</Link><br /><span className="tiny">{new Date(`${r.created_at.slice(0, 19)}Z`).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}{isMadeUp(r.source) && ", made-up prices"}</span></td>
+              <td data-k="Status">{r.status === "running" ? <span className="tag test"><i className="pulse" aria-hidden />Running</span> : r.status[0].toUpperCase() + r.status.slice(1)}</td><td className="n" data-k={parts.length ? "Trades" : undefined}>{parts.map((p) => <div key={p.label}>{p.summary.trades}</div>)}</td>
+              <td className="n" data-k={parts.length ? "After costs" : undefined}>{parts.map((p) => <div key={p.label}>{p.label && <span className="muted">{p.label} </span>}<span className={`strong ${tone(p.summary.net)}`}>{signed(p.summary.net)}</span></div>)}</td>
+              <td className="n corner">{r.status !== "running" && <button className="link small" disabled={remove.busy} onClick={() => setDeleting(r)}>Delete</button>}</td></tr>;
           })}</tbody></table></div>}</section>
-      {deleting && <Confirm title="Delete this test?" button="Delete" error={remove.error} onClose={() => setDeleting(null)} onConfirm={() => remove.run(async () => { await api.del(`/tests/${deleting.id}`); await reload(); })}><p>“{deleting.label}” and its results are removed for good.</p></Confirm>}
+      <section className="panel"><div className="panel-head"><h2>Practice emergencies</h2><span className="tag">{drilled} of {o.drills.length} passed</span></div>
+        <p className="muted">Start a replay, then press one of these on its page to watch the safety limits work. Gate 3 needs all nine to pass.</p>
+        <Progress label="Practice emergencies passed" done={drilled / o.drills.length} marks={o.drills.length - 1} />
+        <ul className="drills">{o.drills.map((d) => { const s = o.drill_state[d.key]; return <li key={d.key}><Icon name={s ? (s.passed ? "ok" : "no") : "wait"} color={s ? (s.passed ? "var(--good-mark)" : "var(--bad-mark)") : "var(--ink-3)"} /><span><b>{d.label}</b>{s && <span className="muted">, {s.passed ? "passed" : "failed"}</span>}<br /><span className="small muted">{d.expects}</span></span></li>; })}</ul></section>
+      {deleting && <Confirm title="Delete this test?" button="Delete" error={remove.error} onClose={() => setDeleting(null)} onConfirm={() => remove.run(async () => { await api.del(`/tests/${deleting.id}`); await reload(); })}><p>“{testName(deleting.kind, deleting.days, deleting.label)}” and its results are removed for good.</p></Confirm>}
       {editing && <Dialog big title={`${kind === "compare" ? (editing === "a" ? "Setup A" : "Setup B") : "Checkboxes for this test"}`} onClose={() => setEditing(null)}>
         <p className="muted">Changes here belong to this test only.</p>
         <button type="button" className="link" onClick={() => (editing === "a" ? setA : setB)(caps.doc)}>Start again from the saved settings</button>

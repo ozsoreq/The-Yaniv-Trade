@@ -33,7 +33,7 @@ export function analyse(trades: Trade[]) {
     won: won.length, lost: lost.length, winRate: rows.length ? won.length / rows.length : null,
     avgWin: won.length ? made / won.length : null, avgLoss: lost.length ? -gone / lost.length : null,
     factor: gone > 0 ? made / gone : null, perTrade: rows.length ? net / rows.length : null,
-    drop: -Math.min(0, ...points.map((p) => p.drop)), best: byNet.at(-1) ?? null, worst: byNet[0] ?? null,
+    drop: Math.max(0, ...points.map((p) => -p.drop)), best: byNet.at(-1) ?? null, worst: byNet[0] ?? null,
     held: rows.length ? Math.round(total(rows, (t) => t.exit_ts - t.entry_ts) / rows.length) : null, worstStreak,
   };
 }

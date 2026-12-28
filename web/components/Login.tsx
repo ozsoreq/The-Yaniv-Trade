@@ -14,8 +14,7 @@ export function Login({ first }: { first: boolean }) {
   const create = () => run(async () => setToken(await createPasskey(await passkeyOptions(code), code, "First passkey")));
   return (
     <div className="login"><div className="panel">
-      <Logo />
-      <h1>Yaniv Trade</h1>
+      <div className="login-brand"><Logo /><h1>Yaniv Trade</h1></div>
       <Failed text={error} />
       {first ? (
         <form className="stack" onSubmit={(e) => { e.preventDefault(); void create(); }}>

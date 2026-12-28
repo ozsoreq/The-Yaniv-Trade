@@ -38,16 +38,20 @@ function useTheme() {
   return [theme, (t: string) => { set(t); try { localStorage.setItem("yaniv-theme", t); } catch { /* it lasts until the page closes */ } }] as const;
 }
 
-function Side() {
+type Theme = ReturnType<typeof useTheme>;
+const ThemeSwitch = ({ theme: [theme, set] }: { theme: Theme }) => (
+  <div className="theme" role="group" aria-label="Colors">{THEMES.map(([k, icon, text]) => <button key={k} type="button" title={text} aria-label={text} aria-pressed={theme === k} onClick={() => set(k)}><Icon name={icon} /></button>)}</div>
+);
+
+function Side({ theme }: { theme: Theme }) {
   const path = usePathname();
-  const [theme, setTheme] = useTheme();
   return (
     <aside className="side">
       <Link href="/" className="brand"><Logo /><span>Yaniv Trade</span></Link>
       <nav className="nav" aria-label="Screens">{NAV.map(([href, text, icon]) => (
         <Link key={href} href={href} aria-current={(href === "/" ? path === "/" : path.startsWith(href)) ? "page" : undefined}><Icon name={icon} size={18} /><span>{text}</span></Link>
       ))}</nav>
-      <div className="theme" role="group" aria-label="Colors">{THEMES.map(([k, icon, text]) => <button key={k} type="button" title={text} aria-label={text} aria-pressed={theme === k} onClick={() => setTheme(k)}><Icon name={icon} /></button>)}</div>
+      <ThemeSwitch theme={theme} />
     </aside>
   );
 }
@@ -88,16 +92,19 @@ function Inside({ children }: { children: ReactNode }) {
   const { data: status, error, reload } = useData<Status>("/status", 10_000);
   const live = useChannel("live");
   const [bar, setBar] = useState<TestBar | null>(null);
+  const theme = useTheme();
+  const onTest = usePathname().startsWith("/test/"); // the accent color of the whole screen follows the mode
   const ctx = useMemo(() => ({ status, reload }), [status, reload]);
   return (
     <StatusCtx.Provider value={ctx}><LiveCtx.Provider value={live}><BarCtx.Provider value={setBar}>
-      <div className="app"><Side /><div className="page">
+      <div className={`app ${onTest ? "in-test" : ""}`}><Side theme={theme} /><div className="page">
       <TopBar status={status} live={live} test={bar} reload={reload} />
       <main>
         {error && <Failed text={error} />}
         {status && !status.db_ok && <Notice kind="bad">The database does not answer. No new trades are opened until it is back. Open trades still close as planned, and {status.records_waiting} records are waiting to be saved.</Notice>}
         {status && status.mode === "live" && status.not_as_tested.length > 0 && <NotAsTested list={status.not_as_tested} />}
         {children}
+        <footer className="foot"><span className="muted">Colors</span><ThemeSwitch theme={theme} /></footer>
       </main>
       </div></div>
     </BarCtx.Provider></LiveCtx.Provider></StatusCtx.Provider>

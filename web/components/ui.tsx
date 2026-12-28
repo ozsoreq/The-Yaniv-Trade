@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { il, ny } from "@/lib/format";
 
@@ -20,6 +21,8 @@ const PATHS: Record<string, ReactNode> = {
   sun: <path d="M8 5a3 3 0 100 6 3 3 0 000-6zM8 1.2v1.3M8 13.5v1.3M1.2 8h1.3M13.5 8h1.3M3.2 3.2l.9.9M11.9 11.9l.9.9M3.2 12.8l.9-.9M11.9 4.1l.9-.9" />,
   moon: <path d="M13.5 9.6A5.8 5.8 0 016.4 2.5a5.8 5.8 0 107.1 7.1z" />,
   auto: <path d="M2 3h12v8H2zM6 14h4M8 11v3" />,
+  back: <path d="M9.5 3.5L5 8l4.5 4.5" />,
+  down: <path d="M4 6.5l4 4 4-4" />,
   test: <path d="M6 2v4L2.8 12.2A1.2 1.2 0 003.9 14h8.2a1.2 1.2 0 001.1-1.8L10 6V2M5 2h6M4.6 10h6.8" />,
 };
 export const Icon = ({ name, color = "currentColor", size = 16 }: { name: string; color?: string; size?: number }) => (
@@ -30,12 +33,37 @@ export const Pass = ({ ok }: { ok: boolean | null }) => (
     <span className="sr">{ok === null ? "Not done yet" : ok ? "Passed" : "Not passed"}</span></>
 );
 
-export function Notice({ kind = "", icon, children }: { kind?: "" | "bad" | "warn" | "test"; icon?: string; children: ReactNode }) {
-  return <div className={`notice ${kind}`} role={kind === "bad" ? "alert" : undefined}><Icon name={icon ?? (kind === "" ? "info" : kind === "test" ? "test" : "warn")} /><div>{children}</div></div>;
+export function Notice({ kind = "", children }: { kind?: "" | "bad" | "warn"; children: ReactNode }) {
+  return <div className={`notice ${kind}`} role={kind === "bad" ? "alert" : undefined}><Icon name={kind === "" ? "info" : "warn"} /><div>{children}</div></div>;
 }
 export const Failed = ({ text }: { text: string }) => (text ? <Notice kind="bad">{text}</Notice> : null);
-export const Loading = ({ error }: { error?: string }) => (error ? <Failed text={error} /> : <div className="empty" role="status">Loading…</div>);
-export const MadeUp = () => <Notice kind="warn">These prices are made up. They show how the app works, and say nothing about whether the strategy makes money.</Notice>;
+export const Loading = ({ error }: { error?: string }) => (error ? <Failed text={error} /> : <div className="skeleton" role="status"><span className="sr">Loading</span><i /><i /><i /></div>);
+
+/** What a test is, in one strip: always on screen, and short enough to leave the room to the result. */
+export const TestFacts = ({ madeUp }: { madeUp: boolean }) => (
+  <div className="test-facts">
+    <p><Icon name="test" /><span><b>Pretend money and pretend orders.</b> Nothing here reaches the broker.</span></p>
+    {madeUp && <p className="made-up"><Icon name="warn" /><span><b>Made-up prices.</b> They say nothing about whether the strategy makes money.</span></p>}
+  </div>
+);
+
+/** The title of a screen, with the way back above it and its actions on the right. */
+export const Head = ({ title, back, actions, children }: { title: string; back?: [string, string]; actions?: ReactNode; children?: ReactNode }) => (
+  <div className="head"><div>{back && <Link href={back[0]} className="back"><Icon name="back" size={14} />{back[1]}</Link>}<h1>{title}</h1>{children && <p className="muted">{children}</p>}</div>
+    {actions && <div className="row head-actions">{actions}</div>}</div>
+);
+
+/** The numbers of a set of trades: the one that matters most, then the ones that explain it. */
+type Figure = { label: string; value: string; note?: ReactNode; tone?: string };
+export const Figures = ({ main, rest }: { main: Figure; rest: Figure[] }) => (
+  <dl className="figures">{[main, ...rest].map((f, i) => <div key={f.label} className={i ? "figure" : "figure main"}><dt>{f.label}</dt><dd className={`figure-v ${f.tone ?? ""}`}>{f.value}</dd><dd className="figure-n">{f.note}</dd></div>)}</dl>
+);
+
+export const Progress = ({ done, label, marks = 0 }: { done: number; label: string; marks?: number }) => (
+  <div className="progress" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(done * 100)}>
+    <i style={{ transform: `scaleX(${done})` }} />{Array.from({ length: marks }, (_, i) => <u key={i} style={{ left: `${((i + 1) / (marks + 1)) * 100}%` }} />)}
+  </div>
+);
 
 export function Stat({ label, value, tone = "", note }: { label: string; value: ReactNode; tone?: string; note?: ReactNode }) {
   return <div className="stat"><dt>{label}</dt><dd className={tone}>{value}</dd>{note && <dd>{note}</dd>}</div>;
@@ -102,3 +130,9 @@ export function TypeToConfirm({ title, phrase, button, error, onConfirm, onClose
 export const Seg = <T extends string>({ value, options, onChange, label }: { value: T; options: [T, string][]; onChange: (v: T) => void; label: string }) => (
   <div className="seg" role="group" aria-label={label}>{options.map(([k, text]) => <button key={k} type="button" aria-pressed={k === value} onClick={() => onChange(k)}>{text}</button>)}</div>
 );
+
+/** Parts of one screen. On a narrow screen the row slides sideways and keeps the chosen part in view. */
+export function Tabs<T extends string>({ value, options, onChange, label }: { value: T; options: [T, string][]; onChange: (v: T) => void; label: string }) {
+  return <div className="tabs" role="group" aria-label={label}>{options.map(([k, text]) => <button key={k} type="button" aria-pressed={k === value}
+    onClick={(e) => { onChange(k); e.currentTarget.scrollIntoView({ block: "nearest", inline: "center" }); }}>{text}</button>)}</div>;
+}

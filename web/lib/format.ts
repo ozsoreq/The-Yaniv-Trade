@@ -28,6 +28,20 @@ export const hourInIsrael = (days: string[], hour: string) => {
 export const day = (d: string, year = true) =>
   new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short", ...(year ? { year: "numeric" } : {}) }).format(new Date(`${d.slice(0, 10)}T00:00:00Z`));
 
+const utc = (d: string, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", ...o }).format(new Date(`${d.slice(0, 10)}T00:00:00Z`));
+/** "15 Dec", for chart axes and table cells. */
+export const dayMonth = (d: string) => utc(d, { day: "numeric", month: "short" });
+/** "15 Dec 2026", or "15 to 23 Dec 2026" without repeating the month or the year. */
+export function dayRange(a: string, b: string) {
+  const end = utc(b, { day: "numeric", month: "short", year: "numeric" });
+  if (a === b) return end;
+  const start = a.slice(0, 7) === b.slice(0, 7) ? String(Number(a.slice(8, 10))) : a.slice(0, 4) === b.slice(0, 4) ? dayMonth(a) : utc(a, { day: "numeric", month: "short", year: "numeric" });
+  return `${start} to ${end}`;
+}
+/** The name of a test, in words. */
+export const testName = (kind: string, days: string[], label: string) =>
+  !days.length ? label : `${kind === "compare" ? "Comparison on" : kind === "follow" ? "Live prices of" : "Replay of"} ${dayRange(days[0], days[days.length - 1])}`;
+
 const minus = (s: string) => s.replace("-", "−");
 export const usd = (v: number, digits = 2) => minus(v.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: digits, maximumFractionDigits: digits }));
 export const signed = (v: number, digits = 2) => {

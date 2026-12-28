@@ -4,9 +4,9 @@ import Link from "next/link";
 import { use, useState } from "react";
 import { HBars } from "@/components/charts";
 import { ProfileChart } from "@/components/ProfileChart";
-import { Failed, Loading } from "@/components/ui";
+import { Failed, Head, Loading } from "@/components/ui";
 import { api } from "@/lib/api";
-import { SETUPS, count, day, num, signedPct, usd } from "@/lib/format";
+import { SETUPS, count, day, dayRange, num, signedPct, usd } from "@/lib/format";
 import { useAction, useData, useDraft, useUnsaved } from "@/lib/hooks";
 import type { Breakdown, CalEvent, Capabilities, Report } from "@/lib/types";
 
@@ -29,18 +29,18 @@ export default function StockPage({ params }: { params: Promise<{ symbol: string
   const trades = s.by.setup.reduce((n, r) => n + r.trades, 0);
   return (
     <>
-      <div className="head"><div><p className="small"><Link href="/stocks">← All stocks</Link></p><h1>{s.symbol}, {s.name}</h1><p className="muted">{s.group}{!s.instructions.active && ". Not traded at the moment"}</p></div></div>
+      <Head title={`${s.symbol}, ${s.name}`} back={["/stocks", "All stocks"]}>{s.group}{!s.instructions.active && ". Not traded at the moment"}</Head>
       <div className="cols wide-left">
-        <div className="stack" style={{ gap: 20 }}>
+        <div className="column">
           <Edit key={s.symbol} s={s} locked={caps?.locked ?? false} reload={reload} />
           <section className="panel"><div className="panel-head"><h2>A normal day</h2>{s.profile && <span className="tiny">From {s.profile.days} earlier days, for {day(s.profile.as_of)}</span>}</div>
             {s.profile ? <ProfileChart p={s.profile} /> : <p className="muted">Shown once at least five days of prices are stored. Until then this stock is not traded.</p>}
             {s.behavior && <dl className="kv small"><dt>Against {s.behavior.guide}</dt><dd><Moves f={s.behavior.vs_guide} /></dd>{s.behavior.vs_group && <><dt>Against {s.behavior.peers.join(", ")}</dt><dd><Moves f={s.behavior.vs_group} /></dd></>}</dl>}</section>
           <section className="panel"><h2>Company results</h2>
-            {s.fundamentals.length ? <div className="scroll"><table><thead><tr><th>Period</th><th className="n">Revenue</th><th className="n">Earnings per share</th><th className="n">Net margin</th><th>Source</th></tr></thead>
-              <tbody>{s.fundamentals.map((f) => <tr key={f.period}><td>{f.period}</td><td className="n">{f.revenue ? `$${num(f.revenue / 1e9, 1)}bn` : "–"}</td><td className="n">{f.eps !== null ? usd(f.eps) : "–"}</td><td className="n">{f.net_margin !== null ? `${num(f.net_margin * 100, 0)}%` : "–"}</td><td className="small muted">{f.source}</td></tr>)}</tbody></table></div> : <p className="muted">None stored.</p>}</section>
+            {s.fundamentals.length ? <div className="scroll"><table className="fold three"><thead><tr><th>Period</th><th className="n">Revenue</th><th className="n">Earnings per share</th><th className="n">Net margin</th><th>Source</th></tr></thead>
+              <tbody>{s.fundamentals.map((f) => <tr key={f.period}><td>{f.period}</td><td className="n" data-k="Revenue">{f.revenue ? `$${num(f.revenue / 1e9, 1)}bn` : "–"}</td><td className="n" data-k="Per share">{f.eps !== null ? usd(f.eps) : "–"}</td><td className="n" data-k="Net margin">{f.net_margin !== null ? `${num(f.net_margin * 100, 0)}%` : "–"}</td><td className="small muted corner">{f.source}</td></tr>)}</tbody></table></div> : <p className="muted">None stored.</p>}</section>
         </div>
-        <div className="stack" style={{ gap: 20 }}>
+        <div className="column">
           <Earnings s={s} next={next} reload={reload} />
           <section className="panel"><h2>Our record</h2>{trades ? <><HBars rows={s.by.setup.map((r) => ({ key: r.key, label: SETUPS[r.key] ?? r.key, value: r.net, tip: `${count(r.trades, "trade")}, ${num(r.win_rate * 100)}% won` }))} /><p className="tiny">{count(trades, "trade")}, after costs</p></> : <p className="muted">No trades in this mode yet.</p>}</section>
           <section className="panel"><div className="panel-head"><h2>Settings of its own</h2><Link href="/capabilities" className="small">Change</Link></div>
@@ -87,8 +87,8 @@ function Earnings({ s, next, reload }: { s: Stock; next?: Report; reload: () => 
   return (
     <section className="panel"><h2>Next earnings report</h2>
       {!next ? <p>Not known.</p> : next.confirmed ? <p><b>{day(next.day)}</b>{next.time ? `, ${next.time} New York` : ", time not known"}. {next.source}.</p>
-        : <p>Expected between <b>{day(next.day, false)}</b> and <b>{day(next.end_day ?? next.day)}</b>. This is an estimate, so {s.symbol} is not traded in that window until you enter the real date.</p>}
-      <form className="row" style={{ alignItems: "end" }} onSubmit={(e) => { e.preventDefault(); void run(async () => { await api.put(`/stocks/${s.symbol}/earnings`, { day: d, time: t || null }); setD(""); await reload(); }); }}>
+        : <p>Expected <b>{dayRange(next.day, next.end_day ?? next.day)}</b>. This is an estimate, so {s.symbol} is not traded in that window until you enter the real date.</p>}
+      <form className="form-row" onSubmit={(e) => { e.preventDefault(); void run(async () => { await api.put(`/stocks/${s.symbol}/earnings`, { day: d, time: t || null }); setD(""); await reload(); }); }}>
         <label className="field"><span>Confirmed day</span><input type="date" required value={d} onChange={(e) => setD(e.target.value)} /></label>
         <label className="field"><span>Time, New York</span><input type="time" value={t} onChange={(e) => setT(e.target.value)} /></label>
         <button className="btn" disabled={busy || !d}>Confirm date</button></form>

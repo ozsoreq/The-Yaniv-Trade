@@ -66,23 +66,23 @@ function Cap({ c, doc, onChange, symbols, locked }: { c: Capability; doc: Settin
       <input id={`cap-${c.key}`} type="checkbox" checked={!!v.enabled} disabled={locked} onChange={(e) => onChange(setAll(doc, c.key, "enabled", e.target.checked))} />
       <div className="cap-main"><label htmlFor={`cap-${c.key}`}>{c.label}</label><p className="muted">{c.what}</p>{c.warning && <p className="small">{c.warning}</p>}</div>
       <div className="cap-set">
-        {main && <span className="row"><span className="small muted">{main.label}</span><ParamInput p={main} name={`${c.label}: ${main.label}`} value={v[main.key]} disabled={locked} onChange={(x) => onChange(setAll(doc, c.key, main.key, x))} /></span>}
-        <span className="row">
-          {rest.length > 0 && <button type="button" className="link small" aria-expanded={more} onClick={() => setMore(!more)}>{more ? "Fewer settings" : "More settings"}</button>}
-          {single && <label className="switch"><input type="checkbox" checked={!perStock} disabled={locked} onChange={(e) => {
-            setOpen(!e.target.checked);
-            if (e.target.checked && own.length) {
-              const n = copy(doc);
-              for (const s of Object.values(n.stocks)) delete s[c.key];
-              onChange(n);
-            }
-          }} /><i />Same for all stocks</label>}
-        </span>
+        {main && <><span className="cap-label">{main.label}</span><ParamInput p={main} name={`${c.label}: ${main.label}`} value={v[main.key]} disabled={locked} onChange={(x) => onChange(setAll(doc, c.key, main.key, x))} /></>}
+      </div>
+      <div className="cap-scope">
+        {rest.length > 0 && <button type="button" className="link small" aria-expanded={more} onClick={() => setMore(!more)}>{more ? "Fewer settings" : "More settings"}</button>}
+        {single && <label className="switch"><input type="checkbox" checked={!perStock} disabled={locked} onChange={(e) => {
+          setOpen(!e.target.checked);
+          if (e.target.checked && own.length) {
+            const n = copy(doc);
+            for (const s of Object.values(n.stocks)) delete s[c.key];
+            onChange(n);
+          }
+        }} /><i />Same for all stocks</label>}
       </div>
       {perStock && <div className="cap-more"><span className="small muted">{special.length > 0 && `Different for ${special.join(", ")}. `}{equal.length > 0 && `${equal.join(", ")} ${equal.length === 1 ? "has its" : "have their"} own setting, equal at the moment. `}{!own.length && "Set each stock on its own. "}<button type="button" className="link" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Hide stocks" : "Show stocks"}</button></span></div>}
       {(more && rest.length > 0 || open) && <div className="cap-more">
         {more && <div className="params">{rest.map((p) => <label key={p.key} className="field"><span>{p.label}</span><ParamInput p={p} name={`${c.label}: ${p.label}`} value={v[p.key]} disabled={locked} onChange={(x) => onChange(setAll(doc, c.key, p.key, x))} /></label>)}</div>}
-        {open && <div className="scroll" style={{ margin: 0, padding: 0 }}><table className="mid">
+        {open && <div className="inner-scroll"><table className="mid">
           <thead><tr><th>Stock</th><th>On</th>{c.params.map((p) => <th key={p.key}>{p.label}{p.unit && `, ${p.unit}`}</th>)}</tr></thead>
           <tbody>{symbols.map((s) => {
             const e = effective(doc, s, c.key);
@@ -96,7 +96,8 @@ function Cap({ c, doc, onChange, symbols, locked }: { c: Capability; doc: Settin
 
 export function CapabilityEditor({ doc, onChange, meta, symbols, locked = false }: { doc: SettingsDoc; onChange: Edit; meta: Capability[]; symbols: string[]; locked?: boolean }) {
   const groups = [...new Set(meta.map((c) => c.group))];
-  return <>{groups.map((g) => <section className="panel" key={g}><h2>{g}</h2><div className="caps">{meta.filter((c) => c.group === g).map((c) => <Cap key={c.key} c={c} doc={doc} onChange={onChange} symbols={symbols} locked={locked} />)}</div></section>)}</>;
+  const of = (g: string) => meta.filter((c) => c.group === g);
+  return <>{groups.map((g) => <section className="panel" key={g}><div className="panel-head"><h2>{g}</h2><span className="tag">{of(g).filter((c) => doc.all[c.key].enabled).length} of {of(g).length} on</span></div><div className="caps">{of(g).map((c) => <Cap key={c.key} c={c} doc={doc} onChange={onChange} symbols={symbols} locked={locked} />)}</div></section>)}</>;
 }
 
 export const Locked = () => <Notice kind="warn">Settings are locked while the paper trial runs, so all 20 days test the same setup.</Notice>;

@@ -1,1 +1,1 @@
-export const Logo = () => <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden><rect width="32" height="32" rx="9" fill="var(--brand)" /><path d="M7 21l6-7 5 4 7-9" fill="none" stroke="#fff" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+export const Logo = () => <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden><rect width="32" height="32" rx="8" fill="var(--ink)" /><path d="M7 21l6-7 5 4 7-9" fill="none" stroke="var(--page)" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" /></svg>;

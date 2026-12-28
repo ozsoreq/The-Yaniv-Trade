@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { COSTS, SETUPS, count, duration, il, ny, nyDay, num, price, signed, tone, usd } from "@/lib/format";
+import { COSTS, SETUPS, count, dayMonth, duration, il, ny, nyDay, num, price, signed, tone, usd } from "@/lib/format";
 import { useData } from "@/lib/hooks";
 import type { Series } from "@/lib/socket";
 import type { Trade } from "@/lib/types";
@@ -22,15 +22,15 @@ export function TradeTable({ trades, dates = false }: { trades: Trade[]; dates?:
   if (!rows.length) return <div className="empty">No trades.</div>;
   return (
     <>
-      <div className="scroll"><table>
+      <div className="scroll"><table className="fold three">
         <thead><tr><th>Opened</th><th>Stock</th><th>Setup</th><th className="n">Shares</th><th className="n">In</th><th className="n">Out</th><th className="n">Held</th><th className="n">Costs</th><th className="n">After costs</th><th>Why</th></tr></thead>
         <tbody>{(all ? rows : rows.slice(0, 50)).map((t) => (
           <tr key={t.id} className="click" onClick={() => setOpen(t)}>
-            <td className="nowrap"><button className="link" title={`${il(t.entry_ts)} Israel`}>{dates && `${nyDay(t.entry_ts).slice(5)} `}{ny(t.entry_ts)}</button></td>
-            <td className="strong">{t.symbol}</td><td>{SETUPS[t.setup] ?? t.setup}{t.side === "short" && ", short"}</td>
-            <td className="n">{t.qty}</td><td className="n">{price(t.entry_price)}</td><td className="n">{price(t.exit_price)}</td>
-            <td className="n">{duration(t.exit_ts - t.entry_ts)}</td><td className="n">{usd(t.cost)}</td><td className={`n strong ${tone(t.net)}`}>{signed(t.net)}</td>
-            <td className="wide small muted">{t.exit_reason[0].toUpperCase() + t.exit_reason.slice(1)}</td>
+            <td className="nowrap"><button className="link" title={`${il(t.entry_ts)} Israel`}>{dates && `${dayMonth(nyDay(t.entry_ts))}, `}{ny(t.entry_ts)}</button></td>
+            <td className="strong" data-k="Stock">{t.symbol}</td><td data-k="Setup">{SETUPS[t.setup] ?? t.setup}{t.side === "short" && ", short"}</td>
+            <td className="n" data-k="Shares">{t.qty}</td><td className="n" data-k="In">{price(t.entry_price)}</td><td className="n" data-k="Out">{price(t.exit_price)}</td>
+            <td className="n" data-k="Held">{duration(t.exit_ts - t.entry_ts)}</td><td className="n" data-k="Costs">{usd(t.cost)}</td><td className={`n strong corner ${tone(t.net)}`}>{signed(t.net)}</td>
+            <td className="wide rest small muted" data-k="Why">{t.exit_reason[0].toUpperCase() + t.exit_reason.slice(1)}</td>
           </tr>))}</tbody>
       </table></div>
       {rows.length > 50 && !all && <button className="link" onClick={() => setAll(true)}>Show all {num(rows.length)} trades</button>}

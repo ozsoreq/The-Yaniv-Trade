@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useStatus } from "@/components/Shell";
-import { Confirm, Failed, Icon, Loading, Notice, Pass, TypeToConfirm } from "@/components/ui";
+import { Confirm, Failed, Head, Icon, Loading, Notice, Progress, TypeToConfirm } from "@/components/ui";
 import { CHANGED, api, setToken } from "@/lib/api";
 import { count, day, num, nyDay, pct, signed, usd } from "@/lib/format";
 import { useAction, useData } from "@/lib/hooks";
@@ -22,7 +22,7 @@ export default function Control() {
   const refresh = async () => { await Promise.all([g.reload(), reload()]); };
   return (
     <>
-      <div className="head"><div><h1>Mode and gates</h1><p className="muted">Real money stays locked until gates 1 to 4 have passed on real prices.</p></div></div>
+      <Head title="Mode and gates">Real money stays locked until gates 1 to 4 have passed on real prices.</Head>
       <div className="cols"><ModePanel g={g.data} mode={status.mode} reload={refresh} /><TrialPanel g={g.data} mode={status.mode} reload={refresh} /></div>
       <GateList gates={g.data.gates} looks={g.data.looks} reload={refresh} />
       <WeightsPanel />
@@ -59,7 +59,7 @@ function TrialPanel({ g, mode, reload }: { g: Gates; mode: Mode; reload: () => P
   const t = g.trial;
   return (
     <section className="panel"><h2>Paper trial</h2>
-      {t.active ? <><p><b>{t.days} of {t.needed}</b> trading days, since {day(t.start!)}. Settings are locked until it ends.</p><progress max={t.needed} value={Math.min(t.days, t.needed)} style={{ width: "100%", accentColor: "var(--accent)" }} />
+      {t.active ? <><p><b>{t.days} of {t.needed}</b> trading days, since {day(t.start!)}. Settings are locked until it ends.</p><Progress label="Trading days of the paper trial" done={Math.min(t.days, t.needed) / t.needed} />
         <div className="row"><button className="btn" onClick={() => setEnding(true)}>End the trial early…</button></div></>
         : <><p className="muted">Runs one fixed setup on live prices for {t.needed} trading days, with every setting locked. Gates 1 to 3 come first.</p>
           <div className="row"><button className="btn" disabled={busy || mode === "live"} onClick={() => void run(async () => { await api.post("/trial/start"); await reload(); })}>Start the paper trial</button></div></>}
@@ -72,14 +72,14 @@ function TrialPanel({ g, mode, reload }: { g: Gates; mode: Mode; reload: () => P
 function GateList({ gates, looks, reload }: { gates: Gate[]; looks: Look[]; reload: () => Promise<void> }) {
   const { error, busy, run } = useAction();
   return (
-    <section className="panel"><h2>Gates</h2><Failed text={error} />
-      <div className="caps">{gates.map((x) => (
-        <div className="cap" key={x.gate}><span style={{ marginTop: 2 }}><Pass ok={x.passed ? true : x.at ? false : null} /></span>
-          <div className="cap-main"><b>{x.gate}. {x.title}</b><p className="muted">{x.needs}</p>
-            {x.checks.length > 0 && <ul className="check-list small" style={{ marginTop: 6 }}>{x.checks.map((c) => <li key={c.name}><Icon name={c.ok ? "ok" : "no"} color={c.ok ? "var(--good-mark)" : "var(--bad-mark)"} /><span>{c.name}: <span className="muted">{c.detail}</span></span></li>)}</ul>}
-            {x.gate === 2 && looks.length > 0 && <div className="small" style={{ marginTop: 6 }}><b>Every time it was run</b><ul>{looks.map((l) => <li key={l.at} className="muted">{when(l.at)}: {l.passed ? "passed" : "not passed"}, {signed(l.net)} in {count(l.trades, "trade")} on the unseen days {day(l.from, false)} to {day(l.to)}</li>)}</ul></div>}</div>
-          <div className="cap-set">{[1, 3, 4, 5].includes(x.gate) && <button className="btn small" disabled={busy} onClick={() => void run(async () => { await api.post(`/gates/${x.gate}/check`); await reload(); })}>Check now</button>}
-            {x.gate === 2 && <span className="small muted">Command line: yaniv gate 2</span>}{x.gate === 6 && <span className="small muted">Use “Double it” above</span>}{x.at && <span className="tiny">Checked {when(x.at)}</span>}</div></div>))}</div>
+    <section className="panel"><div className="panel-head"><h2>Gates</h2><span className="tag">{gates.filter((x) => x.passed).length} of {gates.length} passed</span></div><Failed text={error} />
+      <ol className="gates">{gates.map((x) => (
+        <li key={x.gate} className={x.passed ? "passed" : x.at ? "failed" : ""}><span className="gate-mark">{x.gate}</span>
+          <div className="gate-main"><b>{x.title}</b><p className="muted">{x.needs}</p>
+            {x.checks.length > 0 && <ul className="check-list small">{x.checks.map((c) => <li key={c.name}><Icon name={c.ok ? "ok" : "no"} color={c.ok ? "var(--good-mark)" : "var(--bad-mark)"} /><span>{c.name}: <span className="muted">{c.detail}</span></span></li>)}</ul>}
+            {x.gate === 2 && looks.length > 0 && <div className="small"><b>Every time it was run</b><ul>{looks.map((l) => <li key={l.at} className="muted">{when(l.at)}: {l.passed ? "passed" : "not passed"}, {signed(l.net)} in {count(l.trades, "trade")} on the unseen days {day(l.from, false)} to {day(l.to)}</li>)}</ul></div>}</div>
+          <div className="gate-side">{(x.passed || x.at) && <span className={`tag ${x.passed ? "good" : "bad"}`}><Icon name={x.passed ? "ok" : "no"} size={12} />{x.passed ? "Passed" : "Not passed"}</span>}{[1, 3, 4, 5].includes(x.gate) && <button className="btn small" disabled={busy} onClick={() => void run(async () => { await api.post(`/gates/${x.gate}/check`); await reload(); })}>Check now</button>}
+            {x.gate === 2 && <span className="small muted">Command line: yaniv gate 2</span>}{x.gate === 6 && <span className="small muted">Use “Double it” above</span>}{x.at && <span className="tiny">Checked {when(x.at)}</span>}</div></li>))}</ol>
     </section>
   );
 }
@@ -93,10 +93,10 @@ function WeightsPanel() {
     <section className="panel"><h2>Signal weights</h2><p className="muted">Refitted every Saturday. New weights are offered here only if they clearly beat the current ones on 20 days they have not seen, and they start only when you approve them.</p>
       {data.find((w) => w.status === "active")?.metrics?.kind === "starting" && <Notice kind="warn">The active weights were set by hand as a starting point. They have not been fitted to real prices, so do not expect them to make money.</Notice>}
       <Failed text={act.error} />
-      <div className="scroll"><table><thead><tr><th>Version</th><th>Status</th><th>What we know</th><th className="n">Unseen days, current</th><th className="n">Unseen days, new</th><th /></tr></thead>
-        <tbody>{data.map((w) => <tr key={w.version}><td>{w.version}<br /><span className="tiny">{when(w.created_at)}</span></td><td>{w.status === "proposed" ? <b>Waiting for you</b> : w.status[0].toUpperCase() + w.status.slice(1)}</td>
+      <div className="scroll"><table className="fold"><thead><tr><th>Version</th><th>Status</th><th>What we know</th><th className="n">Unseen days, current</th><th className="n">Unseen days, new</th><th /></tr></thead>
+        <tbody>{data.map((w) => <tr key={w.version}><td className="nowrap" data-k="Version">{w.version}<br /><span className="tiny">{when(w.created_at)}</span></td><td data-k="Status">{w.status === "proposed" ? <b>Waiting for you</b> : w.status[0].toUpperCase() + w.status.slice(1)}</td>
           <td className="wide">{w.note}{w.trained_from && <><br /><span className="tiny">Fitted on {day(w.trained_from)} to {day(w.trained_to!)}{w.metrics?.source === "synthetic" && ", made-up prices"}</span></>}</td>
-          <td className="n">{w.metrics?.current ? signed(w.metrics.current.net) : "–"}</td><td className="n">{w.metrics?.new ? signed(w.metrics.new.net) : "–"}</td>
+          <td className="n" data-k="Unseen days, current">{w.metrics?.current ? signed(w.metrics.current.net) : "–"}</td><td className="n" data-k="Unseen days, new">{w.metrics?.new ? signed(w.metrics.new.net) : "–"}</td>
           <td className="n">{w.status === "proposed" && <span className="row end"><button className="btn small" disabled={act.busy} onClick={() => decide(w.version, "reject")}>Reject</button><button className="btn small primary" disabled={act.busy} onClick={() => decide(w.version, "approve")}>Approve</button></span>}</td></tr>)}</tbody></table></div>
     </section>
   );
@@ -123,17 +123,19 @@ function FeesPanel() {
   const coming = data.versions.filter((v) => v.applies_from > nyDay(Date.now() / 1000));
   const blank = hasBlank(doc);
   const dirty = JSON.stringify(doc) !== JSON.stringify(data.doc);
-  const grid = { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 14 } as const;
   return (
     <section className="panel" key={data.versions[0]?.version}><div className="panel-head"><h2>Fees and service prices</h2><span className="tag">Applies from {day(data.doc.applies_from)}</span></div>
       <p className="muted">In dollars. Old tests keep the prices they were run with.</p>
-      <div style={grid}><label className="field"><span>Broker used for trading costs</span><select value={doc.active_broker} onChange={(e) => edit((d) => { d.active_broker = e.target.value; })}>{Object.entries(doc.brokers).map(([k, b]) => <option key={k} value={k}>{b.label}</option>)}</select></label>
+      <h3>Trading and tax</h3>
+      <div className="fields"><label className="field"><span>Broker for trading costs</span><select value={doc.active_broker} onChange={(e) => edit((d) => { d.active_broker = e.target.value; })}>{Object.entries(doc.brokers).map(([k, b]) => <option key={k} value={k}>{b.label}</option>)}</select></label>
         {box("Assumed slippage per share", doc.slippage_per_share, (v) => edit((d) => { d.slippage_per_share = v; }))}{box("Tax on profit, %", doc.tax_pct, (v) => edit((d) => { d.tax_pct = v; }))}
-        {Object.entries(doc.regulatory).map(([k, v]) => box(LABELS[k] ?? k, v, (x) => edit((d) => { d.regulatory[k] = x; })))}{Object.entries(doc.hosting).map(([k, v]) => box(LABELS[k] ?? k, v, (x) => edit((d) => { d.hosting[k] = x; })))}</div>
-      <details><summary className="strong" style={{ cursor: "pointer" }}>Prices of each broker</summary><div className="stack" style={{ marginTop: 12 }}>{Object.entries(doc.brokers).map(([k, b]) => <div className="stack tight" key={k}><h3>{b.label}</h3><div style={grid}>{Object.entries(b).filter(([, v]) => typeof v === "number").map(([f, v]) => box(LABELS[f] ?? f, v as number, (x) => edit((d) => { (d.brokers[k] as Record<string, unknown>)[f] = x; })))}</div></div>)}</div></details>
+        {Object.entries(doc.regulatory).map(([k, v]) => box(LABELS[k] ?? k, v, (x) => edit((d) => { d.regulatory[k] = x; })))}</div>
+      <h3>Running the system</h3>
+      <div className="fields">{Object.entries(doc.hosting).map(([k, v]) => box(LABELS[k] ?? k, v, (x) => edit((d) => { d.hosting[k] = x; })))}</div>
+      <details><summary>Prices of each broker</summary><div className="stack">{Object.entries(doc.brokers).map(([k, b]) => <div className="stack tight" key={k}><h3>{b.label}</h3><div className="fields">{Object.entries(b).filter(([, v]) => typeof v === "number").map(([f, v]) => box(LABELS[f] ?? f, v as number, (x) => edit((d) => { (d.brokers[k] as Record<string, unknown>)[f] = x; })))}</div></div>)}</div></details>
       {coming.length > 0 && <Notice>Saved and waiting: {coming.map((v) => `version ${v.version} from ${day(v.applies_from)}`).join(", ")}. Until then the prices above apply.</Notice>}
       <Failed text={act.error} />
-      <div className="row" style={{ alignItems: "end" }}><label className="field"><span>Applies from</span><input type="date" required min={data.doc.applies_from} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+      <div className="form-row rule"><label className="field"><span>Applies from</span><input type="date" required min={data.doc.applies_from} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
         <button className="btn primary" disabled={act.busy || !dirty || blank || !from} onClick={() => void act.run(async () => { await api.put("/fees", { doc, applies_from: from }); await reload(); setDone(true); })}>Save prices</button>{blank ? <span className="muted">Fill in every price first.</span> : done && !dirty && <span className="muted" role="status">Saved</span>}</div>
     </section>
   );
@@ -176,11 +178,11 @@ function Audit() {
     window.addEventListener(CHANGED, again);
     return () => window.removeEventListener(CHANGED, again);
   }, [reload]);
-  return <section className="panel"><h2>Change log</h2>{data?.length ? <ol className="log" style={{ maxHeight: 320 }}>{data.map((a) => {
+  return <section className="panel log-panel"><h2>Change log</h2>{data?.length ? <ol className="log audit">{data.map((a) => {
     const more = details(a.detail);
-    return <li key={a.id} style={{ gridTemplateColumns: "130px minmax(0, 1fr)" }}><time>{when(a.at)}</time><span>{a.action[0].toUpperCase() + a.action.slice(1)} <span className="muted">by {WHO[a.who] ?? a.who}</span>
+    return <li key={a.id}><time>{when(a.at)}</time><span>{a.action[0].toUpperCase() + a.action.slice(1)} <span className="muted">by {WHO[a.who] ?? a.who}</span>
       {more.slice(0, 3).map((x, i) => <span key={i} className="small muted" style={{ display: "block", overflowWrap: "anywhere" }}>{x}</span>)}
-      {more.length > 3 && <details className="small muted"><summary style={{ cursor: "pointer" }}>{more.length - 3} more</summary>{more.slice(3).map((x, i) => <span key={i} style={{ display: "block", overflowWrap: "anywhere" }}>{x}</span>)}</details>}</span></li>;
+      {more.length > 3 && <details className="small muted"><summary>{more.length - 3} more</summary>{more.slice(3).map((x, i) => <span key={i} style={{ display: "block", overflowWrap: "anywhere" }}>{x}</span>)}</details>}</span></li>;
   })}</ol> : <p className="muted">Nothing yet.</p>}</section>;
 }
 

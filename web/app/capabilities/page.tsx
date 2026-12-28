@@ -4,7 +4,7 @@ import { useState } from "react";
 import { CapabilityEditor, Locked, changed, effective } from "@/components/CapabilityEditor";
 import { Changes } from "@/components/Changes";
 import { useStatus } from "@/components/Shell";
-import { Failed, Loading, Notice, TypeToConfirm } from "@/components/ui";
+import { Failed, Head, Loading, Notice, TypeToConfirm } from "@/components/ui";
 import { api } from "@/lib/api";
 import { count, day } from "@/lib/format";
 import { useAction, useData, useDraft, useUnsaved } from "@/lib/hooks";
@@ -28,8 +28,7 @@ export default function CapabilitiesPage() {
   });
   return (
     <>
-      <div className="head"><div><h1>Capabilities</h1><p className="muted">Tick what the system may do. Changes apply to new trades at once; open trades keep the rules they started with.</p></div>
-        <span className="tag" title={data.versions[0]?.note}>Version {data.version}, {day(data.versions[0]?.created_at ?? "")}</span></div>
+      <Head title="Capabilities" actions={<span className="tag" title={data.versions[0]?.note}>Version {data.version}, {day(data.versions[0]?.created_at ?? "")}</span>}>Tick what the system may do. Changes apply to new trades at once; open trades keep the rules they started with.</Head>
       {data.locked && <Locked />}
       {saved && n === 0 && <section className="panel"><h2>Saved as version {saved.version}</h2>{saved.changes.length > 0 ? <Changes list={saved.changes} /> : <p className="muted">Which stocks have their own setting changed. No value is different now.</p>}</section>}
       <CapabilityEditor doc={doc} onChange={setDoc} meta={data.meta} symbols={data.symbols} locked={data.locked} />

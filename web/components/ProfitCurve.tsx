@@ -2,16 +2,16 @@
 
 import { useState } from "react";
 import type { Point } from "@/lib/analytics";
-import { ny, nyDay, signed, usd } from "@/lib/format";
-import { scale, useWidth } from "./charts";
+import { dayMonth, ny, nyDay, signed, usd } from "@/lib/format";
+import { arrows, scale, useSize } from "./charts";
 
-const H = 240, L = 62, R = 12, T = 12, B = 26;
-const short = (ts: number) => { const d = nyDay(ts); return `${d.slice(8)}/${d.slice(5, 7)}`; };
+const L = 62, R = 12, T = 12, B = 26;
+const short = (ts: number) => dayMonth(nyDay(ts));
 
 /** Profit so far after every trade, before and after costs, or how far it stood below its highest point.
     One day runs along the clock. Several days give each trade the same room, because nights would leave gaps. */
 export function ProfitCurve({ points, look, oneDay }: { points: Point[]; look: "profit" | "drop"; oneDay: boolean }) {
-  const [box, w] = useWidth();
+  const [box, w, H] = useSize(260);
   const [at, setAt] = useState<number | null>(null);
   const drop = look === "drop";
   const main = points.map((p) => (drop ? p.drop : p.net)), other = drop ? [] : points.map((p) => p.gross);
@@ -21,25 +21,24 @@ export function ProfitCurve({ points, look, oneDay }: { points: Point[]; look: "
   const Y = (v: number) => T + (1 - (v - lo) / (hi - lo || 1)) * (H - T - B);
   const line = (vs: number[]) => vs.map((v, i) => (i === 0 ? `M${X(0).toFixed(1)} ${Y(v).toFixed(1)}` : oneDay ? `H${X(i).toFixed(1)}V${Y(v).toFixed(1)}` : `L${X(i).toFixed(1)} ${Y(v).toFixed(1)}`)).join("");
   const color = drop ? "var(--down-mark)" : "var(--series)";
-  const want = Math.max(2, Math.floor((w - L) / 110));
-  const every = oneDay ? [300, 600, 900, 1800, 3600, 7200].find((s) => span / s <= want) ?? 7200 : 0;
+  const want = Math.max(3, Math.floor((w - L) / 100));
+  const every = oneDay ? [10, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200].find((s) => span / s <= want) ?? 7200 : 0;
   const marks = oneDay
-    ? Array.from({ length: Math.floor((t0 + span) / every) - Math.ceil(t0 / every) + 1 }, (_, i) => (Math.ceil(t0 / every) + i) * every).map((t) => ({ x: L + ((t - t0) / span) * (w - L - R), text: ny(t, false) }))
+    ? Array.from({ length: Math.floor((t0 + span) / every) - Math.ceil(t0 / every) + 1 }, (_, i) => (Math.ceil(t0 / every) + i) * every).map((t) => ({ x: L + ((t - t0) / span) * (w - L - R), text: ny(t, every < 60) }))
     : points.flatMap((p, i) => (i > 0 && (i === 1 || short(p.ts) !== short(points[i - 1].ts)) ? [{ x: X(i), text: short(p.ts) }] : []));
-  const spaced = marks.reduce<typeof marks>((out, m) => (m.x > L + 14 && m.x < w - 20 && (!out.length || m.x - out[out.length - 1].x > 54) ? [...out, m] : out), []);
+  const spaced = marks.reduce<typeof marks>((out, m) => (m.x > L + 14 && m.x < w - 20 && (!out.length || m.x - out[out.length - 1].x > 64) ? [...out, m] : out), []);
   const p = at === null ? null : points[Math.min(at, n)];
   const pick = (x: number) => { let best = 0; for (let i = 1; i <= n; i++) if (Math.abs(X(i) - x) < Math.abs(X(best) - x)) best = i; setAt(best); };
   const i = Math.min(at ?? 0, n);
   return (
-    <div className="stack tight">
-      <div className="chart" ref={box} style={{ height: H }}>
+    <>
+      <div className="chart fill" ref={box}>
         <svg width={w} height={H} role="img" tabIndex={0} aria-label={drop ? `Drop from the highest point, now ${usd(Math.abs(main[n]))}` : `Profit after costs over ${n} trades, now ${signed(main[n])}`}
           onPointerLeave={() => setAt(null)} onPointerMove={(e) => pick(e.nativeEvent.offsetX)} onBlur={() => setAt(null)}
-          onKeyDown={(e) => { const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0; if (d) { e.preventDefault(); setAt(Math.max(0, Math.min(n, (at ?? (d > 0 ? -1 : n + 1)) + d))); } }}>
-          <defs><linearGradient id={`fade-${look}`} x1="0" x2="0" y1={drop ? 1 : 0} y2={drop ? 0 : 1}><stop offset="0" stopColor={color} stopOpacity=".22" /><stop offset="1" stopColor={color} stopOpacity=".02" /></linearGradient></defs>
+          onKeyDown={arrows(at, n, setAt)}>
           {grid.map((v) => <g key={v}><line x1={L} x2={w} y1={Y(v)} y2={Y(v)} stroke={Math.abs(v) < step / 1e6 ? "var(--line-strong)" : "var(--line)"} /><text x={L - 8} y={Y(v) + 4} textAnchor="end" fontSize="12" fill="var(--ink-3)">{usd(v, step < 1 ? 2 : 0)}</text></g>)}
           {spaced.map((m) => <text key={m.x} x={m.x} y={H - 6} textAnchor="middle" fontSize="12" fill="var(--ink-3)">{m.text}</text>)}
-          <path d={`${line(main)}V${Y(0)}H${X(0)}Z`} fill={`url(#fade-${look})`} />
+          <path d={`${line(main)}V${Y(0)}H${X(0)}Z`} fill={color} opacity=".1" />
           {!drop && <path d={line(other)} fill="none" stroke="var(--ink-3)" strokeWidth="1.5" strokeDasharray="4 4" strokeLinejoin="round" />}
           <path d={line(main)} fill="none" stroke={color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
           {at === null && <circle cx={X(n)} cy={Y(main[n])} r="4.5" fill={color} stroke="var(--surface)" strokeWidth="2" />}
@@ -50,6 +49,6 @@ export function ProfitCurve({ points, look, oneDay }: { points: Point[]; look: "
           <br />{p.trade ? `${p.trade.symbol} closed ${signed(p.trade.net)}` : "Start"}<br />{!oneDay && `${short(p.ts)}, `}{ny(p.ts)} New York</div>}
       </div>
       {!drop && <div className="legend"><span><svg width="18" height="4" aria-hidden><path d="M1 2h16" stroke="var(--series)" strokeWidth="2.5" strokeLinecap="round" /></svg>After costs</span><span><svg width="18" height="4" aria-hidden><path d="M1 2h16" stroke="var(--ink-3)" strokeWidth="2" strokeDasharray="4 3" /></svg>Before costs</span>{!oneDay && <span>Each trade takes the same width</span>}</div>}
-    </div>
+    </>
   );
 }

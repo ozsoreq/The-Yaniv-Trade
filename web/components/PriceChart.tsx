@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { il, ny, price, usd } from "@/lib/format";
+import { arrows } from "./charts";
 import type { Series } from "@/lib/socket";
 
 export type Marker = { ts: number; price: number; kind: "entry" | "gain" | "loss"; side: "long" | "short"; text: string };
@@ -80,7 +81,7 @@ export function PriceChart({ series, markers = [], levels = [], height = 300, sp
         g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke();
         if (levels.every((l) => Math.abs(Y(l.price) - y) > 14) && Math.abs(Y(series.p[n - 1]) - y) > 14) g.fillText(price(v), w + 8, y);
       }
-      const step = [10, 15, 30, 60, 120, 300, 600, 900, 1800].find((s) => width_s / s <= Math.max(2, w / 110)) ?? 3600;
+      const step = [10, 15, 30, 60, 120, 180, 300, 600, 900, 1800].find((s) => width_s / s <= Math.max(3.4, w / 110)) ?? 3600;
       g.textAlign = "center";
       for (let t = Math.ceil(t0 / step) * step; t <= t0 + width_s; t += step) {
         const x = X(t);
@@ -96,9 +97,6 @@ export function PriceChart({ series, markers = [], levels = [], height = 300, sp
         g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); g.setLineDash([]);
         g.fillStyle = css(c, "--ink-2");
         if (used.every((u) => Math.abs(u - y) > 13)) { g.fillText(price(l.price), w + 8, y); used.push(y); }
-        const text = l.label, tw = g.measureText(text).width;
-        g.fillStyle = css(c, "--surface"); g.fillRect(4, y - 17, tw + 6, 15);
-        g.fillStyle = css(c, "--ink-2"); g.fillText(text, 7, y - 9);
       }
     }
     g.strokeStyle = css(c, "--series"); g.lineWidth = small ? 1.5 : 2; g.lineJoin = g.lineCap = "round";
@@ -109,6 +107,12 @@ export function PriceChart({ series, markers = [], levels = [], height = 300, sp
     }
     g.stroke();
     const surface = css(c, "--surface");
+    if (!small) for (const l of levels) { // over the line, so that they stay readable
+      const y = Y(l.price);
+      g.font = font; g.textAlign = "left";
+      g.fillStyle = surface; g.fillRect(4, y - 17, g.measureText(l.label).width + 6, 15);
+      g.fillStyle = css(c, "--ink-2"); g.fillText(l.label, 7, y - 9);
+    }
     for (const m of shown) {
       const x = X(m.ts), y = Y(m.price), r = small ? 4.5 : 7;
       g.beginPath();
@@ -144,7 +148,8 @@ export function PriceChart({ series, markers = [], levels = [], height = 300, sp
 
   return (
     <div className="chart" style={{ height }} ref={box}>
-      <canvas ref={canvas} role="img" aria-label={label}
+      <canvas ref={canvas} role="img" aria-label={label} tabIndex={small ? undefined : 0} onBlur={() => setMouse(null)}
+        onKeyDown={small ? undefined : arrows(mouse, width - 66, setMouse, 6)}
         onPointerMove={small ? undefined : (e) => setMouse(e.nativeEvent.offsetX)} onPointerLeave={small ? undefined : () => setMouse(null)} />
       {hover && (
         <div className="tip" style={{ left: Math.min(Math.max(hover.x + 12, 0), width - 190), top: 6 }}>
@@ -156,9 +161,9 @@ export function PriceChart({ series, markers = [], levels = [], height = 300, sp
   );
 }
 
-export const MarkerLegend = ({ short = false }: { short?: boolean }) => (
+export const MarkerLegend = () => (
   <div className="legend">
-    <span><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden><path d="M6 1l5 9H1z" fill="var(--ink)" /></svg>Entry{short ? " (points down for a short)" : ""}</span>
+    <span><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden><path d="M6 1l5 9H1z" fill="var(--ink)" /></svg>Entry</span>
     <span><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden><circle cx="6" cy="6" r="5.5" fill="var(--good-mark)" /><path d="M3.5 6h5M6 3.5v5" stroke="#fff" strokeWidth="1.4" /></svg>Exit with a gain</span>
     <span><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden><circle cx="6" cy="6" r="5.5" fill="var(--bad-mark)" /><path d="M3.5 6h5" stroke="#fff" strokeWidth="1.4" /></svg>Exit with a loss</span>
   </div>

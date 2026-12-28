@@ -1,10 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { TradeTable } from "@/components/Trades";
 import { CostSplit, DayBars, HBars } from "@/components/charts";
 import { useStatus } from "@/components/Shell";
-import { Failed, Loading, Seg, Stat } from "@/components/ui";
+import { Failed, Figures, Head, Icon, Loading, Seg } from "@/components/ui";
 import { api } from "@/lib/api";
 import { SETUPS, count, day, hourInIsrael, num, nyDay, pct, signed, tone, usd } from "@/lib/format";
 import { useAction, useData } from "@/lib/hooks";
@@ -26,25 +27,24 @@ export default function ResultsPage() {
   const name = (s: Slice) => (dim === "setup" ? SETUPS[s.key] ?? s.key : s.key);
   return (
     <>
-      <div className="head"><div><h1>Results</h1><p className="muted">Everything here is after costs. Test runs never appear on this screen.</p></div>
-        <div className="row"><Seg label="Mode" value={mode ?? "paper"} onChange={pick} options={[["paper", "Paper"], ["live", "Live"]]} />
+      <Head title="Results" actions={<><Seg label="Mode" value={mode ?? "paper"} onChange={pick} options={[["paper", "Paper"], ["live", "Live"]]} />
           <Seg label="Period" value={range} onChange={setRange} options={[["30", "30 days"], ["90", "90 days"], ["all", "All"]]} />
-          <button className="btn" disabled={busy || !r?.count} onClick={() => void run(() => api.download(`/results/export.csv?mode=${mode}${start}`, `trades-${mode}.csv`))}>Export with shekels</button></div></div>
+          <button className="btn" disabled={busy || !r?.count} onClick={() => void run(() => api.download(`/results/export.csv?mode=${mode}${start}`, `trades-${mode}.csv`))}>Export with shekels</button></>}>Everything here is after costs. Test runs never appear on this screen.</Head>
       <Failed text={exportError} />
       {!r ? <Loading error={error} /> : !r.days.length && !r.count ? (
-        <section className="panel"><div className="empty"><h2>No {mode} results yet</h2><p>{mode === "live" ? "Live results start once real money is unlocked. That takes gates 1 to 4." : "Paper results appear after the first trading day on live prices. To see trades now, replay a past day on the Test screen."}</p></div></section>
+        <section className="panel"><div className="empty"><span className="orb"><Icon name="chart" size={20} /></span><h2>No {mode} results yet</h2><p>{mode === "live" ? "Live results start once real money is unlocked. That takes gates 1 to 4." : "Paper results appear after the first trading day on live prices. To see trades now, replay a past day on the Test screen."}</p>
+          <Link className="btn primary" href="/test"><Icon name="play" />Replay a past day</Link></div></section>
       ) : <>
-        <section className="panel"><dl className="stats">
-          <Stat label="Profit after costs" value={signed(r.net)} tone={tone(r.net)} note={`${signed(r.gross)} before costs`} />
-          <Stat label="Went to costs" value={usd(r.cost)} note={r.count ? `${usd(r.cost / r.count, 3)} per trade` : undefined} />
-          <Stat label="Trades" value={num(r.count)} note={r.days.length ? count(r.days.length, "full trading day") : "Today is not over yet"} />
-          <Stat label="Won" value={r.win_rate === null ? "–" : pct(r.win_rate * 100, 0)} />
-          <Stat label="Largest drop in a day" value={usd(r.largest_drop)} />
-          <Stat label="Running cost" value={`${usd(r.running_monthly)} a month`} note="Server, data and storage. Not included above" />
-        </dl></section>
+        <section className="panel"><Figures main={{ label: "Profit after costs", value: signed(r.net), tone: tone(r.net), note: `${signed(r.gross)} before costs` }} rest={[
+          { label: "Won", value: r.win_rate === null ? "–" : pct(r.win_rate * 100, 0), note: "Of all trades" },
+          { label: "Trades", value: num(r.count), note: r.days.length ? count(r.days.length, "full trading day") : "Today is not over yet" },
+          { label: "Largest drop", value: usd(r.largest_drop), note: "In a day" },
+          { label: "Went to costs", value: usd(r.cost), note: r.count ? `${usd(r.cost / r.count, 3)} per trade` : undefined },
+          { label: "Running cost", value: usd(r.running_monthly), note: "A month, not included here: server, data and storage" },
+        ]} /></section>
         {r.days.length > 0 && <section className="panel"><div className="panel-head"><h2>By day</h2><button className="link small" onClick={() => setTable(!table)}>{table ? "Show as a chart" : "Show as a table"}</button></div>
-          {table ? <div className="scroll"><table><thead><tr><th>Day</th><th className="n">Trades</th><th className="n">Won</th><th className="n">Costs</th><th className="n">Largest drop</th><th className="n">After costs</th><th className="n">Settings</th></tr></thead>
-            <tbody>{[...r.days].reverse().map((d) => <tr key={d.day}><td>{day(d.day)}</td><td className="n">{d.trades}</td><td className="n">{d.wins}</td><td className="n">{usd(d.cost)}</td><td className="n">{usd(d.largest_drop ?? 0)}</td><td className={`n strong ${tone(d.net)}`}>{signed(d.net)}</td><td className="n">v{d.settings_version}</td></tr>)}</tbody></table></div>
+          {table ? <div className="scroll"><table className="fold three"><thead><tr><th>Day</th><th className="n">Trades</th><th className="n">Won</th><th className="n">Costs</th><th className="n">Largest drop</th><th className="n">After costs</th><th className="n">Settings</th></tr></thead>
+            <tbody>{[...r.days].reverse().map((d) => <tr key={d.day}><td>{day(d.day)}</td><td className="n" data-k="Trades">{d.trades}</td><td className="n" data-k="Won">{d.wins}</td><td className="n" data-k="Costs">{usd(d.cost)}</td><td className="n" data-k="Largest drop">{usd(d.largest_drop ?? 0)}</td><td className={`n strong ${tone(d.net)}`} data-k="After costs">{signed(d.net)}</td><td className="n" data-k="Settings">v{d.settings_version}</td></tr>)}</tbody></table></div>
             : <DayBars days={r.days} />}</section>}
         <div className="cols">
           <section className="panel"><div className="panel-head"><h2>Profit after costs by {dim === "hour" ? "hour" : dim}</h2><Seg label="Group by" value={dim} onChange={setDim} options={[["stock", "Stock"], ["setup", "Setup"], ["hour", "Hour"]]} /></div>

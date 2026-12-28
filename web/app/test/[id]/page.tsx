@@ -1,7 +1,6 @@
 "use client";
 
-import Link from "next/link";
-import { use, useEffect, useMemo, useState } from "react";
+import { use, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Analytics } from "@/components/Analytics";
 import { CapabilityEditor } from "@/components/CapabilityEditor";
 import { Changes } from "@/components/Changes";
@@ -9,9 +8,9 @@ import { Expenses } from "@/components/Expenses";
 import { RunView } from "@/components/RunView";
 import { useStatus, useTestBar } from "@/components/Shell";
 import { TradeTable } from "@/components/Trades";
-import { Dialog, Failed, Icon, Loading, MadeUp, Notice, Pass, Seg } from "@/components/ui";
+import { Dialog, Failed, Head, Icon, Loading, Notice, Pass, Progress, Seg, Tabs, TestFacts } from "@/components/ui";
 import { api } from "@/lib/api";
-import { count, day, isMadeUp, num, ny, pct, signed, tone, usd } from "@/lib/format";
+import { count, day, isMadeUp, num, ny, pct, signed, testName, tone, usd } from "@/lib/format";
 import { useAction, useData } from "@/lib/hooks";
 import { useChannel } from "@/lib/socket";
 import type { Capabilities, Change, DrillResult, Run, RunPart, SettingsDoc, TestOptions } from "@/lib/types";
@@ -30,14 +29,17 @@ export default function TestRun({ params }: { params: Promise<{ id: string }> })
   const bar = useMemo(() => ({ profit, killed, running: live && run?.kind !== "compare", kill: () => POSTS(id, { cmd: "kill" }), rearm: () => POSTS(id, { cmd: "rearm" }) }), [profit, killed, live, run?.kind, id]);
   useTestBar(run ? bar : null);
   if (!run) return <Loading error={error} />;
+  return live ? <><Top run={run} /><Running run={run} ch={ch} /></> : <Finished run={run} />;
+}
+
+/** The name of the test and what it is, above everything else. */
+function Top({ run, actions }: { run: Run; actions?: ReactNode }) {
   return (
     <>
-      <div className="head"><div><p className="small"><Link href="/test">← All tests</Link></p><h1>{run.label}</h1>
-        <p className="muted">{usd(run.config.start_money, 0)} pretend money, {run.config.stress > 1 ? "doubled" : "normal"} costs, {run.config.symbols.length === 10 ? "all ten stocks" : run.config.symbols.join(", ")}</p></div></div>
-      <Notice kind="test"><b>TEST.</b> Pretend money and pretend orders. Nothing here reaches the broker.</Notice>
-      {isMadeUp(run.source) && <MadeUp />}
+      <Head title={testName(run.kind, run.config.days, run.label)} back={["/test", "All tests"]} actions={actions}>
+        {usd(run.config.start_money, 0)} pretend money, {run.config.stress > 1 ? "doubled" : "normal"} costs, {run.config.symbols.length === 10 ? "all ten stocks" : run.config.symbols.join(", ")}</Head>
+      <TestFacts madeUp={isMadeUp(run.source)} />
       {run.config.seen_in_tuning && <Notice kind="warn">The signal weights were fitted on some of these days, so the result looks better than it should.</Notice>}
-      {live ? <Running run={run} ch={ch} /> : <Finished run={run} />}
     </>
   );
 }
@@ -48,25 +50,27 @@ function Running({ run, ch }: { run: Run; ch: ReturnType<typeof useChannel> }) {
   const send = (cmd: object) => void act(() => POSTS(run.id, cmd));
   const [speed, setSpeed] = useState<string | null>(null);
   useEffect(() => { setSpeed(null); }, [ch.speed]);
+  const [drills, setDrills] = useState(false);
   const lost = ch.ready && !ch.connected;
-  if (run.kind === "compare") return <section className="panel"><div className="empty" role="status"><h2>Comparing</h2><p>{ch.progress?.done ? `${ch.progress.done} of ${ch.progress.total} days done. ${run.config.variants.map((v, i) => `${v.label}: ${signed(ch.progress?.nets?.[i] ?? 0)}`).join(", ")}` : "Reading the first day…"}</p><button className="btn" onClick={() => send({ cmd: "stop" })}>Stop</button></div></section>;
+  if (run.kind === "compare") return <section className="panel"><div className="empty" role="status"><h2>Comparing</h2><p>{ch.progress?.done ? `${ch.progress.done} of ${ch.progress.total} days done. ${run.config.variants.map((v, i) => `${v.label}: ${signed(ch.progress?.nets?.[i] ?? 0)}`).join(", ")}` : "Reading the first day…"}</p>
+    <Progress label="Days compared" done={ch.progress?.total ? (ch.progress.done ?? 0) / ch.progress.total : 0} /><button className="btn" onClick={() => send({ cmd: "stop" })}>Stop</button></div></section>;
   const v = ch.view, d = ch.day;
   const done = v && d ? Math.min(100, ((v.ts - d.open_ts) / (d.close_ts - d.open_ts)) * 100) : 0;
+  const days = run.config.days.length, nth = d ? Math.max(0, run.config.days.indexOf(d.day)) : 0;
   return (
     <>
-      <section className="panel">
-        <div className="row between">
-          <div className="row">
-            {run.kind === "replay" && <><button className="btn" onClick={() => send({ cmd: ch.paused ? "resume" : "pause" })}><Icon name={ch.paused ? "play" : "pause"} />{ch.paused ? "Continue" : "Pause"}</button>
-              <Seg label="Speed" value={speed ?? String(ch.speed)} onChange={(s) => { setSpeed(s); send({ cmd: "speed", value: Number(s) }); }} options={SPEEDS} /></>}
-            <button className="btn" onClick={() => send({ cmd: "stop" })}>End test and show results</button>
-          </div>
-          <span className="muted">{d && v ? <>{day(d.day)}, <b style={{ color: "var(--ink)" }}>{ny(v.ts)}</b> New York, {num(done)}% of the day</> : ch.progress?.text ?? "Starting…"}</span>
+      <section className="panel transport" aria-label="Controls of this test">
+        <div className="transport-row">
+          {run.kind === "replay" && <><button className="btn primary" onClick={() => send({ cmd: ch.paused ? "resume" : "pause" })}><Icon name={ch.paused ? "play" : "pause"} />{ch.paused ? "Continue" : "Pause"}</button>
+            <Seg label="Speed" value={speed ?? String(ch.speed)} onChange={(s) => { setSpeed(s); send({ cmd: "speed", value: Number(s) }); }} options={SPEEDS} /></>}
+          <p className="transport-time">{d && v ? <span>{days > 1 && `Day ${nth + 1} of ${days}. `}{day(d.day, false)}, <b>{ny(v.ts)}</b> New York, {num(done)}% of the day</span> : ch.progress?.text ?? "Starting…"}</p>
+          <button className="btn quiet" aria-expanded={drills} onClick={() => setDrills(!drills)}>Practice emergencies<Icon name="down" size={14} /></button>
+          <button className="btn" onClick={() => send({ cmd: "stop" })}>End test and show results</button>
         </div>
-        <details><summary className="strong" style={{ cursor: "pointer" }}>Practice emergencies</summary>
-          <div className="stack" style={{ marginTop: 12 }}><div className="row">{o?.drills.map((x) => <button key={x.key} className="btn small" title={x.expects} disabled={!v || !!ch.drill || !!ch.paused} onClick={() => send({ cmd: "drill", key: x.key })}>{x.label}</button>)}</div>
-            <p className="small muted">{ch.drill ? `Running: ${ch.drill}. The result appears under “What happened”.` : "Each one takes seconds to a few minutes of market time. At 1× that is real time."}</p></div></details>
+        {drills && <div className="stack rule"><div className="row">{o?.drills.map((x) => <button key={x.key} className="btn small" title={x.expects} disabled={!v || !!ch.drill || !!ch.paused} onClick={() => send({ cmd: "drill", key: x.key })}>{x.label}</button>)}</div>
+          <p className="small muted">{ch.drill ? `Running: ${ch.drill}. The result appears under “What happened”.` : "Each one takes seconds to a few minutes of market time. At 1× that is real time."}</p></div>}
         <Failed text={error} />
+        <Progress label="How much of this test has run" done={(nth + done / 100) / days} marks={days - 1} />
       </section>
       {v?.halted && !v.killed && <Notice kind="bad">Trading has stopped for this day: {v.halted}.</Notice>}
       {v?.crashed && <Notice kind="bad">The test engine has crashed on purpose. The broker still holds the stop loss.</Notice>}
@@ -93,19 +97,16 @@ function Finished({ run }: { run: Run }) {
   const [variant, setVariant] = useState(0);
   const [copying, setCopying] = useState(false);
   const parts = run.result?.variants ?? (run.result?.summary ? [run.result as RunPart] : []);
-  if (!parts.length) return <Notice kind="bad">{run.result?.error ?? "This test ended before it had any results."}</Notice>;
+  if (!parts.length) return <><Top run={run} /><Notice kind="bad">{run.result?.error ?? "This test ended before it had any results."}</Notice></>;
   const p = parts[variant] ?? parts[0];
   const two = parts.length > 1;
   return (
     <>
+      <Top run={run} actions={<button className="btn" onClick={() => setCopying(true)}>Copy settings to {status?.mode ?? "paper"}…</button>} />
       {run.status === "stopped" && <Notice>This test was stopped early, so the last day is not complete.</Notice>}
-      {two && <Compare parts={parts} />}
-      {two && <section className="panel"><h2>How the setups differ</h2>{run.differences.length ? <Changes list={run.differences} was={parts[0].label ?? "Setup A"} now={parts[1].label ?? "Setup B"} /> : <p className="muted">They do not differ.</p>}</section>}
-      <div className="row between">
-        <div className="row">{two && <Seg label="Setup" value={String(variant)} onChange={(v) => setVariant(Number(v))} options={parts.map((x, i) => [String(i), x.label ?? `Setup ${i + 1}`])} />}
-          <Seg label="Part of the result" value={tab} onChange={setTab} options={[["overview", "Overview"], ["trades", `Trades (${p.trades.length})`], ["skipped", "Skipped signals"], ["expenses", "Expenses"], ["setup", "Checkboxes"]]} /></div>
-        <button className="btn" onClick={() => setCopying(true)}>Copy settings to {status?.mode ?? "paper"}…</button>
-      </div>
+      {two && <div className="cols"><Compare parts={parts} /><section className="panel"><h2>How the setups differ</h2>{run.differences.length ? <Changes list={run.differences} was={parts[0].label ?? "Setup A"} now={parts[1].label ?? "Setup B"} /> : <p className="muted">They do not differ.</p>}</section></div>}
+      {two && <Seg label="Setup" value={String(variant)} onChange={(v) => setVariant(Number(v))} options={parts.map((x, i) => [String(i), x.label ?? `Setup ${i + 1}`])} />}
+      <Tabs label="Part of the result" value={tab} onChange={setTab} options={[["overview", "Overview"], ["trades", `Trades (${p.trades.length})`], ["skipped", "Skipped signals"], ["expenses", "Expenses"], ["setup", "Checkboxes"]]} />
       {tab === "overview" && <Overview key={variant} p={p} drills={run.result?.drills} />}
       {tab === "trades" && <section className="panel"><h2>Trades</h2><TradeTable trades={p.trades} dates={p.days.length > 1} /></section>}
       {tab === "skipped" && <section className="panel"><div className="panel-head"><h2>Signals that were skipped, and why</h2><span className="muted">{num(p.skipped.reduce((n, s) => n + s.count, 0))} in total</span></div>
@@ -132,7 +133,7 @@ function Overview({ p, drills }: { p: RunPart; drills?: DrillResult[] }) {
         note={p.practice_trades > 0 ? `${count(p.practice_trades, "practice trade")} from the emergencies ${p.practice_trades === 1 ? "is" : "are"} not counted.` : undefined} />
       {drills && drills.length > 0 && <section className="panel"><h2>Practice emergencies</h2><ul className="check-list">{drills.map((d, i) => <li key={i}><Pass ok={d.ran ? d.passed : null} /><span><b>{d.label}.</b> {d.text}</span></li>)}</ul></section>}
       <section className="panel"><h2>Days</h2><div className="scroll"><table><thead><tr><th>Day</th><th className="n">Trades</th><th className="n">After costs</th><th>Stopped early</th></tr></thead>
-        <tbody>{p.days.map((d) => <tr key={d.day}><td>{day(d.day)}</td><td className="n">{d.trades}</td><td className={`n strong ${tone(d.net)}`}>{signed(d.net)}</td><td>{d.halted ? d.halted[0].toUpperCase() + d.halted.slice(1) : "No"}</td></tr>)}</tbody></table></div></section>
+        <tbody>{p.days.map((d) => <tr key={d.day}><td className="nowrap">{day(d.day, false)}</td><td className="n">{d.trades}</td><td className={`n strong ${tone(d.net)}`}>{signed(d.net)}</td><td>{d.halted ? d.halted[0].toUpperCase() + d.halted.slice(1) : <span className="muted">No</span>}</td></tr>)}</tbody></table></div></section>
     </>
   );
 }
