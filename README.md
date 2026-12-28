@@ -32,13 +32,19 @@ Open http://localhost:3000 and start a replay on the Test screen.
 | Gate | What it needs | How |
 | --- | --- | --- |
 | 1. Data | Two years of real prices without gaps | Alpaca keys, `yaniv download`, then **Check now** in the app |
-| 2. Past data | 500 trades and a profit after costs on 60 unseen days | `yaniv backtest` while trying ideas, then `yaniv gate 2` |
+| 2. Past data | 500 trades, and on 60 unseen days a steady profit after costs from at least 100 trades, also with the running cost paid and with costs doubled | `yaniv refresh`, `yaniv backtest` while trying ideas, then `yaniv gate 2` |
 | 3. App | All nine practice emergencies pass | Buttons on a running test |
-| 4. Paper | 20 trading days on live prices, close to a replay | tastytrade account, then **Start the paper trial** |
+| 4. Paper | 20 trading days and 20 trades on live prices, at least 80% of them the same as in a replay | tastytrade account, approve the weights from gate 2, then **Start the paper trial** |
 | 5. Small live | 20 days at $750 a position, real costs at most 1.25 times the assumed ones | **Switch to live** |
 | 6. Scale up | A profitable month before each doubling | **Double it** |
 
-`yaniv backtest` leaves the last 60 stored days alone. Every `yaniv gate 2` looks at them, so run it only when you have settled on a setup. The engine counts the combinations you try and refuses the gate after 20. If gate 2 fails, the document says to stop.
+`yaniv backtest` leaves the last 60 stored days alone. Every `yaniv gate 2` looks at them, so run it only when you have settled on a setup. After a look it runs again only when 20 newer trading days have been added, and every look stays on the list in the app. The engine counts the combinations you try and refuses the gate after 20. If gate 2 fails, the document says to stop.
+
+What passes is what trades. When gate 2 passes, it fits the final signal weights the same way and offers them on the mode page. The paper trial and the first switch to live need those weights, or later weekly ones made the same way, and the same settings and stock instructions. Your own notes may change. After the switch you may change settings, and the app then says on every screen that live trading differs from what was tested.
+
+Gate 2 also needs past Fed, inflation, jobs and earnings dates for the days it tests, and names what is missing. The first three are built in for December 2024 to December 2026; `yaniv refresh` loads the earnings dates.
+
+Every limit used by the gates is in `engine/yaniv/thresholds.py`, with its reason.
 
 The download is slow on Alpaca's free plan: expect several days for two full years. You can stop it and start it again; it continues with the days that are missing.
 
@@ -59,7 +65,7 @@ Run from `engine/` as `.venv/bin/yaniv <command>`.
 
 ## Put it online
 
-**Engine, on Fly.io.** Run exactly one server: two would both trade the account.
+**Engine, on Fly.io.** Run exactly one server. If a second one runs by mistake, a lock in the shared database lets only one of them trade real money; the other waits and alerts you. Two engines with separate databases are not protected.
 
 ```bash
 cd engine && fly launch --no-deploy --copy-config && fly volumes create data --size 10 --region iad
@@ -71,11 +77,11 @@ Set the values from `engine/.env.example` with `fly secrets set`. Leave out `LOC
 cd engine && fly deploy --ha=false
 ```
 
-**Database, on Neon.** Create a free project and set its address as `DATABASE_URL`.
+**Database, on Neon.** Create a free project and set its address as `DATABASE_URL`. Either address that Neon shows will do: the engine always uses the direct one, because the lock above does not work through Neon's connection pool.
 
 **Interface, on Vercel.** Import the repository with `web` as the root directory. Set `NEXT_PUBLIC_ENGINE_URL` to the Fly address and `CRON_SECRET` to a long random text. Set the engine's `UI_ORIGIN` to the Vercel address. A daily job at 12:00 UTC wakes the engine before the market opens, Monday to Saturday.
 
-Open the app and create your passkey with the setup code. Add a second passkey on another device from the mode page.
+Open the app and create your passkey with the setup code. Add a second passkey on another device from the mode page. There you can also remove the passkey of a lost device, which signs out every other device, or sign out everywhere. Switching to live and changing passkeys ask for your passkey again.
 
 ## Tests
 
@@ -85,12 +91,15 @@ cd engine && .venv/bin/pytest && .venv/bin/ruff check .
 
 Set `TEST_DATABASE_URL` to run the database tests on Postgres. That test **erases** the database it is given.
 
+`web/tests/e2e.cjs` and `web/tests/sign-in.cjs` check the screens in a browser. They need Playwright, which is not installed with the app; the first lines of each file say how to start them.
+
 ## Not proven yet
 
 - **tastytrade, Alpaca, SEC, BLS and the Bank of Israel were never called for real.** Their message formats come from the official libraries and public documentation, and are tested only against copies of those messages. Start with `yaniv broker-check --sandbox`.
 - **The Fly, Neon, R2, Telegram and Vercel setup has not been deployed.** The database layer was tested on a local Postgres.
-- **Live prices may be thinned out.** tastytrade can combine quotes that arrive close together, which changes the order-flow signal compared with Alpaca's full record. The evening comparison checks volume, not quotes.
+- **Live prices may be thinned out.** tastytrade can combine quotes that arrive close together, which weakens the order-flow signal. Past quotes are therefore combined in the same way, ten a second at most, but that rate is an assumption. Every evening the engine compares the live volume and order flow with Alpaca's record and alerts you when they differ.
 - **Earnings dates are estimates** until you confirm them on each stock's page. A stock is not traded in its estimated window. The January 2027 jobs report date is also a guess.
+- **Past Tesla delivery dates and bank earnings days are not in the calendar**, so past tests trade on those days where live trading would pause.
 - **Leverage has no effect today.** Three positions of at most 25% never exceed 75% of the account.
 - **Extended hours work only in Test**, and need prices downloaded with `--extended`.
 - Whether tastytrade accepts residents of Israel, and how the profit is taxed, are still open questions for you.

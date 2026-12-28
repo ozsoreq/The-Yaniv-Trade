@@ -1,4 +1,4 @@
-# One server only. Two running engines would both trade the same account.
+# One server only. A lock in the database stops a second one from trading real money, but do not rely on it.
 #   fly launch --no-deploy --copy-config      (choose your own app name)
 #   fly volumes create data --size 10 --region iad
 #   fly deploy --ha=false
