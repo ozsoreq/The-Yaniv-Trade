@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { use, useEffect, useMemo, useState } from "react";
+import { CapabilityEditor } from "@/components/CapabilityEditor";
 import { Changes } from "@/components/Changes";
 import { Expenses } from "@/components/Expenses";
 import { RunView } from "@/components/RunView";
@@ -13,7 +14,7 @@ import { api } from "@/lib/api";
 import { count, day, isMadeUp, num, ny, pct, signed, tone, usd } from "@/lib/format";
 import { useAction, useData } from "@/lib/hooks";
 import { useChannel } from "@/lib/socket";
-import type { Change, DrillResult, Run, RunPart, TestOptions } from "@/lib/types";
+import type { Capabilities, Change, DrillResult, Run, RunPart, SettingsDoc, TestOptions } from "@/lib/types";
 
 const SPEEDS: [string, string][] = [["1", "1×"], ["5", "5×"], ["15", "15×"], ["60", "60×"], ["0", "Max"]];
 const POSTS = (id: string, cmd: object) => api.post(`/tests/${id}/command`, cmd);
@@ -47,6 +48,7 @@ function Running({ run, ch }: { run: Run; ch: ReturnType<typeof useChannel> }) {
   const send = (cmd: object) => void act(() => POSTS(run.id, cmd));
   const [speed, setSpeed] = useState<string | null>(null);
   useEffect(() => { setSpeed(null); }, [ch.speed]);
+  const lost = ch.ready && !ch.connected;
   if (run.kind === "compare") return <section className="panel"><div className="empty" role="status"><h2>Comparing</h2><p>{ch.progress?.done ? `${ch.progress.done} of ${ch.progress.total} days done. ${run.config.variants.map((v, i) => `${v.label}: ${signed(ch.progress?.nets?.[i] ?? 0)}`).join(", ")}` : "Reading the first day…"}</p><button className="btn" onClick={() => send({ cmd: "stop" })}>Stop</button></div></section>;
   const v = ch.view, d = ch.day;
   const done = v && d ? Math.min(100, ((v.ts - d.open_ts) / (d.close_ts - d.open_ts)) * 100) : 0;
@@ -70,12 +72,13 @@ function Running({ run, ch }: { run: Run; ch: ReturnType<typeof useChannel> }) {
       {v?.crashed && <Notice kind="bad">The test engine has crashed on purpose. The broker still holds the stop loss.</Notice>}
       {v && v.feed_silent_s >= 2 && <Notice kind="bad">No prices for {v.feed_silent_s} seconds. No new trades until they return.</Notice>}
       {v && !v.db_ok && <Notice kind="bad">The test database is down. No new trades until it is back.</Notice>}
+      {lost && <Notice kind="warn">The connection to the test dropped. The test goes on without this page. Reconnecting…</Notice>}
       <RunView ch={ch} symbols={run.config.symbols} noPrices={ch.speed === 0} />
     </>
   );
 }
 
-type Tab = "overview" | "trades" | "skipped" | "expenses";
+type Tab = "overview" | "trades" | "skipped" | "expenses" | "setup";
 function Finished({ run }: { run: Run }) {
   const { status } = useStatus();
   const [tab, setTab] = useState<Tab>("overview");
@@ -89,9 +92,10 @@ function Finished({ run }: { run: Run }) {
     <>
       {run.status === "stopped" && <Notice>This test was stopped early, so the last day is not complete.</Notice>}
       {two && <Compare parts={parts} />}
+      {two && <section className="panel"><h2>How the setups differ</h2>{run.differences.length ? <Changes list={run.differences} was={parts[0].label ?? "Setup A"} now={parts[1].label ?? "Setup B"} /> : <p className="muted">They do not differ.</p>}</section>}
       <div className="row between">
         <div className="row">{two && <Seg label="Setup" value={String(variant)} onChange={(v) => setVariant(Number(v))} options={parts.map((x, i) => [String(i), x.label ?? `Setup ${i + 1}`])} />}
-          <Seg label="Part of the result" value={tab} onChange={setTab} options={[["overview", "Overview"], ["trades", `Trades (${p.trades.length})`], ["skipped", "Skipped signals"], ["expenses", "Expenses"]]} /></div>
+          <Seg label="Part of the result" value={tab} onChange={setTab} options={[["overview", "Overview"], ["trades", `Trades (${p.trades.length})`], ["skipped", "Skipped signals"], ["expenses", "Expenses"], ["setup", "Checkboxes"]]} /></div>
         <button className="btn" onClick={() => setCopying(true)}>Copy settings to {status?.mode ?? "paper"}…</button>
       </div>
       {tab === "overview" && <Overview p={p} drills={run.result?.drills} two={two} />}
@@ -99,9 +103,17 @@ function Finished({ run }: { run: Run }) {
       {tab === "skipped" && <section className="panel"><div className="panel-head"><h2>Signals that were skipped, and why</h2><span className="muted">{num(p.skipped.reduce((n, s) => n + s.count, 0))} in total</span></div>
         {p.skipped.length ? <table><thead><tr><th>Reason</th><th className="n">Times</th></tr></thead><tbody>{p.skipped.map((s) => <tr key={s.why}><td>{s.why[0].toUpperCase() + s.why.slice(1)}</td><td className="n">{num(s.count)}</td></tr>)}</tbody></table> : <p className="muted">None were skipped.</p>}</section>}
       {tab === "expenses" && <Expenses id={run.id} variant={two ? variant : undefined} key={variant} />}
+      {tab === "setup" && <Used doc={two ? run.config.variants[variant].settings : run.config.settings} />}
       {copying && <CopyDialog id={run.id} variant={two ? variant : undefined} label={two ? p.label ?? "" : "this test"} onClose={() => setCopying(false)} />}
     </>
   );
+}
+
+/** The checkboxes a test was run with, to read only. */
+function Used({ doc }: { doc: SettingsDoc }) {
+  const { data, error } = useData<Capabilities>("/capabilities");
+  if (!data) return <Loading error={error} />;
+  return <><p className="muted">What this test was allowed to do. To use it again, copy the settings.</p><CapabilityEditor doc={doc} onChange={() => {}} meta={data.meta} symbols={data.symbols} locked /></>;
 }
 
 function Overview({ p, drills, two }: { p: RunPart; drills?: DrillResult[]; two: boolean }) {

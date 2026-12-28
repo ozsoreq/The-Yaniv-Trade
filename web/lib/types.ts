@@ -30,6 +30,7 @@ export type RunPart = { label?: string; summary: Summary; trades: Trade[]; pract
 export type Run = {
   id: string; kind: "replay" | "follow" | "compare"; status: string; label: string; source: string; running: boolean; created_at: string;
   config: { days: string[]; symbols: string[]; start_money: number; stress: number; speed: number; settings: SettingsDoc; variants: { label: string; settings: SettingsDoc }[]; seen_in_tuning: boolean; weights_kind: string; weights_version: number };
+  differences: Change[];
   result: (Partial<RunPart> & { variants?: RunPart[]; drills?: DrillResult[]; error?: string }) | null;
 };
 export type RunRow = { id: string; kind: string; status: string; label: string; source: string; created_at: string; days: string[]; error: string | null; summary: Summary | null; variants: { label: string; summary: Summary }[] };
@@ -44,8 +45,8 @@ export type Results = { days: Day[]; trades: Trade[]; count: number; net: number
 export type Status = {
   mode: Mode; running: boolean; why_not: string | null; job: string | null; next_open: number; next_close: number; early_close: boolean; now: number; killed: boolean;
   trial: { active?: boolean; start?: string } | null; feed: { connected: boolean; delayed: boolean; error: string | null }; connections: Record<string, boolean>;
-  db_ok: boolean; records_waiting: number; speed: { slowest_ms: number; behind_s: number }; weights: { version: number; kind: string }; live_cap: { usd: number; since: string } | null;
-  stop_loss_off: string[]; today: Day | null; version: string;
+  db_ok: boolean; records_waiting: number; speed: { slowest_ms: number; behind_s: number }; weights: { version: number; kind: string } | null; live_cap: { usd: number; since: string } | null;
+  stop_loss_off: string[]; not_as_tested: string[]; today: Day | null; version: string;
 };
 export type Report = { id: number; symbol: string; day: string; end_day: string | null; time: string | null; confirmed: boolean; eps_expected: number | null; eps_actual: number | null; reaction_pct: number | null; source: string };
 export type CalEvent = { id: number; kind: string; symbol: string | null; day: string; end_day: string | null; time: string | null; title: string; confirmed: boolean; source: string };

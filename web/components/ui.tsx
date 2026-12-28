@@ -43,7 +43,9 @@ export function Dialog({ title, onClose, children, big = false }: { title: strin
   const id = useId();
   useEffect(() => {
     const d = ref.current;
-    if (d && !d.open) d.showModal();
+    if (!d || d.open) return;
+    d.showModal();
+    d.querySelector<HTMLElement>("[data-first]")?.focus();
   }, []);
   return (
     <dialog ref={ref} className={big ? "big" : ""} aria-labelledby={id} onClose={onClose} onClick={(e) => { if (e.target === ref.current) ref.current?.close(); }}>
@@ -52,9 +54,21 @@ export function Dialog({ title, onClose, children, big = false }: { title: strin
   );
 }
 
+/** A question with one button. For steps that a slip of the finger should not take. */
+export function Confirm({ title, button, error = "", onConfirm, onClose, children }: { title: string; button: string; error?: string; onConfirm: () => Promise<boolean>; onClose: () => void; children: ReactNode }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Dialog title={title} onClose={onClose}>
+      {children}
+      <Failed text={error} />
+      <div className="row end"><button className="btn primary" disabled={busy} data-first onClick={async () => { setBusy(true); if (await onConfirm()) onClose(); else setBusy(false); }}>{button}</button></div>
+    </Dialog>
+  );
+}
+
 /** Asks the user to type a phrase before something important happens. */
-export function TypeToConfirm({ title, phrase, button, onConfirm, onClose, children, danger = false }: {
-  title: string; phrase: string; button: string; onConfirm: (typed: string) => Promise<boolean>; onClose: () => void; children: ReactNode; danger?: boolean;
+export function TypeToConfirm({ title, phrase, button, error, onConfirm, onClose, children, danger = false }: {
+  title: string; phrase: string; button: string; error: string; onConfirm: (typed: string) => Promise<boolean>; onClose: () => void; children: ReactNode; danger?: boolean;
 }) {
   const [typed, set] = useState("");
   const [busy, setBusy] = useState(false);
@@ -69,7 +83,8 @@ export function TypeToConfirm({ title, phrase, button, onConfirm, onClose, child
         if (await onConfirm(typed)) onClose();
         setBusy(false);
       }}>
-        <label className="field"><span>Type {phrase} to confirm</span><input type="text" value={typed} onChange={(e) => set(e.target.value)} autoFocus autoComplete="off" autoCapitalize="characters" /></label>
+        <label className="field"><span>Type {phrase} to confirm</span><input type="text" value={typed} onChange={(e) => set(e.target.value)} data-first autoComplete="off" autoCapitalize="characters" /></label>
+        <Failed text={error} />
         <div className="row end"><button className={`btn ${danger ? "danger" : "primary"}`} disabled={!ok || busy}>{button}</button></div>
       </form>
     </Dialog>

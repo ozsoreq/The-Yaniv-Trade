@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { CapabilityEditor, changed } from "@/components/CapabilityEditor";
-import { Dialog, Failed, Icon, Loading, MadeUp, Seg } from "@/components/ui";
+import { Confirm, Dialog, Failed, Icon, Loading, MadeUp, Seg } from "@/components/ui";
 import { api } from "@/lib/api";
 import { count, day, isMadeUp, signed, tone } from "@/lib/format";
 import { useAction, useData } from "@/lib/hooks";
@@ -30,6 +30,7 @@ export default function TestPage() {
   const [editing, setEditing] = useState<"a" | "b" | null>(null);
   const start = useAction();
   const remove = useAction();
+  const [deleting, setDeleting] = useState<RunRow | null>(null);
   useEffect(() => { if (caps) { setA((x) => x ?? caps.doc); setB((x) => x ?? caps.doc); setSymbols((x) => (x.length ? x : caps.symbols)); } }, [caps]);
   useEffect(() => { const d = o?.days.at(-1); if (d) { setFrom((x) => x || d); setTo((x) => x || d); } }, [o]);
   const chosen = useMemo(() => o?.days.filter((d) => d >= from && d <= (to || from)) ?? [], [o, from, to]);
@@ -72,7 +73,7 @@ export default function TestPage() {
         <section className="panel"><h2>Practice emergencies</h2><p className="muted">Start a replay, then press one of these on its page to watch the safety limits work. Gate 3 needs all nine to pass.</p>
           <ul className="check-list">{o.drills.map((d) => { const s = o.drill_state[d.key]; return <li key={d.key}><Icon name={s ? (s.passed ? "ok" : "no") : "wait"} color={s ? (s.passed ? "var(--good-mark)" : "var(--bad-mark)") : "var(--ink-3)"} /><span>{d.label}{s && <span className="muted">, {s.passed ? "passed" : "failed"}</span>}<br /><span className="small muted">{d.expects}</span></span></li>; })}</ul></section>
       </div>
-      <section className="panel"><h2>Earlier tests</h2><Failed text={remove.error} />
+      <section className="panel"><h2>Earlier tests</h2>
         {!runs?.length ? <p className="muted">None yet.</p> : <div className="scroll"><table>
           <thead><tr><th>Test</th><th>Status</th><th className="n">Trades</th><th className="n">After costs</th><th /></tr></thead>
           <tbody>{runs.map((r) => {
@@ -80,8 +81,9 @@ export default function TestPage() {
             return <tr key={r.id}><td><Link href={`/test/${r.id}`}>{r.label}</Link><br /><span className="tiny">{new Date(`${r.created_at.slice(0, 19)}Z`).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}{isMadeUp(r.source) && ", made-up prices"}</span></td>
               <td>{r.status[0].toUpperCase() + r.status.slice(1)}</td><td className="n">{parts.map((p) => <div key={p.label}>{p.summary.trades}</div>)}</td>
               <td className="n">{parts.map((p) => <div key={p.label}>{p.label && <span className="muted">{p.label} </span>}<span className={`strong ${tone(p.summary.net)}`}>{signed(p.summary.net)}</span></div>)}</td>
-              <td className="n">{r.status !== "running" && <button className="link small" disabled={remove.busy} onClick={() => void remove.run(async () => { await api.del(`/tests/${r.id}`); await reload(); })}>Delete</button>}</td></tr>;
+              <td className="n">{r.status !== "running" && <button className="link small" disabled={remove.busy} onClick={() => setDeleting(r)}>Delete</button>}</td></tr>;
           })}</tbody></table></div>}</section>
+      {deleting && <Confirm title="Delete this test?" button="Delete" error={remove.error} onClose={() => setDeleting(null)} onConfirm={() => remove.run(async () => { await api.del(`/tests/${deleting.id}`); await reload(); })}><p>“{deleting.label}” and its results are removed for good.</p></Confirm>}
       {editing && <Dialog big title={`${kind === "compare" ? (editing === "a" ? "Setup A" : "Setup B") : "Checkboxes for this test"}`} onClose={() => setEditing(null)}>
         <p className="muted">Changes here belong to this test only.</p>
         <button type="button" className="link" onClick={() => (editing === "a" ? setA : setB)(caps.doc)}>Start again from the saved settings</button>

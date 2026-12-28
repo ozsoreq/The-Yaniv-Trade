@@ -18,7 +18,8 @@ function setStock(d: SettingsDoc, sym: string, cap: string, key: string, v: unkn
   return n;
 }
 export const effective = (d: SettingsDoc, sym: string, cap: string) => ({ ...d.all[cap], ...d.stocks[sym]?.[cap] });
-const differs = (d: SettingsDoc, cap: string) => Object.values(d.stocks).some((s) => s[cap] && Object.entries(s[cap]).some(([k, v]) => v !== d.all[cap][k]));
+/** A stock has its own setting because someone chose it, even while it equals the one for all stocks. */
+const hasOwn = (d: SettingsDoc, sym: string, cap: string) => Object.keys(d.stocks[sym]?.[cap] ?? {}).length > 0;
 
 /** Count of settings that differ between two documents, for the save bar. */
 export function changed(a: SettingsDoc, b: SettingsDoc, meta: Capability[], symbols: string[]) {
@@ -28,7 +29,9 @@ export function changed(a: SettingsDoc, b: SettingsDoc, meta: Capability[], symb
     if (all) n++;
     for (const s of symbols) {
       const x = effective(a, s, c.key)[k], y = effective(b, s, c.key)[k];
-      if (x !== y && !(all && x === a.all[c.key][k] && y === b.all[c.key][k])) n++;
+      const chosen = (d: SettingsDoc) => k in (d.stocks[s]?.[c.key] ?? {});
+      if (chosen(a) !== chosen(b) && x === y) n++;
+      else if (x !== y && !(all && x === a.all[c.key][k] && y === b.all[c.key][k])) n++;
     }
   }
   return n;
@@ -49,12 +52,13 @@ function ParamInput({ p, value, onChange, disabled, name, short = false }: { p: 
 }
 
 function Cap({ c, doc, onChange, symbols, locked }: { c: Capability; doc: SettingsDoc; onChange: Edit; symbols: string[]; locked: boolean }) {
-  const own = differs(doc, c.key);
+  const own = symbols.filter((s) => hasOwn(doc, s, c.key));
   const [open, setOpen] = useState(false);
   const [more, setMore] = useState(false);
   const v = doc.all[c.key];
-  const perStock = own || open;
-  const special = symbols.filter((s) => doc.stocks[s]?.[c.key] && Object.entries(doc.stocks[s][c.key]).some(([k, x]) => x !== v[k]));
+  const perStock = own.length > 0 || open;
+  const special = own.filter((s) => Object.entries(doc.stocks[s][c.key]).some(([k, x]) => x !== v[k]));
+  const equal = own.filter((s) => !special.includes(s));
   const [main, ...rest] = c.params;
   const single = !["close_eod", "phone_alerts", "weekly_retune"].includes(c.key);
   return (
@@ -67,7 +71,7 @@ function Cap({ c, doc, onChange, symbols, locked }: { c: Capability; doc: Settin
           {rest.length > 0 && <button type="button" className="link small" aria-expanded={more} onClick={() => setMore(!more)}>{more ? "Fewer settings" : "More settings"}</button>}
           {single && <label className="switch"><input type="checkbox" checked={!perStock} disabled={locked} onChange={(e) => {
             setOpen(!e.target.checked);
-            if (e.target.checked && own) {
+            if (e.target.checked && own.length) {
               const n = copy(doc);
               for (const s of Object.values(n.stocks)) delete s[c.key];
               onChange(n);
@@ -75,7 +79,7 @@ function Cap({ c, doc, onChange, symbols, locked }: { c: Capability; doc: Settin
           }} /><i />Same for all stocks</label>}
         </span>
       </div>
-      {perStock && <div className="cap-more"><span className="small muted">{special.length ? `Different for ${special.join(", ")}. ` : "Set each stock on its own. "}<button type="button" className="link" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Hide stocks" : "Show stocks"}</button></span></div>}
+      {perStock && <div className="cap-more"><span className="small muted">{special.length > 0 && `Different for ${special.join(", ")}. `}{equal.length > 0 && `${equal.join(", ")} ${equal.length === 1 ? "has its" : "have their"} own setting, equal at the moment. `}{!own.length && "Set each stock on its own. "}<button type="button" className="link" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Hide stocks" : "Show stocks"}</button></span></div>}
       {(more && rest.length > 0 || open) && <div className="cap-more">
         {more && <div className="params">{rest.map((p) => <label key={p.key} className="field"><span>{p.label}</span><ParamInput p={p} name={`${c.label}: ${p.label}`} value={v[p.key]} disabled={locked} onChange={(x) => onChange(setAll(doc, c.key, p.key, x))} /></label>)}</div>}
         {open && <div className="scroll" style={{ margin: 0, padding: 0 }}><table className="mid">

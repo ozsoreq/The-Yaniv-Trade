@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { COSTS, day as fmtDay, pct, signed, tone, usd } from "@/lib/format";
+import { COSTS, count, day as fmtDay, pct, signed, tone, usd } from "@/lib/format";
 
 /** Profit by day: gains above the line, losses below it. */
 export function DayBars({ days }: { days: { day: string; net: number; trades: number; cost?: number }[] }) {
@@ -37,7 +37,7 @@ export function DayBars({ days }: { days: { day: string; net: number; trades: nu
         })}
         {days.map((x, i) => i % every === 0 && <text key={x.day} x={L + i * slot + slot / 2} y={H - 6} textAnchor="middle" fontSize="12" fill="var(--ink-3)">{x.day.slice(8)}/{x.day.slice(5, 7)}</text>)}
       </svg>
-      {d && at !== null && <div className="tip" style={{ left: Math.min(L + at * slot + slot, w - 170), top: 4 }}><b>{signed(d.net)}</b><br />{fmtDay(d.day)}<br />{d.trades} trades{d.cost !== undefined && `, ${usd(d.cost)} in costs`}</div>}
+      {d && at !== null && <div className="tip" style={{ left: Math.min(L + at * slot + slot, w - 170), top: 4 }}><b>{signed(d.net)}</b><br />{fmtDay(d.day)}<br />{count(d.trades, "trade")}{d.cost !== undefined && `, ${usd(d.cost)} in costs`}</div>}
     </div>
   );
 }

@@ -15,11 +15,13 @@ export const ny = (ts: number, seconds = true) => fmt(NY, seconds ? HMS : HM).fo
 export const il = (ts: number) => fmt(IL, HM).format(ts * 1000);
 export const nyDay = (ts: number) => new Intl.DateTimeFormat("en-CA", { timeZone: NY }).format(ts * 1000);
 export const weekday = (ts: number) => fmt(NY, { weekday: "short", day: "numeric", month: "short" }).format(ts * 1000);
-export const hourInIsrael = (day: string, hour: string) => {
-  // The gap between the two zones is not always 7 hours, so work it out for a real day
-  const at = Date.parse(`${day}T17:00:00Z`) / 1000;
-  const gap = (Number(il(at).slice(0, 2)) - Number(ny(at, false).slice(0, 2)) + 24) % 24;
-  return `${String((Number(hour.slice(0, 2)) + gap) % 24).padStart(2, "0")}:00`;
+/** A New York hour in Israel on these days: "17:00", or "16:00 or 17:00" when the clocks changed in between. */
+export const hourInIsrael = (days: string[], hour: string) => {
+  const gaps = new Set(days.map((d) => {
+    const at = Date.parse(`${d}T17:00:00Z`) / 1000;
+    return (Number(il(at).slice(0, 2)) - Number(ny(at, false).slice(0, 2)) + 24) % 24;
+  }));
+  return [...gaps].sort().map((g) => `${String((Number(hour.slice(0, 2)) + g) % 24).padStart(2, "0")}:00`).join(" or ");
 };
 
 /** A calendar date such as 2026-12-15, which has no time zone. */

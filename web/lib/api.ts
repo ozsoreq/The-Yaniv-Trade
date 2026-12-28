@@ -1,5 +1,7 @@
-export const ENGINE = (process.env.NEXT_PUBLIC_ENGINE_URL ?? "http://localhost:8000").replace(/\/$/, "");
-const KEY = "yaniv-session";
+export const ENGINE = (process.env.NEXT_PUBLIC_ENGINE_URL ?? "http://localhost:8000").replace(/\/+$/, "");
+export const KEY = "yaniv-session";
+/** Sent after every saved change, so lists such as the change log can load again. */
+export const CHANGED = "yaniv-changed";
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
@@ -28,9 +30,10 @@ async function send(path: string, init: RequestInit = {}): Promise<Response> {
       const d = (await r.json()).detail;
       text = typeof d === "string" ? d : Array.isArray(d) ? d.map((x: { loc: string[]; msg: string }) => `${x.loc.at(-1)}: ${x.msg}`).join(". ") : text;
     } catch { /* not JSON */ }
-    if (r.status === 401 && token) setToken("");
+    if (r.status === 401 && getToken() === token) setToken(""); // not when this tab has a newer session by now
     throw new ApiError(text, r.status);
   }
+  if (init.method && init.method !== "GET") window.dispatchEvent(new Event(CHANGED));
   return r;
 }
 

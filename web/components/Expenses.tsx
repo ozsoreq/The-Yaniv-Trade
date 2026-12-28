@@ -28,7 +28,7 @@ export function Expenses({ id, variant }: { id: string; variant?: number }) {
         <section className="panel"><h2>Profit before and after costs</h2><dl className="stats"><Stat label="Before costs" value={signed(x.gross)} /><Stat label="Costs" value={usd(x.cost)} note={x.trades ? `${usd(x.cost / x.trades, 3)} per trade` : undefined} /><Stat label="What is left" value={signed(x.net)} tone={tone(x.net)} /></dl></section>
         <section className="panel"><h2>Estimated monthly bill</h2>
           <table><tbody>
-            <tr><td>Trading costs, for 21 trading days</td><td>{est}</td><td className="n">{usd(x.monthly.trading)}</td></tr><tr><td>Server</td><td>{known}</td><td className="n">{usd(x.monthly.server)}</td></tr><tr><td>Data</td><td>{known}</td><td className="n">{usd(x.monthly.data)}</td></tr>
+            <tr><td>Trading costs, for 21 trading days</td><td>{est}</td><td className="n">{usd(x.monthly.trading)}</td></tr><tr><td>Server</td><td>{est}</td><td className="n">{usd(x.monthly.server)}</td></tr><tr><td>Data</td><td>{known}</td><td className="n">{usd(x.monthly.data)}</td></tr>
             <tr><td>Storage and database</td><td>{known}</td><td className="n">{usd(x.monthly.storage + x.monthly.database)}</td></tr><tr><td className="strong">Total</td><td>{est}</td><td className="n strong">{usd(x.monthly.total)}</td></tr>
             <tr><td>Gain needed each month to break even</td><td /><td className="n strong">{pct(x.monthly.break_even_pct, 2)}</td></tr><tr><td>Tax on a month like this, at {num(x.tax.pct, 1)}%</td><td>{est}</td><td className="n">{usd(x.tax.amount)}</td></tr></tbody></table>
           <p className="tiny">Your tax treatment is not settled. Change the rate with the other prices, by clicking the mode label at the top left.</p></section>
@@ -41,7 +41,7 @@ export function Expenses({ id, variant }: { id: string; variant?: number }) {
       <div className="cols">
         <section className="panel"><h2>What if</h2><Failed text={e2} />{slider("trade_share", "Trades kept", 0.1, 1, 0.05)}{slider("size_mult", "Position size", 0.25, 4, 0.25)}{slider("slippage_mult", "Slippage", 0, 5, 0.25)}
           <dl className="stats"><Stat label="Left after costs" value={signed(w.net)} tone={tone(w.net)} /><Stat label="Monthly bill" value={usd(w.monthly.total)} /><Stat label="Gain to break even" value={pct(w.monthly.break_even_pct, 2)} /></dl></section>
-        <section className="panel"><h2>Cost of the test itself</h2><dl className="kv"><dt>Server time</dt><dd>{x.test_itself.server_hours < 0.1 ? `${num(x.test_itself.server_hours * 3600)} seconds` : `${num(x.test_itself.server_hours, 1)} hours`}, {usd(x.test_itself.server_cost, 4)} {known}</dd><dt>Stored prices used</dt><dd>{num(x.test_itself.storage_gb * 1000)} MB, {usd(x.test_itself.storage_cost, 4)} a month {known}</dd></dl>
+        <section className="panel"><h2>Cost of the test itself</h2><dl className="kv"><dt>Server time</dt><dd>{x.test_itself.server_hours < 0.1 ? `${num(x.test_itself.server_hours * 3600)} seconds` : `${num(x.test_itself.server_hours, 1)} hours`}, {usd(x.test_itself.server_cost, 4)} {est}</dd><dt>Stored prices used</dt><dd>{num(x.test_itself.storage_gb * 1000)} MB, {usd(x.test_itself.storage_cost, 4)} a month {known}</dd></dl>
           <p className="tiny">Uses the prices that applied from {day(x.fees_from)}. An old test keeps the prices it was run with.</p></section>
       </div>
     </div>

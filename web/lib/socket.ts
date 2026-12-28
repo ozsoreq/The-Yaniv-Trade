@@ -49,10 +49,11 @@ class Socket {
 
   private open() {
     clearTimeout(this.timer);
+    const token = getToken();
     const ws = (this.ws = new WebSocket(`${ENGINE.replace(/^http/, "ws")}/ws`));
     ws.onopen = () => {
       this.wait = 500;
-      ws.send(JSON.stringify({ token: getToken() }));
+      ws.send(JSON.stringify({ token }));
       ws.send(JSON.stringify({ sub: [...this.handlers.keys()] }));
       this.setUp(true);
     };
@@ -64,7 +65,10 @@ class Socket {
       if (this.ws !== ws) return;
       this.ws = null;
       this.setUp(false);
-      if (e.code === 4401) { setToken(""); return; }
+      if (e.code === 4401) { // the session ended. When this tab ended the others, its new one arrives within a moment
+        this.timer = setTimeout(() => { if (getToken() === token) setToken(""); else if (this.handlers.size) this.open(); }, 1500);
+        return;
+      }
       if (this.handlers.size) this.timer = setTimeout(() => this.open(), (this.wait = Math.min(this.wait * 2, 10_000)));
     };
   }

@@ -5,7 +5,7 @@ export const maxDuration = 60;
 export async function GET(req: Request) {
   const secret = process.env.CRON_SECRET;
   if (!secret || req.headers.get("authorization") !== `Bearer ${secret}`) return new Response("Not allowed", { status: 401 });
-  const engine = process.env.NEXT_PUBLIC_ENGINE_URL;
+  const engine = process.env.NEXT_PUBLIC_ENGINE_URL?.replace(/\/+$/, "");
   if (!engine) return new Response("NEXT_PUBLIC_ENGINE_URL is not set", { status: 500 });
   for (let i = 0; i < 5; i++) {
     try {

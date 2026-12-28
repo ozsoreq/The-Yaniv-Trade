@@ -22,7 +22,7 @@ export default function ResultsPage() {
   const start = range === "all" ? "" : `&start=${back(Number(range))}`;
   const { data: r, error } = useData<Results>(mode && `/results?mode=${mode}${start}`, 60_000);
   const { run, error: exportError, busy } = useAction();
-  const lastDay = r?.days.at(-1)?.day ?? nyDay(Date.now() / 1000);
+  const days = r?.days.length ? r.days.map((d) => d.day) : [nyDay(Date.now() / 1000)];
   const name = (s: Slice) => (dim === "setup" ? SETUPS[s.key] ?? s.key : s.key);
   return (
     <>
@@ -37,7 +37,7 @@ export default function ResultsPage() {
         <section className="panel"><dl className="stats">
           <Stat label="Profit after costs" value={signed(r.net)} tone={tone(r.net)} note={`${signed(r.gross)} before costs`} />
           <Stat label="Went to costs" value={usd(r.cost)} note={r.count ? `${usd(r.cost / r.count, 3)} per trade` : undefined} />
-          <Stat label="Trades" value={num(r.count)} note={count(r.days.length, "trading day")} />
+          <Stat label="Trades" value={num(r.count)} note={r.days.length ? count(r.days.length, "full trading day") : "Today is not over yet"} />
           <Stat label="Won" value={r.win_rate === null ? "–" : pct(r.win_rate * 100, 0)} />
           <Stat label="Largest drop in a day" value={usd(r.largest_drop)} />
           <Stat label="Running cost" value={`${usd(r.running_monthly)} a month`} note="Server, data and storage. Not included above" />
@@ -48,12 +48,12 @@ export default function ResultsPage() {
             : <DayBars days={r.days} />}</section>}
         <div className="cols">
           <section className="panel"><div className="panel-head"><h2>Profit after costs by {dim === "hour" ? "hour" : dim}</h2><Seg label="Group by" value={dim} onChange={setDim} options={[["stock", "Stock"], ["setup", "Setup"], ["hour", "Hour"]]} /></div>
-            <HBars rows={r.by[dim].map((s) => ({ key: s.key, label: name(s), value: s.net, tip: `${count(s.trades, "trade")}, ${pct(s.win_rate * 100, 0)} won, ${usd(s.cost)} in costs${dim === "hour" ? `. ${hourInIsrael(lastDay, s.key)} in Israel` : ""}` }))} />
-            {dim === "hour" && <p className="tiny">Hours are New York time. 10:00 is {hourInIsrael(lastDay, "10:00")} in Israel.</p>}</section>
+            <HBars rows={r.by[dim].map((s) => ({ key: s.key, label: name(s), value: s.net, tip: `${count(s.trades, "trade")}, ${pct(s.win_rate * 100, 0)} won, ${usd(s.cost)} in costs${dim === "hour" ? `. ${hourInIsrael(days, s.key)} in Israel` : ""}` }))} />
+            {dim === "hour" && <p className="tiny">Hours are New York time. 10:00 is {hourInIsrael(days, "10:00")} in Israel.</p>}</section>
           <section className="panel"><h2>What costs were made of</h2><CostSplit costs={r.costs} /></section>
         </div>
         {r.by_version.length > 1 && <section className="panel"><h2>By settings version</h2><div className="scroll"><table><thead><tr><th>Version</th><th className="n">Trades</th><th className="n">Per trade</th><th className="n">After costs</th></tr></thead><tbody>{r.by_version.map((v) => <tr key={v.version}><td>{v.version}</td><td className="n">{v.trades}</td><td className={`n ${tone(v.per_trade)}`}>{signed(v.per_trade)}</td><td className={`n ${tone(v.net)}`}>{signed(v.net)}</td></tr>)}</tbody></table></div></section>}
-        <section className="panel"><h2>Trades</h2><TradeTable trades={r.trades} dates /></section>
+        <section className="panel"><h2>Trades</h2>{r.trades.length < r.count && <p className="muted">The newest {num(r.trades.length)} of {num(r.count)} trades. The export has all of them.</p>}<TradeTable trades={r.trades} dates /></section>
       </>}
     </>
   );

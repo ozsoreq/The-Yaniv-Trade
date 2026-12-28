@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { api, getToken } from "@/lib/api";
+import { KEY, api, getToken } from "@/lib/api";
 import { il, ny, signed, tone, weekday } from "@/lib/format";
 import { useAction, useData } from "@/lib/hooks";
 import { useChannel, type Channel } from "@/lib/socket";
@@ -49,8 +49,10 @@ export function Shell({ children }: { children: ReactNode }) {
       }
     };
     void ask();
+    const other = (e: StorageEvent) => { if (e.key === KEY || e.key === null) void ask(); }; // signed in or out in another tab
     window.addEventListener("yaniv-auth", ask);
-    return () => { over = true; window.removeEventListener("yaniv-auth", ask); };
+    window.addEventListener("storage", other);
+    return () => { over = true; window.removeEventListener("yaniv-auth", ask); window.removeEventListener("storage", other); };
   }, []);
 
   if (auth === "asking") return <div className="login"><div className="empty" role="status"><h1>Starting the engine</h1><p>{waking ? "It sleeps when there is nothing to do, and takes a few seconds to start." : "Connecting…"}</p></div></div>;
@@ -69,11 +71,16 @@ function Inside({ children }: { children: ReactNode }) {
       <main>
         {error && <Failed text={error} />}
         {status && !status.db_ok && <Notice kind="bad">The database does not answer. No new trades are opened until it is back. Open trades still close as planned, and {status.records_waiting} records are waiting to be saved.</Notice>}
+        {status && status.mode === "live" && status.not_as_tested.length > 0 && <NotAsTested list={status.not_as_tested} />}
         {children}
       </main>
     </BarCtx.Provider></LiveCtx.Provider></StatusCtx.Provider>
   );
 }
+
+const NotAsTested = ({ list }: { list: string[] }) => (
+  <Notice kind="warn">Live trading uses a setup that was not tested: {list.slice(0, 4).join("; ")}{list.length > 4 && ` and ${list.length - 4} more`}. The results of the gates do not apply to it.</Notice>
+);
 
 function Clock() {
   const [now, set] = useState(0);
@@ -90,13 +97,17 @@ function Clock() {
 function TopBar({ status, live, test, reload }: { status: Status | null; live: Channel; test: TestBar | null; reload: () => Promise<void> }) {
   const path = usePathname();
   const [asking, setAsking] = useState(false);
+  const [unsaved, setUnsaved] = useState(false);
   const { error, run, setError, busy } = useAction();
-  const onTest = path.startsWith("/test");
-  const mode = onTest ? "test" : status?.mode ?? "paper";
-  const killed = test ? test.killed : live.view?.killed || status?.killed || false;
+  const onTest = path.startsWith("/test/");
+  const inTest = !!test?.running; // the main button then stops the test; otherwise it always stops the engine
+  const real = status?.mode ?? "paper";
+  const mode = onTest ? "test" : real;
+  const engineKilled = live.view?.killed || status?.killed || false;
+  const killed = inTest ? test.killed : engineKilled;
   const profit = onTest ? test?.profit ?? null : live.view ? live.view.pnl : status ? status.today?.net ?? 0 : null;
-  const real = async () => { await api.post("/kill"); await reload(); };
-  const showKill = !onTest || test?.running;
+  const stop = async () => { setUnsaved(!(await api.post<{ saved: boolean }>("/kill")).saved); await reload(); };
+  const label = inTest ? "Kill switch, test" : onTest ? `Kill switch, ${real === "live" ? "LIVE" : real}` : "Kill switch";
   return (
     <header className={`bar ${mode}`}>
       <div className="bar-in">
@@ -107,15 +118,16 @@ function TopBar({ status, live, test, reload }: { status: Status | null; live: C
         <div className="bar-right">
           <Clock />
           {profit !== null && <div className="profit" title={onTest ? "Pretend profit of this test, after costs" : "Profit after costs"}><span className="tiny">{onTest ? "This test" : "Today, after costs"}</span><b className={tone(profit)}>{signed(profit)}</b></div>}
-          {showKill && (killed
-            ? <button className="btn outline-danger" disabled={busy} onClick={() => (test ? void run(test.rearm) : setAsking(true))}><Icon name="stop" />Stopped. Resume</button>
-            : <button className="btn danger" disabled={busy} title="Closes every position, cancels every order, and stays stopped" onClick={() => void run(test ? test.kill : real)}><Icon name="stop" />{test ? "Kill switch, test" : "Kill switch"}</button>)}
-          {onTest && status?.mode === "live" && status.running && !live.view?.killed && <button className="btn danger" onClick={() => void run(real)}><Icon name="stop" />Kill switch, LIVE</button>}
+          {killed
+            ? <button className="btn outline-danger" disabled={busy} onClick={() => (inTest ? void run(test.rearm) : setAsking(true))}><Icon name="stop" />{onTest && !inTest ? `Stopped, ${real}. Resume` : "Stopped. Resume"}</button>
+            : <button className="btn danger" disabled={busy} title="Closes every position, cancels every order, and stays stopped" onClick={() => void run(inTest ? test.kill : stop)}><Icon name="stop" />{label}</button>}
+          {inTest && real === "live" && status?.running && !engineKilled && <button className="btn danger" onClick={() => void run(stop)}><Icon name="stop" />Kill switch, LIVE</button>}
         </div>
       </div>
-      {error && <div className="bar-in" style={{ paddingBottom: 10 }}><Notice kind="bad">{error} <button className="link" onClick={() => setError("")}>Dismiss</button></Notice></div>}
+      {unsaved && engineKilled && !status?.db_ok && <div className="bar-in" style={{ paddingBottom: 10 }}><Notice kind="warn">Trading is stopped. The database does not answer, so this is not written down yet. The engine keeps trying; check here again if it restarts before then.</Notice></div>}
+      {error && !asking && <div className="bar-in" style={{ paddingBottom: 10 }}><Notice kind="bad">{error} <button className="link" onClick={() => setError("")}>Dismiss</button></Notice></div>}
       {asking && (
-        <TypeToConfirm title="Release the kill switch" phrase="RESUME" button="Resume trading" onClose={() => setAsking(false)}
+        <TypeToConfirm title="Release the kill switch" phrase="RESUME" button="Resume trading" error={error} onClose={() => { setAsking(false); setError(""); }}
           onConfirm={(confirm) => run(async () => { await api.post("/rearm", { confirm }); await reload(); })}>
           <p>The engine may open new trades again right away, in {status?.mode === "live" ? "live mode with real money" : "paper mode"}.</p>
         </TypeToConfirm>

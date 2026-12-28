@@ -1,0 +1,251 @@
+/* Browser checks of the main flows.
+
+   node tests/e2e.cjs http://localhost:3000
+
+   Needs the web app and an engine with made-up prices (`yaniv demo`) and LOCAL_NO_LOGIN=1, and no test running.
+   It changes saved settings and puts them back. Each line states the correct behaviour; Q numbers refer to the QA report. */
+const { chromium } = require("playwright");
+
+const web = (process.argv[2] || "http://localhost:3000").replace(/\/$/, "");
+let failed = 0, passed = 0;
+
+async function check(name, fn) {
+  try {
+    const r = await fn();
+    if (r === false) throw new Error("not so");
+    passed++;
+    console.log("PASS", name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL", name, "-", String(e.message).split("\n")[0].slice(0, 200));
+  }
+}
+const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`got ${JSON.stringify(a)}, expected ${JSON.stringify(b)}`); };
+
+(async () => {
+  const browser = await chromium.launch();
+  const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 } });
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource/.test(m.text())) errors.push(m.text()); });
+  const cap = (name) => page.locator(".cap", { has: page.locator("label", { hasText: new RegExp(`^${name}$`) }) }).first();
+  const save = page.locator('.savebar button:text-is("Save")');
+  const main = () => page.locator("main").innerText();
+  const start = async (day, speed) => {
+    await page.goto(web + "/test");
+    await page.waitForSelector("text=Start test");
+    await page.locator("input[type=date]").nth(0).fill(day);
+    await page.locator("input[type=date]").nth(1).fill(day);
+    await page.locator(`button:text-is("${speed}")`).click();
+    await page.click("text=Start test");
+    await page.waitForURL(/test\/\w{12}$/);
+  };
+
+  // -- every screen --
+  for (const [path, title] of [["/", "Live"], ["/capabilities", "Capabilities"], ["/stocks", "Stocks"], ["/stocks/NVDA", "NVDA, NVIDIA"], ["/results", "Results"], ["/test", "Test"], ["/control", "Mode and gates"]])
+    await check(`${path} opens`, async () => { await page.goto(web + path); await page.waitForSelector(`h1:has-text("${title}")`); });
+  await check("an unknown test explains itself", async () => { await page.goto(web + "/test/000000000000"); await page.waitForSelector(".notice, .empty"); });
+
+  // -- a replay --
+  await page.goto(web + "/test");
+  await page.waitForSelector("text=Start test");
+  const last = await page.locator("input[type=date]").first().inputValue();
+  const day = await page.evaluate((d) => { const x = new Date(d + "T12:00Z"); do x.setUTCDate(x.getUTCDate() - 1); while ([0, 6].includes(x.getUTCDay())); return x.toISOString().slice(0, 10); }, last);
+  await check("a replay starts, pauses and holds still", async () => {
+    await start(day, "60×");
+    await page.waitForSelector(".tile");
+    await page.click('button:has-text("Pause")');
+    await page.waitForSelector('button:has-text("Continue")');
+    await page.waitForTimeout(700);
+    const t = () => page.locator("text=/of the day/").innerText();
+    const a = await t();
+    await page.waitForTimeout(1200);
+    same(await t(), a);
+  });
+  await check("a second tab shows the same test and can continue it", async () => {
+    const two = await ctx.newPage();
+    await two.goto(page.url());
+    await two.click('button:has-text("Continue")');
+    await page.waitForSelector('button:has-text("Pause")');
+    await two.close();
+  });
+  await check("reloading keeps the test on screen", async () => { await page.reload(); await page.waitForSelector(".tile"); });
+  await check("ending a test shows its results", async () => { await page.click("text=End test and show results"); await page.waitForSelector("text=Copy settings to"); });
+
+  let url;
+  await check("a test at full speed finishes", async () => { await start(day, "Maximum"); url = page.url(); await page.waitForSelector("text=Copy settings to", { timeout: 30000 }); });
+  await check("a finished test opens directly, and its trades add up to its result", async () => {
+    await page.goto(url);
+    await page.waitForSelector("text=Copy settings to");
+    const head = await page.locator(".bar").innerText();
+    const shown = Number(head.match(/This test\s+([+−-]?)\$([\d,.]+)/).slice(1).join("").replace("−", "-").replace(",", ""));
+    const count = Number((await main()).match(/Trades \((\d+)\)/)[1]);
+    if (!count) return same(shown, 0);
+    await page.click("text=/^Trades \\(/");
+    same(await page.locator("tbody tr").count(), count);
+    const heads = await page.locator("thead th").allInnerTexts();
+    const col = heads.findIndex((h) => /after costs/i.test(h));
+    if (col < 0) throw new Error("no after-costs column in " + heads.join(", "));
+    const nets = await page.locator(`tbody tr td:nth-child(${col + 1})`).allInnerTexts();
+    const sum = nets.reduce((a, t) => a + Number(t.replace("−", "-").replace(/[$,+]/g, "")), 0);
+    if (Math.abs(sum - shown) > 0.005 * count + 0.01) throw new Error(`rows add up to ${sum.toFixed(2)}, the bar shows ${shown}`);
+  });
+  await check("a what-if slider moves by keyboard and changes the bill", async () => {
+    await page.click("text=Expenses");
+    const panel = page.locator(".panel", { has: page.locator('h2:text-is("What if")') });
+    await panel.waitFor();
+    const before = await panel.innerText();
+    await panel.locator("input[type=range]").nth(1).focus();
+    for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowRight");
+    await page.waitForTimeout(1000);
+    if ((await panel.innerText()) === before) throw new Error("nothing changed");
+  });
+
+  // -- capabilities --
+  await check("undo drops an edit", async () => {
+    await page.goto(web + "/capabilities");
+    await cap("Trailing stop").locator("label").first().click();
+    await save.waitFor();
+    await page.click('.savebar button:has-text("Undo")');
+    await page.waitForFunction(() => !document.querySelector(".savebar"));
+  });
+  const breakout = async () => (await cap("Breakout setup").innerText()).match(/Different for [^.]*/)?.[0] ?? "none";
+  await check("Q1 Breakout off and on again keeps each stock's own choice", async () => {
+    await page.goto(web + "/capabilities");
+    await cap("Breakout setup").waitFor();
+    const before = await breakout();
+    for (let i = 0; i < 2; i++) {
+      await cap("Breakout setup").locator("input[type=checkbox]").first().click();
+      await save.click();
+      await page.waitForSelector("text=/Saved as version/");
+      await page.reload();
+      await cap("Breakout setup").waitFor();
+    }
+    same(await breakout(), before);
+  });
+  await check("Q7 leaving with unsaved changes asks first", async () => {
+    await page.goto(web + "/capabilities");
+    await cap("Trailing stop").locator("label").first().click();
+    await save.waitFor();
+    let asked = false;
+    const yes = (d) => { asked = true; void d.dismiss(); };
+    page.on("dialog", yes);
+    await page.click(".nav >> text=Stocks");
+    await page.waitForTimeout(700);
+    page.off("dialog", yes);
+    return asked || (await page.locator("dialog[open]").count()) > 0 || page.url().endsWith("/capabilities");
+  });
+
+  await check("Q7 unsaved changes are still there after leaving and coming back", async () => {
+    await page.goto(web + "/stocks");
+    await page.goto(web + "/capabilities");
+    await save.waitFor();
+    await page.click('.savebar button:has-text("Undo")');
+    await page.reload();
+    await cap("Trailing stop").waitFor();
+    same(await page.locator(".savebar").count(), 0);
+  });
+
+  // -- calendar, change log, tests --
+  await check("Q14 an event far ahead asks about the year, and is listed", async () => {
+    await page.goto(web + "/stocks");
+    const form = page.locator("form", { has: page.locator('button:text-is("Add event")') });
+    await form.locator("select").first().selectOption("other");
+    await form.locator("input[type=date]").fill(`${new Date().getFullYear() + 1}-12-15`);
+    await form.locator("input[type=text]").fill("Far away");
+    await form.locator("button").click();
+    await page.click("dialog[open] >> text=Yes, add it");
+    const row = page.locator("tr", { hasText: "Far away" });
+    await row.waitFor();
+    await row.locator("text=Remove").click();
+    await row.waitFor({ state: "detached" });
+  });
+  await check("G1 the change log says what changed", async () => {
+    await page.goto(web + "/control");
+    const log = page.locator(".panel", { has: page.locator('h2:text-is("Change log")') });
+    await log.locator("text=/Breakout setup, checkbox: (on → off|off → on)/").first().waitFor();
+  });
+  await check("G2 the list of tests keeps the kill switch and the profit", async () => {
+    await page.goto(web + "/test");
+    await page.waitForSelector('.bar button:has-text("Kill switch")');
+    await page.waitForSelector(".bar .profit");
+  });
+  await check("G3 a comparison shows how its setups differ, and a test can be deleted", async () => {
+    await page.goto(web + "/test");
+    await page.click("text=Compare two setups");
+    await page.locator("input[type=date]").nth(0).fill(day);
+    await page.locator("input[type=date]").nth(1).fill(day);
+    await page.locator("text=Change checkboxes").nth(1).click();
+    await page.locator("dialog[open] .cap", { hasText: "Trailing stop" }).first().locator("input[type=checkbox]").first().click();
+    await page.click("dialog[open] >> text=Close");
+    await page.click("text=Start test");
+    await page.waitForSelector("text=How the setups differ", { timeout: 60000 });
+    await page.waitForSelector("tr:has-text('Trailing stop')");
+    await page.click("text=/^Checkboxes$/");
+    await page.waitForSelector("text=What this test was allowed to do");
+    if (await page.locator(".cap input:not(:disabled)").count()) throw new Error("the checkboxes of a finished test can be changed");
+    const id = page.url().split("/").pop();
+    await page.goto(web + "/test");
+    const row = page.locator("tr", { has: page.locator(`a[href="/test/${id}"]`) });
+    await row.locator("text=Delete").click();
+    await page.locator("dialog[open] button:text-is('Delete')").click();
+    await row.waitFor({ state: "detached" });
+  });
+
+  // -- kill switch --
+  await check("the kill switch stays on across a reload and is released by typing", async () => {
+    await page.goto(web + "/control");
+    await page.click(".bar button.danger");
+    const resume = page.locator('.bar button:has-text("Resume")');
+    await resume.waitFor();
+    await page.reload();
+    await resume.click();
+    await page.locator("dialog[open] input").fill("RESUME");
+    await page.locator("dialog[open] button").last().click();
+    await page.waitForSelector(".bar button.danger");
+  });
+  await check("Q10 the kill switch keeps a readable label under the pointer", async () => {
+    await page.goto(web + "/control");
+    await page.hover(".bar button.danger");
+    await page.waitForTimeout(400);
+    const c = await page.evaluate(() => {
+      const s = getComputedStyle(document.querySelector(".bar button.danger"));
+      const lum = (v) => v.match(/[\d.]+/g).slice(0, 3).map((x) => x / 255).map((x) => (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)).reduce((a, x, i) => a + x * [0.2126, 0.7152, 0.0722][i], 0);
+      const [a, b] = [lum(s.color), lum(s.backgroundColor)].sort((x, y) => y - x);
+      return (a + 0.05) / (b + 0.05);
+    });
+    if (c < 3) throw new Error(`contrast ${c.toFixed(2)}`);
+  });
+  await check("every price field on the control page has a name", async () => {
+    await page.waitForSelector("text=Applies from");
+    same(await page.evaluate(() => [...document.querySelectorAll("input")].filter((e) => e.getClientRects().length && !e.getAttribute("aria-label") && !e.getAttribute("aria-labelledby") && !e.title && ![...(e.labels ?? [])].some((l) => l.textContent.trim())).length), 0);
+  });
+  await check("Q16 a type-to-confirm box is ready for typing", async () => {
+    await page.click(".bar button.danger");
+    await page.click('.bar button:has-text("Resume")');
+    await page.waitForSelector("dialog[open] input");
+    const on = await page.evaluate(() => document.activeElement?.tagName);
+    await page.locator("dialog[open] input").fill("RESUME");
+    await page.locator("dialog[open] button").last().click();
+    await page.waitForSelector(".bar button.danger");
+    same(on, "INPUT");
+  });
+
+  // -- phone --
+  const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const small = await phone.newPage();
+  for (const path of ["/", "/capabilities", "/stocks", "/stocks/NVDA", "/results", "/test", "/control", new URL(url || web).pathname])
+    await check(`${path.startsWith("/stocks/") ? "Q15 " : ""}${path} fits a phone`, async () => {
+      await small.goto(web + path);
+      await small.waitForSelector("main h1");
+      await small.waitForTimeout(500);
+      same(await small.evaluate(() => Math.max(0, document.documentElement.scrollWidth - screen.width)), 0);
+    });
+
+  await check("no script errors on any screen", async () => same(errors, []));
+  await browser.close();
+  console.log(`${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });
