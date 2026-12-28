@@ -135,7 +135,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         (Param("train_days", "Learn from the last", N, 120, "trading days", 40, 500, 10),)),
     Capability("phone_alerts", SIZE, "Phone alerts", True,
         "Sends a message on trades, limits reached and failures.",
-        (Param("trades", "Also send every trade (1 = yes)", N, 0, "", 0, 1, 1),)),
+        (Param("trades", "Also send every trade", N, 0, "", 0, 1, 1),)),
 )
 
 BY_KEY = {c.key: c for c in CAPABILITIES}

@@ -36,6 +36,7 @@ export function changed(a: SettingsDoc, b: SettingsDoc, meta: Capability[], symb
 
 function ParamInput({ p, value, onChange, disabled, name, short = false }: { p: Param; value: unknown; onChange: (v: unknown) => void; disabled: boolean; name: string; short?: boolean }) {
   const [draft, setDraft] = useState<string | null>(null);
+  if (p.min === 0 && p.max === 1 && p.step === 1) return <input type="checkbox" aria-label={name} checked={!!value} disabled={disabled} onChange={(e) => onChange(e.target.checked ? 1 : 0)} />;
   return (
     <span className="with-unit">
       {p.kind === "time"
@@ -53,6 +54,7 @@ function Cap({ c, doc, onChange, symbols, locked }: { c: Capability; doc: Settin
   const [more, setMore] = useState(false);
   const v = doc.all[c.key];
   const perStock = own || open;
+  const special = symbols.filter((s) => doc.stocks[s]?.[c.key] && Object.entries(doc.stocks[s][c.key]).some(([k, x]) => x !== v[k]));
   const [main, ...rest] = c.params;
   const single = !["close_eod", "phone_alerts", "weekly_retune"].includes(c.key);
   return (
@@ -73,9 +75,10 @@ function Cap({ c, doc, onChange, symbols, locked }: { c: Capability; doc: Settin
           }} /><i />Same for all stocks</label>}
         </span>
       </div>
-      {(more && rest.length > 0 || perStock) && <div className="cap-more">
+      {perStock && <div className="cap-more"><span className="small muted">{special.length ? `Different for ${special.join(", ")}. ` : "Set each stock on its own. "}<button type="button" className="link" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Hide stocks" : "Show stocks"}</button></span></div>}
+      {(more && rest.length > 0 || open) && <div className="cap-more">
         {more && <div className="params">{rest.map((p) => <label key={p.key} className="field"><span>{p.label}</span><ParamInput p={p} name={`${c.label}: ${p.label}`} value={v[p.key]} disabled={locked} onChange={(x) => onChange(setAll(doc, c.key, p.key, x))} /></label>)}</div>}
-        {perStock && <div className="scroll" style={{ margin: 0, padding: 0 }}><table>
+        {open && <div className="scroll" style={{ margin: 0, padding: 0 }}><table className="mid">
           <thead><tr><th>Stock</th><th>On</th>{c.params.map((p) => <th key={p.key}>{p.label}{p.unit && `, ${p.unit}`}</th>)}</tr></thead>
           <tbody>{symbols.map((s) => {
             const e = effective(doc, s, c.key);

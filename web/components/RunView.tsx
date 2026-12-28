@@ -88,7 +88,7 @@ export function RunView({ ch, symbols, noPrices = false }: { ch: Channel; symbol
 
 function LogText({ m }: { m: LogItem }) {
   switch (m.t) {
-    case "trade": return <span><b>{m.r.symbol}</b> <span className={tone(m.r.net)}>{signed(m.r.net)}</span>. {m.r.exit_text}</span>;
+    case "trade": return <span><b className={tone(m.r.net)}>{m.r.symbol}</b> {m.r.exit_text}</span>;
     case "decision": return m.r.decision.action === "SKIP"
       ? <span><b>{m.r.symbol}</b> {(SETUPS[m.r.decision.setup] ?? m.r.decision.setup).toLowerCase()} skipped: {m.r.decision.why}</span>
       : <span>{m.r.decision.why}</span>;

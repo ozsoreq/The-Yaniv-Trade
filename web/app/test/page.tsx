@@ -1,0 +1,91 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useState } from "react";
+import { CapabilityEditor, changed } from "@/components/CapabilityEditor";
+import { Dialog, Failed, Icon, Loading, MadeUp, Seg } from "@/components/ui";
+import { api } from "@/lib/api";
+import { count, day, isMadeUp, signed, tone } from "@/lib/format";
+import { useAction, useData } from "@/lib/hooks";
+import type { Capabilities, RunRow, SettingsDoc, TestOptions } from "@/lib/types";
+
+type Kind = "replay" | "follow" | "compare";
+const SPEEDS: [string, string][] = [["1", "1×"], ["5", "5×"], ["15", "15×"], ["60", "60×"], ["0", "Maximum"]];
+
+export default function TestPage() {
+  const router = useRouter();
+  const { data: o, error } = useData<TestOptions>("/tests/options");
+  const { data: caps } = useData<Capabilities>("/capabilities");
+  const { data: runs, reload } = useData<RunRow[]>("/tests", 5000);
+  const [kind, setKind] = useState<Kind>("replay");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [speed, setSpeed] = useState("60");
+  const [symbols, setSymbols] = useState<string[]>([]);
+  const [money, setMoney] = useState("10000");
+  const [doubled, setDoubled] = useState(false);
+  const [a, setA] = useState<SettingsDoc | null>(null);
+  const [b, setB] = useState<SettingsDoc | null>(null);
+  const [editing, setEditing] = useState<"a" | "b" | null>(null);
+  const start = useAction();
+  const remove = useAction();
+  useEffect(() => { if (caps) { setA((x) => x ?? caps.doc); setB((x) => x ?? caps.doc); setSymbols((x) => (x.length ? x : caps.symbols)); } }, [caps]);
+  useEffect(() => { const d = o?.days.at(-1); if (d) { setFrom((x) => x || d); setTo((x) => x || d); } }, [o]);
+  const chosen = useMemo(() => o?.days.filter((d) => d >= from && d <= (to || from)) ?? [], [o, from, to]);
+  if (!o || !caps || !a || !b) return <Loading error={error} />;
+  const nA = changed(caps.doc, a, caps.meta, caps.symbols), nB = changed(caps.doc, b, caps.meta, caps.symbols);
+  const past = kind !== "follow";
+  const go = () => start.run(async () => {
+    const r = await api.post<{ id: string }>("/tests", {
+      kind, ...(past ? { from, to: to || from } : {}), speed: Number(speed), symbols, start_money: Number(money), double_costs: doubled, settings: a,
+      ...(kind === "compare" ? { variants: [{ label: "Setup A", settings: a }, { label: "Setup B", settings: b }] } : {}),
+    });
+    router.push(`/test/${r.id}`);
+  });
+  const why = past && !o.days.length ? "No stored prices yet. Download past prices with the command line first, or make up some with “yaniv demo”."
+    : past && !chosen.length ? "No stored prices on those days." : !past && !o.live_prices ? "Live prices are not arriving. This needs a funded tastytrade account and an open US market."
+    : !symbols.length ? "Choose at least one stock." : kind === "compare" && JSON.stringify(a) === JSON.stringify(b) ? "Both setups are the same. Change the checkboxes of one of them." : "";
+  const setup = (n: number, which: "a" | "b", label: string) => <div className="row between"><span>{label}: <span className="muted">{n ? `${count(n, "difference")} from your saved settings` : "same as your saved settings"}</span></span><button className="btn small" type="button" onClick={() => setEditing(which)}>Change checkboxes</button></div>;
+  return (
+    <>
+      <div className="head"><div><h1>Test</h1><p className="muted">The whole app with pretend money. No order ever leaves the system, and nothing here changes paper or live trading.</p></div></div>
+      {chosen.some((d) => isMadeUp(o.sources[d])) && past && <MadeUp />}
+      <div className="cols">
+        <form className="panel" onSubmit={(e) => { e.preventDefault(); if (!why) void go(); }}>
+          <div className="stack">
+            <Seg label="Kind of test" value={kind} onChange={setKind} options={[["replay", "Replay past days"], ["follow", "Follow today’s market"], ["compare", "Compare two setups"]]} />
+            {past && <div className="cols" style={{ gap: 14 }}>
+              <label className="field"><span>First day</span><input type="date" min={o.days[0]} max={o.days.at(-1)} value={from} onChange={(e) => { setFrom(e.target.value); if (e.target.value > to) setTo(e.target.value); }} /></label>
+              <label className="field"><span>Last day</span><input type="date" min={from} max={o.days.at(-1)} value={to} onChange={(e) => setTo(e.target.value)} /></label></div>}
+            {past && <p className="tiny">{chosen.length ? `${count(chosen.length, "stored trading day")} chosen. ` : ""}{o.days.length > 0 && `Prices are stored from ${day(o.days[0])} to ${day(o.days.at(-1)!)}.`}</p>}
+            {kind === "replay" && <div className="field"><span>Speed</span><Seg label="Speed" value={speed} onChange={setSpeed} options={SPEEDS} /></div>}
+            <div className="field"><span>Stocks</span><div className="chips">{caps.symbols.map((s) => <label key={s}><input type="checkbox" checked={symbols.includes(s)} onChange={(e) => setSymbols(e.target.checked ? caps.symbols.filter((x) => x === s || symbols.includes(x)) : symbols.filter((x) => x !== s))} />{s}</label>)}</div></div>
+            <div className="cols" style={{ gap: 14 }}>
+              <label className="field"><span>Pretend starting money, $</span><input type="number" min={500} max={1000000} step={500} required value={money} onChange={(e) => setMoney(e.target.value)} /></label>
+              <div className="field"><span>Trading costs</span><Seg label="Trading costs" value={doubled ? "2" : "1"} onChange={(v) => setDoubled(v === "2")} options={[["1", "Normal"], ["2", "Doubled"]]} /></div></div>
+            {kind === "compare" ? <>{setup(nA, "a", "Setup A")}{setup(nB, "b", "Setup B")}</> : setup(nA, "a", "Checkboxes")}
+          </div>
+          <Failed text={start.error} />
+          <div className="row"><button className="btn primary" disabled={!!why || start.busy}><Icon name="play" />Start test</button>{why && <span className="small muted" style={{ flex: 1 }}>{why}</span>}</div>
+        </form>
+        <section className="panel"><h2>Practice emergencies</h2><p className="muted">Start a replay, then press one of these on its page to watch the safety limits work. Gate 3 needs all nine to pass.</p>
+          <ul className="check-list">{o.drills.map((d) => { const s = o.drill_state[d.key]; return <li key={d.key}><Icon name={s ? (s.passed ? "ok" : "no") : "wait"} color={s ? (s.passed ? "var(--good-mark)" : "var(--bad-mark)") : "var(--ink-3)"} /><span>{d.label}{s && <span className="muted">, {s.passed ? "passed" : "failed"}</span>}<br /><span className="small muted">{d.expects}</span></span></li>; })}</ul></section>
+      </div>
+      <section className="panel"><h2>Earlier tests</h2><Failed text={remove.error} />
+        {!runs?.length ? <p className="muted">None yet.</p> : <div className="scroll"><table>
+          <thead><tr><th>Test</th><th>Status</th><th className="n">Trades</th><th className="n">After costs</th><th /></tr></thead>
+          <tbody>{runs.map((r) => {
+            const parts = r.summary ? [{ label: "", summary: r.summary }] : r.variants;
+            return <tr key={r.id}><td><Link href={`/test/${r.id}`}>{r.label}</Link><br /><span className="tiny">{new Date(`${r.created_at.slice(0, 19)}Z`).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}{isMadeUp(r.source) && ", made-up prices"}</span></td>
+              <td>{r.status[0].toUpperCase() + r.status.slice(1)}</td><td className="n">{parts.map((p) => <div key={p.label}>{p.summary.trades}</div>)}</td>
+              <td className="n">{parts.map((p) => <div key={p.label}>{p.label && <span className="muted">{p.label} </span>}<span className={`strong ${tone(p.summary.net)}`}>{signed(p.summary.net)}</span></div>)}</td>
+              <td className="n">{r.status !== "running" && <button className="link small" disabled={remove.busy} onClick={() => void remove.run(async () => { await api.del(`/tests/${r.id}`); await reload(); })}>Delete</button>}</td></tr>;
+          })}</tbody></table></div>}</section>
+      {editing && <Dialog big title={`${kind === "compare" ? (editing === "a" ? "Setup A" : "Setup B") : "Checkboxes for this test"}`} onClose={() => setEditing(null)}>
+        <p className="muted">Changes here belong to this test only.</p>
+        <button type="button" className="link" onClick={() => (editing === "a" ? setA : setB)(caps.doc)}>Start again from the saved settings</button>
+        <CapabilityEditor doc={editing === "a" ? a : b} onChange={editing === "a" ? setA : setB} meta={caps.meta} symbols={caps.symbols} /></Dialog>}
+    </>
+  );
+}

@@ -1,0 +1,152 @@
+"use client";
+
+import Link from "next/link";
+import { use, useEffect, useMemo, useState } from "react";
+import { Changes } from "@/components/Changes";
+import { Expenses } from "@/components/Expenses";
+import { RunView } from "@/components/RunView";
+import { useStatus, useTestBar } from "@/components/Shell";
+import { TradeTable } from "@/components/Trades";
+import { DayBars } from "@/components/charts";
+import { Dialog, Failed, Icon, Loading, MadeUp, Notice, Pass, Seg, Stat } from "@/components/ui";
+import { api } from "@/lib/api";
+import { count, day, isMadeUp, num, ny, pct, signed, tone, usd } from "@/lib/format";
+import { useAction, useData } from "@/lib/hooks";
+import { useChannel } from "@/lib/socket";
+import type { Change, DrillResult, Run, RunPart, TestOptions } from "@/lib/types";
+
+const SPEEDS: [string, string][] = [["1", "1×"], ["5", "5×"], ["15", "15×"], ["60", "60×"], ["0", "Max"]];
+const POSTS = (id: string, cmd: object) => api.post(`/tests/${id}/command`, cmd);
+
+export default function TestRun({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = use(params);
+  const { data: run, error, reload } = useData<Run>(`/tests/${encodeURIComponent(id)}`);
+  const ch = useChannel(run?.running ? `test:${id}` : null);
+  useEffect(() => { if (ch.over || ch.gone) void reload(); }, [ch.over, ch.gone, reload]);
+  const live = !!run?.running && !ch.over;
+  const profit = live ? ch.view?.pnl ?? null : run?.result?.summary?.net ?? null;
+  const killed = !!ch.view?.killed;
+  const bar = useMemo(() => ({ profit, killed, running: live && run?.kind !== "compare", kill: () => POSTS(id, { cmd: "kill" }), rearm: () => POSTS(id, { cmd: "rearm" }) }), [profit, killed, live, run?.kind, id]);
+  useTestBar(run ? bar : null);
+  if (!run) return <Loading error={error} />;
+  return (
+    <>
+      <div className="head"><div><p className="small"><Link href="/test">Test</Link></p><h1>{run.label}</h1>
+        <p className="muted">{usd(run.config.start_money, 0)} pretend money, {run.config.stress > 1 ? "doubled" : "normal"} costs, {run.config.symbols.length === 10 ? "all ten stocks" : run.config.symbols.join(", ")}</p></div></div>
+      <Notice kind="test"><b>TEST.</b> Pretend money and pretend orders. Nothing here reaches the broker.</Notice>
+      {isMadeUp(run.source) && <MadeUp />}
+      {run.config.seen_in_tuning && <Notice kind="warn">The signal weights were fitted on some of these days, so the result looks better than it should.</Notice>}
+      {live ? <Running run={run} ch={ch} /> : <Finished run={run} />}
+    </>
+  );
+}
+
+function Running({ run, ch }: { run: Run; ch: ReturnType<typeof useChannel> }) {
+  const { error, run: act } = useAction();
+  const { data: o } = useData<TestOptions>("/tests/options");
+  const send = (cmd: object) => void act(() => POSTS(run.id, cmd));
+  const [speed, setSpeed] = useState<string | null>(null);
+  useEffect(() => { setSpeed(null); }, [ch.speed]);
+  if (run.kind === "compare") return <section className="panel"><div className="empty" role="status"><h2>Comparing</h2><p>{ch.progress?.done ? `${ch.progress.done} of ${ch.progress.total} days done. ${run.config.variants.map((v, i) => `${v.label}: ${signed(ch.progress?.nets?.[i] ?? 0)}`).join(", ")}` : "Reading the first day…"}</p><button className="btn" onClick={() => send({ cmd: "stop" })}>Stop</button></div></section>;
+  const v = ch.view, d = ch.day;
+  const done = v && d ? Math.min(100, ((v.ts - d.open_ts) / (d.close_ts - d.open_ts)) * 100) : 0;
+  return (
+    <>
+      <section className="panel">
+        <div className="row between">
+          <div className="row">
+            {run.kind === "replay" && <><button className="btn" onClick={() => send({ cmd: ch.paused ? "resume" : "pause" })}><Icon name={ch.paused ? "play" : "pause"} />{ch.paused ? "Continue" : "Pause"}</button>
+              <Seg label="Speed" value={speed ?? String(ch.speed)} onChange={(s) => { setSpeed(s); send({ cmd: "speed", value: Number(s) }); }} options={SPEEDS} /></>}
+            <button className="btn" onClick={() => send({ cmd: "stop" })}>End test and show results</button>
+          </div>
+          <span className="muted">{d && v ? <>{day(d.day)}, <b style={{ color: "var(--ink)" }}>{ny(v.ts)}</b> New York, {num(done)}% of the day</> : ch.progress?.text ?? "Starting…"}</span>
+        </div>
+        <details><summary className="strong" style={{ cursor: "pointer" }}>Practice emergencies</summary>
+          <div className="stack" style={{ marginTop: 12 }}><div className="row">{o?.drills.map((x) => <button key={x.key} className="btn small" title={x.expects} disabled={!v || !!ch.drill || !!ch.paused} onClick={() => send({ cmd: "drill", key: x.key })}>{x.label}</button>)}</div>
+            <p className="small muted">{ch.drill ? `Running: ${ch.drill}. The result appears under “What happened”.` : "Each one takes seconds to a few minutes of market time. At 1× that is real time."}</p></div></details>
+        <Failed text={error} />
+      </section>
+      {v?.halted && !v.killed && <Notice kind="bad">Trading has stopped for this day: {v.halted}.</Notice>}
+      {v?.crashed && <Notice kind="bad">The test engine has crashed on purpose. The broker still holds the stop loss.</Notice>}
+      {v && v.feed_silent_s >= 2 && <Notice kind="bad">No prices for {v.feed_silent_s} seconds. No new trades until they return.</Notice>}
+      {v && !v.db_ok && <Notice kind="bad">The test database is down. No new trades until it is back.</Notice>}
+      <RunView ch={ch} symbols={run.config.symbols} noPrices={ch.speed === 0} />
+    </>
+  );
+}
+
+type Tab = "overview" | "trades" | "skipped" | "expenses";
+function Finished({ run }: { run: Run }) {
+  const { status } = useStatus();
+  const [tab, setTab] = useState<Tab>("overview");
+  const [variant, setVariant] = useState(0);
+  const [copying, setCopying] = useState(false);
+  const parts = run.result?.variants ?? (run.result?.summary ? [run.result as RunPart] : []);
+  if (!parts.length) return <Notice kind="bad">{run.result?.error ?? "This test ended before it had any results."}</Notice>;
+  const p = parts[variant] ?? parts[0];
+  const two = parts.length > 1;
+  return (
+    <>
+      {run.status === "stopped" && <Notice>This test was stopped early, so the last day is not complete.</Notice>}
+      {two && <Compare parts={parts} />}
+      <div className="row between">
+        <div className="row">{two && <Seg label="Setup" value={String(variant)} onChange={(v) => setVariant(Number(v))} options={parts.map((x, i) => [String(i), x.label ?? `Setup ${i + 1}`])} />}
+          <Seg label="Part of the result" value={tab} onChange={setTab} options={[["overview", "Overview"], ["trades", `Trades (${p.trades.length})`], ["skipped", "Skipped signals"], ["expenses", "Expenses"]]} /></div>
+        <button className="btn" onClick={() => setCopying(true)}>Copy settings to {status?.mode ?? "paper"}…</button>
+      </div>
+      {tab === "overview" && <Overview p={p} drills={run.result?.drills} two={two} />}
+      {tab === "trades" && <section className="panel"><h2>Trades</h2><TradeTable trades={p.trades} dates={p.days.length > 1} /></section>}
+      {tab === "skipped" && <section className="panel"><div className="panel-head"><h2>Signals that were skipped, and why</h2><span className="muted">{num(p.skipped.reduce((n, s) => n + s.count, 0))} in total</span></div>
+        {p.skipped.length ? <table><thead><tr><th>Reason</th><th className="n">Times</th></tr></thead><tbody>{p.skipped.map((s) => <tr key={s.why}><td>{s.why[0].toUpperCase() + s.why.slice(1)}</td><td className="n">{num(s.count)}</td></tr>)}</tbody></table> : <p className="muted">None were skipped.</p>}</section>}
+      {tab === "expenses" && <Expenses id={run.id} variant={two ? variant : undefined} key={variant} />}
+      {copying && <CopyDialog id={run.id} variant={two ? variant : undefined} label={two ? p.label ?? "" : "this test"} onClose={() => setCopying(false)} />}
+    </>
+  );
+}
+
+function Overview({ p, drills, two }: { p: RunPart; drills?: DrillResult[]; two: boolean }) {
+  const s = p.summary;
+  return (
+    <>
+      {!two && <section className="panel"><dl className="stats">
+        <Stat label="Profit after costs" value={signed(s.net)} tone={tone(s.net)} note={`${pct((s.net / s.start_money) * 100, 2)} of the money`} /><Stat label="Trades" value={num(s.trades)} note={count(s.days, "day")} /><Stat label="Won" value={s.win_rate === null ? "–" : pct(s.win_rate * 100, 0)} />
+        <Stat label="Largest drop" value={usd(s.largest_drop)} note={pct(s.largest_drop_pct, 2)} /><Stat label="Total costs" value={usd(s.cost)} note={`${signed(s.gross)} before costs`} /></dl>
+        {p.practice_trades > 0 && <p className="tiny">{count(p.practice_trades, "practice trade")} from the emergencies {p.practice_trades === 1 ? "is" : "are"} not counted.</p>}</section>}
+      {drills && drills.length > 0 && <section className="panel"><h2>Practice emergencies</h2><ul className="check-list">{drills.map((d, i) => <li key={i}><Pass ok={d.ran ? d.passed : null} /><span><b>{d.label}.</b> {d.text}</span></li>)}</ul></section>}
+      {p.days.length > 1 && <section className="panel"><h2>Profit after costs by day</h2><DayBars days={p.days} /></section>}
+      <section className="panel"><h2>Days</h2><div className="scroll"><table><thead><tr><th>Day</th><th className="n">Trades</th><th className="n">After costs</th><th>Stopped early</th></tr></thead>
+        <tbody>{p.days.map((d) => <tr key={d.day}><td>{day(d.day)}</td><td className="n">{d.trades}</td><td className={`n strong ${tone(d.net)}`}>{signed(d.net)}</td><td>{d.halted ? d.halted[0].toUpperCase() + d.halted.slice(1) : "No"}</td></tr>)}</tbody></table></div></section>
+    </>
+  );
+}
+
+function Compare({ parts }: { parts: RunPart[] }) {
+  const rows: [string, (p: RunPart) => string, ((p: RunPart) => string)?][] = [
+    ["Profit after costs", (p) => signed(p.summary.net), (p) => tone(p.summary.net)], ["Before costs", (p) => signed(p.summary.gross)], ["Total costs", (p) => usd(p.summary.cost)], ["Trades", (p) => num(p.summary.trades)],
+    ["Won", (p) => (p.summary.win_rate === null ? "–" : pct(p.summary.win_rate * 100, 0))], ["Largest drop", (p) => usd(p.summary.largest_drop)],
+  ];
+  const few = parts.some((p) => p.summary.trades < 100);
+  return <section className="panel"><h2>Side by side</h2><table><thead><tr><th />{parts.map((p) => <th key={p.label} className="n">{p.label}</th>)}</tr></thead>
+    <tbody>{rows.map(([k, f, c]) => <tr key={k}><td>{k}</td>{parts.map((p) => <td key={p.label} className={`n strong ${c?.(p) ?? ""}`}>{f(p)}</td>)}</tr>)}</tbody></table>
+    {few && <p className="small muted">With fewer than 100 trades each, a difference like this can easily be luck.</p>}</section>;
+}
+
+function CopyDialog({ id, variant, label, onClose }: { id: string; variant?: number; label: string; onClose: () => void }) {
+  const { status } = useStatus();
+  const q = variant === undefined ? "" : `?variant=${variant}`;
+  const { data, error } = useData<{ changes: Change[] }>(`/tests/${id}/copy${q}`);
+  const { busy, error: failed, run } = useAction();
+  const [typed, setTyped] = useState("");
+  const [done, setDone] = useState(false);
+  const mode = status?.mode ?? "paper";
+  const stopOff = data?.changes.some((c) => c.capability === "Stop loss" && c.to === "off") && mode === "live";
+  return (
+    <Dialog title={`Copy the settings of ${label} to ${mode}`} onClose={onClose}>
+      {!data ? <Loading error={error} /> : done ? <Notice>Copied. New trades use these settings from now on.</Notice> : !data.changes.length ? <p>These are already your saved settings. There is nothing to copy.</p> : <>
+        <p>This changes {count(data.changes.length, "setting")} that {mode === "live" ? <b>real trades</b> : "paper trades"} will use. Open trades keep their rules.</p><Changes list={data.changes} />
+        {stopOff && <label className="field"><span>This turns off a stop loss. Type NO STOP LOSS to confirm</span><input type="text" value={typed} onChange={(e) => setTyped(e.target.value)} /></label>}
+        <Failed text={failed} />
+        <div className="row end"><button className={`btn ${mode === "live" ? "danger" : "primary"}`} disabled={busy} onClick={() => void run(async () => { await api.post(`/tests/${id}/copy`, { variant: variant ?? null, confirm: typed }); setDone(true); })}>Copy to {mode}</button></div></>}
+    </Dialog>
+  );
+}
