@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -10,8 +11,9 @@ import sys
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 from ..capabilities import SettingsError, settings_hash, validate
@@ -32,6 +34,17 @@ HISTORY = 1800  # seconds of graph kept for someone who opens the page mid-run
 SAFE_ENV = ("PATH", "PYTHONPATH", "HOME", "LANG", "LC_ALL", "TZ", "SYSTEMROOT", "VIRTUAL_ENV")
 
 Publish = Callable[[str, dict], None]
+
+
+def give_way(pid: int) -> None:
+    """Let the engine go before this process: for the processor, and when the server runs out of memory."""
+    with contextlib.suppress(OSError, AttributeError):  # only Linux has all of this
+        Path(f"/proc/{pid}/oom_score_adj").write_text("800")
+        os.setpriority(os.PRIO_PROCESS, pid, max(5, os.getpriority(os.PRIO_PROCESS, pid)))
+
+
+async def _nothing() -> None:
+    pass
 
 
 class RunError(ValueError):
@@ -62,6 +75,7 @@ class RunManager:
         self.active: dict[str, Run] = {}
         self.live_source = "tastytrade"  # where the prices of today come from
         self.trained: Callable[[], dict[str, Any] | None] = lambda: None  # the newest training behind the risk modes
+        self.make_room: Callable[[], Awaitable[None]] = _nothing  # stops learning, which would fight with a test for memory
         self._starting = 0  # places taken by tests that are being prepared
         self._tasks: set[asyncio.Task] = set()
 
@@ -134,6 +148,7 @@ class RunManager:
             raise RunError("Two tests are already running. Stop one first.")
         self._starting += 1
         try:
+            await self.make_room()
             return await self._start(req, live_day, profiles)
         finally:
             self._starting -= 1
@@ -151,6 +166,7 @@ class RunManager:
             sys.executable, "-m", "yaniv.testlab.worker", stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             env={k: os.environ[k] for k in SAFE_ENV if k in os.environ}, limit=64 * 1024 * 1024,
         )
+        give_way(proc.pid)
         run = Run(run_id, cfg, proc)
         label = str(req.get("label") or "")[:80] or _label(cfg)
         try:
@@ -217,7 +233,7 @@ class RunManager:
         except Exception:
             log.exception("test %s: relay failed", run.id)
         finally:
-            status, result = (final["status"], final["result"]) if final else ("failed", {"error": "The test process stopped unexpectedly."})
+            status, result = (final["status"], final["result"]) if final else ("failed", {"error": "The test stopped unexpectedly. If it happens again, test fewer days at a time."})
             try:
                 await asyncio.to_thread(self.repo.finish_run, run.id, status, result)
                 await asyncio.to_thread(self._remember_drills, run, result)
@@ -237,7 +253,7 @@ class RunManager:
 
     def busy(self) -> bool:
         """A test that somebody paused and forgot does not keep the server awake for ever."""
-        return any(r.paused_at is None or time.monotonic() - r.paused_at < FORGOTTEN_S for r in self.active.values())
+        return self._starting > 0 or any(r.paused_at is None or time.monotonic() - r.paused_at < FORGOTTEN_S for r in self.active.values())
 
     def frame(self, ts: int, secs: dict[str, Sec], warm: bool = False, only: str | None = None) -> None:
         """Pass one live second to every follow run, or to one of them."""

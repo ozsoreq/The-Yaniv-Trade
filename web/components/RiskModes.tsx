@@ -12,6 +12,7 @@ type Found = { facts: { label: string; value: string }[]; learned: Result; check
 type Span = { from: string; to: string; days: number };
 export type RiskModes = {
   running: boolean; error: string | null; waits_for: { stored?: number; needs?: number } | null; step?: string; done?: number; total?: number; minutes_left?: number;
+  /** A test is running, and the training waits for it. */ test_first?: boolean;
   current: RiskMode; used_set: number | null; /** Chosen before the training is done. An engine from before this existed does not send it. */ next?: "low" | "high" | null;
   set: { version: number; learn: Span; check: Span; source: string; goal: number; examples: number; modes: Record<"low" | "high", Found> } | null;
 };
@@ -89,9 +90,10 @@ function Training({ m }: { m: RiskModes }) {
   if (m.running) return (
     <section className="panel" role="status"><div className="panel-head"><h2>Training the model <AboutModel /></h2>{!!m.total && <span className="tag">{Math.floor((m.done! / m.total) * 100)}%</span>}</div>
       {!!m.total && <Progress label="Training" done={m.done! / m.total} />}
-      <p className="muted">{m.step ?? "Getting ready"}.{m.minutes_left ? ` About ${m.minutes_left < 90 ? count(m.minutes_left, "minute") : `${num(m.minutes_left / 60, 1)} hours`} to go.` : ""} You can close this page. It pauses while Mock or Live is trading, and goes on where it stopped.</p></section>
+      <p className="muted">{m.step ?? "Getting ready"}.{m.minutes_left ? ` About ${m.minutes_left < 90 ? count(m.minutes_left, "minute") : `${num(m.minutes_left / 60, 1)} hours`} to go.` : ""} You can close this page. It pauses while a test runs or Mock or Live is trading, and goes on where it stopped.</p></section>
   );
   if (m.error) return <Notice kind="warn">{m.error}</Notice>;
   if (m.set) return null;
+  if (m.test_first && !m.waits_for) return <Notice>The training is paused while a test runs. It goes on by itself right after it, from where it stopped.</Notice>;
   return <Notice>{m.waits_for?.needs ? `The first training starts by itself when ${m.waits_for.needs} days of prices are stored. There are ${m.waits_for.stored} now.` : "The first training starts in a moment."}</Notice>;
 }

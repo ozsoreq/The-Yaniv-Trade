@@ -583,7 +583,7 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
 
     @app.get("/modes")
     def get_modes(_: Who = me) -> dict:
-        return engine.modes.view()
+        return {**engine.modes.view(), "test_first": engine.runs.busy()}
 
     @app.post("/modes/{mode}")
     def use_mode(mode: Literal["low", "high"], body: RiskModeIn, who: Who = me) -> dict:

@@ -24,6 +24,7 @@ from .config import Config
 from .feed.alpaca import PER_MINUTE, AlpacaHistory
 from .market.profiles import MIN_DAYS
 from .store.files import R2, BarStore
+from .testlab.manager import give_way
 from .universe import ALL_SYMBOLS
 
 log = logging.getLogger(__name__)
@@ -98,6 +99,7 @@ class History:
         try:
             self._proc = p = await asyncio.create_subprocess_exec(
                 *self.command, today.isoformat(), *(d.isoformat() for d in todo), stdout=asyncio.subprocess.PIPE)
+            give_way(p.pid)
             assert p.stdout is not None
             async for line in p.stdout:
                 said = json.loads(line)

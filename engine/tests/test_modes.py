@@ -351,3 +351,40 @@ def test_an_update_of_other_parts_does_not_throw_a_training_away():
     used = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
     assert len(used) > 20 and not [f for f in used for u in st.UNUSED if st.Path(f).is_relative_to(st.HERE / u)]
     assert all((st.HERE / u).exists() for u in st.UNUSED)
+
+
+async def test_learning_stops_for_a_test_and_waits_until_it_is_over(app, monkeypatch):
+    """A test next to the training filled the memory of the server and stopped the engine."""
+    e = app.state.engine
+    monkeypatch.setattr(e.modes, "waits_for", lambda: None)
+    began: list = []
+    monkeypatch.setattr(e.modes, "start", lambda: began.append(1))
+    slept: list = []
+
+    async def pause():
+        slept.append(e.runs.busy())
+    monkeypatch.setattr(e.modes, "pause", pause)
+
+    async def start(*a):
+        assert slept == [True], "it stops before the test takes memory"
+        await e._background(DAY)
+        assert not began
+        return "x"
+    monkeypatch.setattr(e.runs, "_start", start)
+    await e.runs.start({"kind": "replay"})
+    assert not e.runs.busy()
+    await e._background(DAY)
+    assert began == [1]
+
+
+async def test_helpers_go_before_the_engine_when_memory_runs_out():
+    import asyncio
+    from pathlib import Path
+
+    from yaniv.testlab.manager import give_way
+    p = await asyncio.create_subprocess_exec("sleep", "5")
+    give_way(p.pid)
+    assert Path(f"/proc/{p.pid}/oom_score_adj").read_text().strip() == "800" and Path("/proc/self/oom_score_adj").read_text().strip() != "800"
+    p.kill()
+    await p.wait()
+    give_way(p.pid)  # already gone

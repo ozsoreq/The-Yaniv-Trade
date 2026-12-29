@@ -22,7 +22,7 @@ from typing import Any
 
 from .store.files import BarStore
 from .store.repo import Repo
-from .testlab.manager import SAFE_ENV
+from .testlab.manager import SAFE_ENV, give_way
 
 log = logging.getLogger(__name__)
 RETRY_S = 1800
@@ -121,6 +121,7 @@ class Study:
             self._proc = p = await asyncio.create_subprocess_exec(
                 *self.command, str(self.folder), stdout=asyncio.subprocess.PIPE, limit=16 * 1024 * 1024,
                 env={k: os.environ[k] for k in SAFE_ENV if k in os.environ})
+            give_way(p.pid)
             assert p.stdout is not None
             async for line in p.stdout:
                 m = json.loads(line)

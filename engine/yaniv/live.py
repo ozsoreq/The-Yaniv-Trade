@@ -85,6 +85,7 @@ class LiveEngine:
         self.coach = Coach(repo, store, self._coach_done)
         self.modes = Modes(repo, store, self._modes_done)
         self.runs.trained = self.modes.latest
+        self.runs.make_room = self._rest
         self.tasty = TastyClient(cfg.tasty_secret, cfg.tasty_refresh) if cfg.has_broker else None
         # Without a broker, Mock runs on Alpaca's free prices, and then the engine's clock is as late as they are
         self.delay_s = 0 if feed_factory or self.tasty or not cfg.has_alpaca else DELAY_S
@@ -141,9 +142,7 @@ class LiveEngine:
                     s = session(today)
                     if s.open_ts - EARLY_S <= now < s.close_ts and self._can_run():
                         self.problem = None
-                        await self.history.pause()
-                        await self.coach.pause()
-                        await self.modes.pause()
+                        await self._rest()
                         await self._session(s)
                         continue
                 await self._jobs(today, now)
@@ -507,9 +506,7 @@ class LiveEngine:
         if in_session:
             return
         if await asyncio.to_thread(self.repo.get, "jobs_after_close") != last.isoformat():
-            await self.history.pause()
-            await self.coach.pause()
-            await self.modes.pause()
+            await self._rest()
             self.job = "Daily refresh"
             try:
                 await after_close(self, last)
@@ -517,9 +514,18 @@ class LiveEngine:
                 await asyncio.to_thread(self.repo.set, "jobs_after_close", last.isoformat())
                 self.job = None
 
+    async def _rest(self) -> None:
+        """Stop everything that can go on later."""
+        await self.history.pause()
+        await self.coach.pause()
+        await self.modes.pause()
+
     async def _background(self, today: date) -> None:
         """Learning and past prices share a small server, so only one of them works at a time: first the model behind
-        the risk modes, then the last months of prices, then the coach, and with the time that is left the older days."""
+        the risk modes, then the last months of prices, then the coach, and with the time that is left the older days.
+        None of it runs next to a test: together they can fill the memory of the server and stop the engine."""
+        if self.runs.busy():
+            return
         if self.modes.active:
             return
         if self.modes.next and (said := await asyncio.to_thread(self._start_chosen)):
@@ -528,7 +534,7 @@ class LiveEngine:
             if await asyncio.to_thread(self.coach.outdated):
                 await self.coach.pause()
             return
-        if await self.modes.due():
+        if await self.modes.due() and not self.runs.busy():
             await self.history.pause()
             self.modes.start()
             return
@@ -537,7 +543,7 @@ class LiveEngine:
         await self.history.keep_up(today)
         if self.history.active and not self.history.older:
             return
-        if await self.coach.due():
+        if await self.coach.due() and not self.runs.busy():
             await self.history.pause()
             self.coach.start()
         else:

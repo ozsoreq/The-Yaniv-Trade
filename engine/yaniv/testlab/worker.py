@@ -199,6 +199,7 @@ class Worker:
         cash, killed = float(self.cfg["start_money"]), False
         for day in map(date.fromisoformat, self.cfg["days"]):
             send("progress", text=f"Loading {day}")
+            bars = lab = tr = self.lab = None  # two days at once would take twice the memory
             bars = list(self.store.load(day).items())
             lab = self.lab = self._lab(day, cash, self.store.profiles_before(day))
             self.hist, self.hist_from = {}, 0
@@ -262,6 +263,7 @@ class Worker:
         results: list[list[DayResult]] = [[] for _ in variants]
         try:
             for n, day in enumerate(days):
+                bars = None  # two days at once would take twice the memory
                 bars, profiles = self.store.load(day), self.store.profiles_before(day)
                 for i, v in enumerate(variants):
                     r = run_day(day, bars, profiles, v["settings"], self.cfg["instructions"], weights[i], self.fees, self.events,
