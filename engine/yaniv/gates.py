@@ -88,10 +88,12 @@ def _missing(repo: Repo) -> str | None:
     return None
 
 
-def lineage(repo: Repo, settings: dict, instructions: dict, train_days: int) -> str | None:
-    """The passed gate 2 that weights fitted this way descend from: same settings, same way of learning."""
+def lineage(repo: Repo, settings: dict, instructions: dict, train_days: int, model: str) -> str | None:
+    """The passed gate 2 that weights fitted this way descend from: same settings, same way of learning, same kind of model."""
     s = _entry(repo, 2).get("setup") if passed(repo, 2) else None
-    return s["id"] if s and s["trading"] == trading_id(settings, instructions) and s["train_days"] == train_days else None
+    if not s or s.get("model", "ridge") != model or s["train_days"] != train_days:
+        return None
+    return s["id"] if s["trading"] == trading_id(settings, instructions) else None
 
 
 def setup_problem(repo: Repo) -> str | None:

@@ -18,7 +18,7 @@ from typing import Any
 from ..costs import TRADING_DAYS_PER_MONTH, FeeTable
 from ..market.events import CalendarEvent
 from ..store.files import BarStore
-from ..strategy.fit import Sample, collect_day, fit
+from ..strategy.fit import Sample, collect_day, fit_like
 from ..strategy.model import Weights
 from ..thresholds import (
     GATE_TRADES,
@@ -63,12 +63,12 @@ def process_pool(n: int | None = None) -> ProcessPoolExecutor:
 
 def walk_forward(store: BarStore, days: list[date], settings: dict, instructions: dict, fees: dict,
                  events: list[CalendarEvent], *, train: int = 120, step: int = 20, cash: float = 10_000.0,
-                 stresses: tuple[float, ...] = (1.0, 2.0), holdout: int = GATE_UNSEEN_DAYS,
+                 stresses: tuple[float, ...] = (1.0, 2.0), holdout: int = GATE_UNSEEN_DAYS, model: str = "ridge",
                  progress: Callable[[str], None] = lambda _: None) -> dict[float, list[DayResult]]:
     """Out-of-sample day results for each cost level.
 
     Weights are refitted every `step` days on the days before, but never on the last `holdout` days,
-    so those stay completely untouched. Each day starts from the same money. That keeps days
+    so those stay completely untouched. `model` is the kind that is fitted, the one that will trade. Each day starts from the same money. That keeps days
     independent, so they can run in parallel.
     """
     if len(days) <= train:
@@ -81,7 +81,7 @@ def walk_forward(store: BarStore, days: list[date], settings: dict, instructions
         plans = []
         for a in range(train, len(days), step):
             if a == train or a <= len(days) - holdout:
-                w = fit([x for d in days[a - train:a] for x in samples[d]])
+                w = fit_like(model, [x for d in days[a - train:a] for x in samples[d]])
             plans += [(d, w.table) for d in days[a:a + step]]
         for stress in stresses:
             progress(f"Trading {len(plans)} unseen days at {stress:g}× costs")
@@ -91,13 +91,13 @@ def walk_forward(store: BarStore, days: list[date], settings: dict, instructions
 
 
 def final_weights(store: BarStore, days: list[date], settings: dict, instructions: dict, events: list[CalendarEvent],
-                  train: int) -> tuple[Weights, date, date]:
+                  train: int, model: str = "ridge") -> tuple[Weights, date, date]:
     """The weights that go live: made like every other stretch of the test, on the newest `train` days."""
     job = Job(str(store.root), tuple(store.days()), settings, instructions, tuple(events))
     last = days[-train:]
     with process_pool() as pool:
         samples = pool.map(_collect, [job] * len(last), last, chunksize=2)
-        return fit([x for day in samples for x in day]), last[0], last[-1]
+        return fit_like(model, [x for day in samples for x in day]), last[0], last[-1]
 
 
 def evaluate_gate(results: dict[float, list[DayResult]], fees: dict, *, start_money: float, source: str,

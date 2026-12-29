@@ -130,6 +130,7 @@ def backtest(a, cfg: Config, gate: bool = False) -> None:
     from .backtest import walkforward
     from .capabilities import settings_hash, trading_id
     from .store.db import weights as weights_table
+    from .strategy.model import family
 
     repo, store = _open(cfg)
     days = [d for d in store.days() if (not a.start or d >= a.start) and (not a.end or d <= a.end)][5:]
@@ -147,14 +148,15 @@ def backtest(a, cfg: Config, gate: bool = False) -> None:
         repo.set("tuned_to", max(repo.get("tuned_to") or "", days[-1].isoformat()))
     tried = repo.get("combinations", [])
     # Another learning length, other days or other code is another try, just like another setting
-    key = settings_hash(trading_id(settings, ins), a.train, a.step, str(a.start), str(a.end), __version__)
+    model = family(repo.active_weights()[0].table)
+    key = settings_hash(trading_id(settings, ins), a.train, a.step, str(a.start), str(a.end), __version__, *([model] if model != "ridge" else []))
     if key not in tried:
         tried.append(key)
         repo.set("combinations", tried)
     fees = repo.fees()
     t0 = time.time()
     events = repo.events(days[0], days[-1])
-    res = walkforward.walk_forward(store, days, settings, ins, fees, events, train=a.train, step=a.step, cash=a.money, progress=print)
+    res = walkforward.walk_forward(store, days, settings, ins, fees, events, train=a.train, step=a.step, cash=a.money, model=model, progress=print)
     out = walkforward.evaluate_gate(res, fees, start_money=a.money, source=", ".join(sorted({store.source(d) for d in days})),
                                     combinations=len(tried), calendar=gates.calendar_gap(events, days[0], days[-1]))
     print(f"\n{len(res[1.0])} unseen days in {time.time() - t0:.0f} seconds. Weights were always fitted on earlier days only.")
@@ -164,10 +166,10 @@ def backtest(a, cfg: Config, gate: bool = False) -> None:
     for c in out["checks"]:
         print(f"  {'PASS' if c['ok'] else 'FAIL'}  {c['name']}: {c['detail']}")
     if gate:
-        setup = {"id": uuid.uuid4().hex[:12], "trading": trading_id(settings, ins), "settings_version": sv, "instructions_version": iv, "train_days": a.train}
+        setup = {"id": uuid.uuid4().hex[:12], "trading": trading_id(settings, ins), "settings_version": sv, "instructions_version": iv, "train_days": a.train, "model": model}
         if out["passed"]:
             print("\nFitting the final weights the same way, on the newest days")
-            w, first, last = walkforward.final_weights(store, days, settings, ins, events, a.train)
+            w, first, last = walkforward.final_weights(store, days, settings, ins, events, a.train, model)
         gates.record_past(repo, out, unseen, setup, "command line")
         repo.set("gate2_report", {k: v for k, v in out.items() if k != "checks"})
         if out["passed"]:

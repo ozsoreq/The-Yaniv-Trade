@@ -122,9 +122,26 @@ def fit(samples: Iterable[Sample], version: int = 0) -> Weights:
     return Weights(table, version)
 
 
+def fit_like(name: str, samples: Iterable[Sample]) -> Weights:
+    """Fit the kind of model that `model.family` names."""
+    if name == "trees":
+        from .trees import fit_trees
+
+        return fit_trees(samples)
+    return fit(samples)
+
+
+def predictions(samples: Iterable[Sample], weights: Weights) -> list[tuple[float, float]]:
+    """What the model expected and what happened."""
+    return [(weights.expected_bps(s.symbol, s.setup, s.x, 1.0), s.y) for s in samples if weights.has(s.symbol, s.setup)]
+
+
 def quality(samples: Iterable[Sample], weights: Weights) -> dict[str, float | int]:
     """How well weights predict samples they were not fitted on."""
-    pairs = [(weights.expected_bps(s.symbol, s.setup, s.x, 1.0), s.y) for s in samples if weights.has(s.symbol, s.setup)]
+    return agreement(predictions(samples, weights))
+
+
+def agreement(pairs: list[tuple[float, float]]) -> dict[str, float | int]:
     if len(pairs) < 10:
         return {"samples": len(pairs), "correlation": 0.0}
     p, y = np.array(pairs).T

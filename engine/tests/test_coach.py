@@ -3,6 +3,7 @@
 import asyncio
 import json
 import random
+import subprocess
 import sys
 from datetime import date
 
@@ -23,7 +24,8 @@ from yaniv.store import db
 from yaniv.store.files import BarStore
 from yaniv.store.repo import Repo
 from yaniv.strategy.fit import Sample
-from yaniv.strategy.model import FEATURES, Weights
+from yaniv.strategy.model import FEATURES, Weights, family
+from yaniv.strategy.trees import fit_trees
 from yaniv.universe import SYMBOLS, default_instructions
 
 DAYS = trading_days(date(2026, 8, 3), date(2026, 12, 4))[:85]
@@ -38,7 +40,8 @@ def job(**kw):
 
 
 def study(tmp_path, monkeypatch, pays, j=None, seen=None):
-    """A search over a pretend market: `pays(day, symbol, settings, fitted, rng)` is what one trade makes."""
+    """A search over a pretend market: `pays(day, symbol, settings, model, rng)` is what one trade makes. The model is
+    "start" (what was in use), "ridge" or "trees"."""
     j = j or job()
     start = j["weights"]["table"]
 
@@ -48,7 +51,7 @@ def study(tmp_path, monkeypatch, pays, j=None, seen=None):
         out = []
         for s in SYMBOLS:
             for i in range(2):
-                net = pays(day, s, settings, weights.table != start, random.Random(f"{day}{s}{i}"))
+                net = pays(day, s, settings, "start" if weights.table == start else family(weights.table), random.Random(f"{day}{s}{i}"))
                 out.append({"symbol": s, "net": net, "gross": net + 1, "cost": 1.0})
         return DayResult(day, cash, cash, out, {})
 
@@ -72,7 +75,7 @@ def stop(settings, s):
 
 def test_a_real_advantage_is_found_and_only_allowed_settings_move(tmp_path, monkeypatch):
     base = default_settings()
-    r = study(tmp_path, monkeypatch, lambda d, s, x, w, rng: rng.gauss(0, 3) + 6 * (stop(x, s) / stop(base, s) - 1) + 1)
+    r = study(tmp_path, monkeypatch, lambda d, s, x, m, rng: rng.gauss(0, 3) + 6 * (stop(x, s) / stop(base, s) - 1) + 1)
     assert r["better"] and r["why"] is None and r["score"] >= 2
     assert all(stop(r["settings"], s) > stop(base, s) for s in SYMBOLS)
     changed = {(c.key, p) for c in BY_KEY.values() for s in SYMBOLS for p, v in effective(r["settings"], s, c.key).items() if v != effective(base, s, c.key)[p]}
@@ -83,26 +86,26 @@ def test_a_real_advantage_is_found_and_only_allowed_settings_move(tmp_path, monk
 @pytest.mark.parametrize("seed", range(6))
 def test_luck_alone_is_almost_never_enough(tmp_path, monkeypatch, seed):
     """Every setup makes the same on average. The best of the old days must not hold on the new ones."""
-    r = study(tmp_path, monkeypatch, lambda d, s, x, w, rng: random.Random(f"{seed}{rng.random()}{cs.settings_hash(x, w)}").gauss(0, 5))
+    r = study(tmp_path, monkeypatch, lambda d, s, x, m, rng: random.Random(f"{seed}{rng.random()}{cs.settings_hash(x, m)}").gauss(0, 5))
     assert not r["better"] and r["why"]
 
 
 def test_what_only_worked_on_the_old_days_is_refused(tmp_path, monkeypatch):
     base, first = default_settings(), DAYS[-20]
-    r = study(tmp_path, monkeypatch, lambda d, s, x, w, rng: rng.gauss(9, 1) + (4 if d < first else -4) * (stop(x, s) / stop(base, s) - 1))
+    r = study(tmp_path, monkeypatch, lambda d, s, x, m, rng: rng.gauss(9, 1) + (4 if d < first else -4) * (stop(x, s) / stop(base, s) - 1))
     assert r["changes"] and not r["better"] and "luck" in r["why"]
 
 
 def test_losing_less_is_not_enough(tmp_path, monkeypatch):
     base = default_settings()
-    r = study(tmp_path, monkeypatch, lambda d, s, x, w, rng: rng.gauss(-9, 1) + 4 * (stop(x, s) / stop(base, s) - 1))
+    r = study(tmp_path, monkeypatch, lambda d, s, x, m, rng: rng.gauss(-9, 1) + 4 * (stop(x, s) / stop(base, s) - 1))
     assert not r["better"] and "lost money" in r["why"]
 
 
 def test_the_newest_days_are_replayed_once_with_one_candidate(tmp_path, monkeypatch):
     seen: list = []
     base = default_settings()
-    study(tmp_path, monkeypatch, lambda d, s, x, w, rng: rng.gauss(1, 1) + 4 * (stop(x, s) / stop(base, s) - 1), seen=seen)
+    study(tmp_path, monkeypatch, lambda d, s, x, m, rng: rng.gauss(1, 1) + 4 * (stop(x, s) / stop(base, s) - 1), seen=seen)
     late = [i for i, (d, _) in enumerate(seen) if d >= DAYS[-20]]
     assert late == list(range(len(seen) - 40, len(seen))), "the check comes last, after all choices"
     assert len({k for d, k in seen if d >= DAYS[-20]}) == 2 and len({k for _, k in seen}) > 8
@@ -111,7 +114,7 @@ def test_the_newest_days_are_replayed_once_with_one_candidate(tmp_path, monkeypa
 def test_one_stock_gets_its_own_setting_only_on_strong_evidence(tmp_path, monkeypatch):
     base = default_settings()
 
-    def pays(d, s, x, w, rng):
+    def pays(d, s, x, m, rng):
         turn = stop(x, s) / stop(base, s) - 1
         return rng.gauss(2, 1) + (-5 if s == "NVDA" else 2) * turn * (1 + rng.gauss(0, 0.5))
     r = study(tmp_path, monkeypatch, pays)
@@ -131,7 +134,7 @@ def test_weights_never_judge_a_day_they_were_fitted_on():
 def test_a_stopped_search_goes_on_and_ends_the_same(tmp_path, monkeypatch):
     base = default_settings()
 
-    def pays(d, s, x, w, rng):
+    def pays(d, s, x, m, rng):
         return rng.gauss(1, 1) + 4 * (stop(x, s) / stop(base, s) - 1)
     calls: list = []
     (tmp_path / "a").mkdir()
@@ -151,6 +154,72 @@ def test_a_stopped_search_goes_on_and_ends_the_same(tmp_path, monkeypatch):
     rest: list = []
     assert study(tmp_path / "b", monkeypatch, pays, seen=rest) == whole
     assert 0 < len(rest) <= len(calls) - 440
+
+
+# -- the two kinds of models ---------------------------------------------------------------------------------
+
+
+def table_of(kind):
+    return {"trees": {"breakout": [0.01]}, "symbols": list(SYMBOLS)} if kind == "trees" else Weights.starting(SYMBOLS).table
+
+
+@pytest.mark.parametrize("used,better,chosen", [("ridge", "trees", "trees"), ("trees", "ridge", "ridge"), ("ridge", "ridge", "ridge"), ("trees", "trees", "trees")])
+def test_the_other_model_takes_over_only_when_it_is_better(tmp_path, monkeypatch, used, better, chosen):
+    r = study(tmp_path, monkeypatch, lambda d, s, x, m, rng: rng.gauss(1, 2) + rng.gauss(3, 1) * (m == better), job(weights={"table": table_of(used), "kind": "fitted"}))
+    assert (r["models"]["used"], r["models"]["chosen"]) == (used, chosen)
+    assert set(r["models"]["results"]) == {"ridge", "trees"} and r["better"] and family(r["table"]) == chosen
+
+
+def test_a_small_lead_does_not_change_the_model(tmp_path, monkeypatch):
+    r = study(tmp_path, monkeypatch, lambda d, s, x, m, rng: rng.gauss(2, 2) + (0.05 + 4 * (-1) ** DAYS.index(d) if m == "trees" else 0))
+    assert 0 < r["models"]["score"] < r["models"]["needed"] and r["models"]["chosen"] == "ridge"
+
+
+def noisy(n=6000, together=True, seed=1):
+    rng = random.Random(seed)
+    out = []
+    for i in range(n):
+        x = tuple(round(rng.gauss(0, 1), 5) for _ in FEATURES)
+        y = 0.5 * (1 if (x[0] > 0) == (x[2] > 0) else -1) if together else 0.0
+        out.append(Sample(DAYS[i % 60], SYMBOLS[i % 10], ("breakout", "pullback")[i % 2], x, max(-4, min(4, y + rng.gauss(0, 1)))))
+    return out
+
+
+def test_trees_find_what_a_weighted_sum_cannot():
+    train, fresh = noisy(), noisy(seed=2)
+    assert cs.quality(fresh, fit_trees(train))["correlation"] > 0.3
+    assert abs(cs.quality(fresh, cs.fit_like("ridge", train))["correlation"]) < 0.1
+
+
+def test_the_stored_trees_say_exactly_what_xgboost_says():
+    """Also after a trip through the database, and right at the limits where a tree splits."""
+    import numpy as np
+    import xgboost as xgb
+
+    from yaniv.strategy import trees
+    from yaniv.strategy.model import tree_input
+
+    rows = [s for s in noisy() if s.setup == "breakout"]
+    b = xgb.train(trees.SHAPE, xgb.DMatrix(np.array([tree_input(s.symbol, s.x, SYMBOLS) for s in rows]), label=np.array([s.y for s in rows])), trees.ROUNDS)
+    w = Weights(json.loads(json.dumps(fit_trees(rows).table)))
+    limits = [t[1] for t in w.table["trees"]["breakout"] if type(t) is list and t[0] < len(FEATURES)]
+    probe = [(s.symbol, s.x) for s in noisy(500, seed=3)] + [(SYMBOLS[i % 10], (v,) * len(FEATURES)) for i, x in enumerate(limits) for v in (float(np.float32(x)), float(np.nextafter(np.float32(x), np.float32(9))), float(np.nextafter(np.float32(x), np.float32(-9))), x - 1e-9, x + 1e-9)]
+    theirs = b.predict(xgb.DMatrix(np.array([tree_input(s, x, SYMBOLS) for s, x in probe])))
+    ours = [w.expected_bps(s, "breakout", x, 1.0) for s, x in probe]
+    assert max(abs(a - c) for a, c in zip(ours, theirs, strict=True)) < 1e-5
+    assert w.expected_bps("NVDA", "breakout", probe[0][1], 10.0) == pytest.approx(10 * w.expected_bps("NVDA", "breakout", probe[0][1], 1.0))
+    assert w.has("NVDA", "breakout") and not w.has("NVDA", "snapback") and not w.has("XYZ", "breakout")
+    assert fit_trees(rows).table == fit_trees(rows).table, "a stopped search must find the same trees again"
+
+
+def test_too_few_signals_make_no_trees():
+    w = fit_trees(noisy(200))
+    assert not w.has("NVDA", "breakout") and family(w.table) == "trees"
+
+
+def test_trading_does_not_load_the_library():
+    code = "import sys, yaniv.live, yaniv.api.app, yaniv.testlab.worker, yaniv.coach; sys.exit('xgboost' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code]).returncode == 0
 
 
 # -- the engine's side -----------------------------------------------------------------------------------
@@ -201,6 +270,15 @@ def test_nothing_changes_until_it_is_approved(app, web):
     assert e.repo.get("tuned_to") == "2026-12-03", "gate 2 must not call these days unseen"
     assert web.get("/status").json()["coach_waiting"] is False
     assert web.post(f"/coach/{n}/approve").status_code == 409
+
+
+def test_approved_trees_are_what_trades(app, web):
+    e = app.state.engine
+    table = fit_trees(noisy()).table
+    n = propose(e.coach, table=table)
+    assert web.post(f"/coach/{n}/approve").status_code == 200
+    w, info = e.repo.active_weights()
+    assert w.table == table and family(w.table) == "trees" and w.has("NVDA", "breakout") and "XGBoost" in info["note"]
 
 
 def test_a_rejected_proposal_changes_nothing(app, web):

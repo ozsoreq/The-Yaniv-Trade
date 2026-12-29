@@ -52,10 +52,12 @@ With Alpaca keys set, the engine loads the newest 85 trading days by itself, new
 
 With 65 days stored, the coach starts by itself and repeats when 5 newer days are in. It runs while Mock and Live are not trading, saves after every day it replays, and keeps the server awake until it is done.
 
-1. **Learn.** It leaves the newest 20 days alone. On the older ones it fits signal weights, always judging a day with weights that were not fitted on it. Then it tries up to 16 other values for the stop loss, profit target, time limit and entry strictness. All stocks move together. A stock gets its own value only after 20 trades and with a score of 3 on its own days.
+1. **Learn.** It leaves the newest 20 days alone. On the older ones it fits two kinds of models, always judging a day with a model that was not fitted on it: a weighted sum of the signals (ridge regression) and small decision trees (XGBoost). The one in use stays unless the other beats it with a score of 2. Then it tries up to 16 other values for the stop loss, profit target, time limit and entry strictness. All stocks move together. A stock gets its own value only after 20 trades and with a score of 3 on its own days.
 2. **Check.** Exactly one candidate is replayed on the 20 newest days, next to your current setup.
 3. **Decide.** It proposes the candidate only if it made money there after costs, in at least 20 trades, and beat the current setup with a score of 2.
 4. **Ask.** The Coach screen shows the result either way. Nothing changes until you approve it, and never while live trading is on.
+
+XGBoost is only used to learn. Approved trees are stored as plain numbers, and the trading engine reads them without the library. Gate 2 and `retune` fit the kind of model that is in use, so what is tested is what trades.
 
 It never touches position size, the daily loss limit, the kill switch or the gates. Approved settings were chosen with those newest days, so gate 2 does not accept them as unseen days any more. The thresholds are in `thresholds.py`. The "Automatic coach" checkbox under Capabilities turns it off.
 

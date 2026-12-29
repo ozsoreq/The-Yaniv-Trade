@@ -35,6 +35,7 @@ RETUNE_TRADES = 20
 
 # -- The coach
 COACH_T = 2.0  # on unseen days, like gate 2. The coach looks every week, so it needs more than one good week of luck
+COACH_MODEL_T = 2.0  # what the other kind of model needs to replace the one in use. On little data trees mostly learn noise
 COACH_SHARED_T = 1.0  # only decides what is tried next; the unseen days decide what is proposed
 COACH_OWN_T = 3.0  # about 160 comparisons of single stocks are made in one run. At 2, several would win by luck
 COACH_OWN_TRADES = 20

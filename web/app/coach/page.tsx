@@ -12,15 +12,18 @@ import type { Change } from "@/lib/types";
 type Tally = { trades: number; net: number; gross: number; cost: number; win_rate: number | null };
 type Pair = { current: Tally; new: Tally };
 type Span = { from: string; to: string; days: number };
+type Model = "ridge" | "trees";
+type Contest = { used: Model; chosen: Model; score: number; needed: number; results: Record<Model, Tally & { samples: number; correlation: number }> };
 type Report = {
   version: number; status: "proposed" | "approved" | "rejected" | "replaced" | "nothing"; created_at: string; learn: Span; check: Span; tried: number; source: string;
-  own: Record<string, string[]>; new_weights: boolean; changes: Change[]; learned: Pair; checked: Pair | null; score: number | null; better: boolean; why: string | null;
+  own: Record<string, string[]>; new_weights: boolean; models?: Contest; changes: Change[]; learned: Pair; checked: Pair | null; score: number | null; better: boolean; why: string | null;
   stocks: Record<string, { learned: Pair; checked: Pair }>;
 };
 type Waits = { off?: boolean; stored?: number; needs?: number; new_days?: number; needs_new?: number };
 type Coach = { running: boolean; error: string | null; waits_for: Waits | null; step?: string; done?: number; total?: number; minutes_left?: number; reports: Report[] };
 
 const STATUS = { proposed: "Waits for you", approved: "Approved", rejected: "Rejected", replaced: "Replaced by a newer run", nothing: "No change" };
+const MODEL: Record<Model, string> = { ridge: "Weighted sum (ridge)", trees: "Decision trees (XGBoost)" };
 const time = (m: number) => (m < 90 ? count(m, "minute") : `${num(m / 60, 1)} hours`);
 
 export default function CoachScreen() {
@@ -40,7 +43,7 @@ export default function CoachScreen() {
           <td className="nowrap" data-k="Tested on">{day(r.check.from, false)} to {day(r.check.to)}</td>
           <td className="n" data-k="Your settings">{r.checked ? signed(r.checked.current.net) : "–"}</td><td className="n" data-k="Coach’s settings">{r.checked ? signed(r.checked.new.net) : "–"}</td></tr>)}</tbody></table></div></section>}
       <section className="panel"><h2>What it may change</h2>
-        <p>The stop loss, the profit target, the time limit, how strict it is about entering, and how strongly each signal counts for each stock.</p>
+        <p>The stop loss, the profit target, the time limit, how strict it is about entering, and the model that predicts each move: how strongly each signal counts for each stock, or decision trees if they clearly do better.</p>
         <p className="muted">It never touches how much money goes into a trade, the daily loss limit, the kill switch or the checks before real money.</p></section>
     </>
   );
@@ -89,10 +92,11 @@ function Latest({ r, done }: { r: Report; done: () => Promise<void> }) {
             <button className="btn primary" disabled={act.busy || live} onClick={() => void decide("approve")}>Approve and use in Mock</button></div></>}
       </section>
       {(r.changes.length > 0 || r.new_weights) && <section className="panel"><h2>{r.better ? "What would change" : "What it tried last"}</h2>
-        {r.new_weights && <p>New signal weights for each stock, learned from real price moves on those days.</p>}
+        {r.new_weights && <p>{r.models?.chosen === "trees" ? "A new model of decision trees (XGBoost)" : "New signal weights for each stock"}, learned from the price moves on those days.</p>}
         {r.changes.length > 0 && <div className="scroll"><table className="fold"><thead><tr><th>Setting</th><th>Stock</th><th className="n">Now</th><th className="n">Coach</th></tr></thead>
           <tbody>{r.changes.map((c) => <tr key={`${c.capability}${c.setting}${c.stock}`}><td className="wide">{c.capability}: {c.setting.toLowerCase()}</td><td data-k="Stock">{c.stock ?? (r.changes.some((x) => x.stock && x.capability === c.capability && x.setting === c.setting) ? "All the others" : "All stocks")}</td><td className="n" data-k="Now">{c.from}</td><td className="n" data-k="Coach"><b>{c.to}</b></td></tr>)}</tbody></table></div>}
       </section>}
+      {r.models && <Models m={r.models} days={r.learn.days} learned={r.new_weights} />}
       {r.checked && <section className="panel"><h2>Stock by stock, on the days it had not seen</h2>
         <div className="scroll"><table className="fold"><thead><tr><th>Stock</th><th className="n">Trades, yours</th><th className="n">Result, yours</th><th className="n">Trades, coach</th><th className="n">Result, coach</th><th>Settings of its own</th></tr></thead>
           <tbody>{Object.entries(r.stocks).map(([s, x]) => <tr key={s}><td><b>{s}</b></td><td className="n" data-k="Trades, yours">{x.checked.current.trades}</td><td className="n" data-k="Result, yours">{signed(x.checked.current.net)}</td>
@@ -105,3 +109,19 @@ function Latest({ r, done }: { r: Report; done: () => Promise<void> }) {
 const Row = ({ label, note, p }: { label: ReactNode; note: string; p: Pair }) => (
   <tr><td className="wide">{label}<br /><span className="tiny">{note}</span></td>{(["current", "new"] as const).map((k) => <td key={k} className="n" data-k={k === "new" ? "Coach’s settings" : "Your settings"}><b>{signed(p[k].net)}</b><br /><span className="tiny">{count(p[k].trades, "trade")}</span></td>)}</tr>
 );
+
+function Models({ m, days, learned }: { m: Contest; days: number; learned: boolean }) {
+  const silent = m.results.ridge.trades + m.results.trees.trades === 0;
+  const other = m.used === "ridge" ? "trees" : "ridge";
+  return (
+    <section className="panel"><h2>Two models compared</h2>
+      <p>{silent ? `Both learned models expected moves too small to pay for the costs, so neither made a trade.${learned ? "" : " The model you use now stays."}`
+        : !learned ? "Neither learned model earned more than the starting weights that were set by hand, so those stay."
+        : m.chosen === m.used ? `The coach kept the ${MODEL[m.used].toLowerCase().replace("xgboost", "XGBoost")}. The other model scored ${num(m.score, 1)} against it, and needs ${num(m.needed, 1)} to take over.`
+        : `The coach picked the ${MODEL[other].toLowerCase().replace("xgboost", "XGBoost")}. It beat the other model with a score of ${num(m.score, 1)}, and needed ${num(m.needed, 1)}.`}</p>
+      <div className="scroll"><table className="fold"><thead><tr><th>Model</th><th className="n">Result after costs</th><th className="n">Trades</th><th className="n">Match with real moves</th></tr></thead>
+        <tbody>{(["ridge", "trees"] as const).map((k) => <tr key={k}><td>{learned && !silent && k === m.chosen ? <b>{MODEL[k]}</b> : MODEL[k]}</td><td className="n" data-k="Result after costs">{signed(m.results[k].net)}</td>
+          <td className="n" data-k="Trades">{m.results[k].trades}</td><td className="n" data-k="Match with real moves">{num(m.results[k].correlation * 100, 1)}%</td></tr>)}</tbody></table></div>
+      <p className="tiny">Both used your current settings on the {days} days the coach learned from. Neither was judged on a day it had learned from. 100% would mean it predicted every move perfectly. In trading, a few percent is already a lot.</p></section>
+  );
+}

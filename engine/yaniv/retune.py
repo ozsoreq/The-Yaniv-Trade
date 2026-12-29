@@ -13,7 +13,8 @@ from .market.events import CalendarEvent
 from .store.db import weights as weights_table
 from .store.files import BarStore
 from .store.repo import Repo
-from .strategy.fit import fit, quality
+from .strategy.fit import fit_like, quality
+from .strategy.model import family
 from .thresholds import RETUNE_T, RETUNE_TRADES
 
 UNSEEN_DAYS = 20
@@ -41,7 +42,7 @@ def retune(repo: Repo, store: BarStore, *, train_days: int = 120, events: Iterab
     with process_pool(parallel) as pool:
         progress(f"Reading signals from {len(train) + len(unseen)} days")
         samples: dict[date, list] = dict(zip([*train, *unseen], pool.map(_collect, [job] * (len(train) + len(unseen)), [*train, *unseen]), strict=True))
-        new = fit([s for d in train for s in samples[d]])
+        new = fit_like(family(current.table), [s for d in train for s in samples[d]])
         progress(f"Trading the last {UNSEEN_DAYS} days with both sets of weights")
         runs = {name: [pool.submit(_replay, job, d, w.table, fees, 1.0, 10_000.0) for d in unseen] for name, w in (("current", current), ("new", new))}
         replays = {k: [f.result() for f in v] for k, v in runs.items()}
@@ -54,7 +55,7 @@ def retune(repo: Repo, store: BarStore, *, train_days: int = 120, events: Iterab
            else f"The advantage could be luck: its score is {t:.1f}, and {RETUNE_T:g} is needed." if t < RETUNE_T else None)
     better = why is None
     metrics = {
-        "kind": "fitted", "train_days": train_days, "gate2": gates.lineage(repo, settings, instructions, train_days),
+        "kind": "fitted", "train_days": train_days, "gate2": gates.lineage(repo, settings, instructions, train_days, family(current.table)),
         "t_value": t, "why_not": why, "current": results["current"], "new": results["new"], "current_version": current.version,
         "fit_quality": quality(held_back, new), "training_signals": sum(len(samples[d]) for d in train),
         "unseen_from": unseen[0].isoformat(), "unseen_to": unseen[-1].isoformat(), "source": store.source(unseen[-1]),

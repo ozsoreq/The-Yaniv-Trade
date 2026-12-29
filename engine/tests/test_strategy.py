@@ -120,7 +120,8 @@ def test_fit_finds_a_real_signal_and_ignores_noise():
     assert abs(fit(noise).expected_bps("NVDA", "breakout", x, 10.0)) < 2.5
 
 
-def test_walk_forward_never_trains_on_the_holdout(tmp_path, monkeypatch):
+@pytest.mark.parametrize("model", ["ridge", "trees"])
+def test_walk_forward_never_trains_on_the_holdout(tmp_path, monkeypatch, model):
     """Runs the whole pipeline on made-up days, which the gate must refuse as evidence."""
     from datetime import date
 
@@ -129,9 +130,14 @@ def test_walk_forward_never_trains_on_the_holdout(tmp_path, monkeypatch):
     days = trading_days(date(2026, 11, 2), date(2026, 11, 20))
     st = made_up(tmp_path, days)
     seen = []
-    real_fit = wf.fit
-    monkeypatch.setattr(wf, "fit", lambda s: (seen.append(max(x.day for x in s)), real_fit(s))[1])
-    res = walk_forward(st, days[5:], default_settings(), default_instructions(), DEFAULT_FEES, [], train=4, step=2, holdout=3)
+    real_fit = wf.fit_like
+
+    def spy(name, s):
+        assert name == model
+        seen.append(max(x.day for x in s))
+        return real_fit(name, s)
+    monkeypatch.setattr(wf, "fit_like", spy)
+    res = walk_forward(st, days[5:], default_settings(), default_instructions(), DEFAULT_FEES, [], train=4, step=2, holdout=3, model=model)
     assert len(res[1.0]) == len(days) - 9 == len(res[2.0])
     # 10 days: train 4, blocks start at 4, 6, 8. Only starts up to day 7 may refit, so two fits.
     assert len(seen) == 2 and max(seen) <= days[-4]

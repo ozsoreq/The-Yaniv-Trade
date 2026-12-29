@@ -6,6 +6,7 @@ It learns on the older days and looks at the newest ones once, with a single can
 trades always finds something that looks good by luck, so:
 
 - all stocks move together first, and a stock gets a value of its own only on strong evidence of its own;
+- a second kind of model replaces the one in use only when it is clearly better;
 - signal weights are judged on days they were not fitted on, also while learning;
 - the candidate must beat the current setup on days that nothing here was chosen on.
 
@@ -30,9 +31,9 @@ from .capabilities import BY_KEY, diff_settings, effective, settings_hash, valid
 from .costs import FeeTable
 from .market.events import CalendarEvent
 from .store.files import BarStore
-from .strategy.fit import Sample, collect_day, fit, quality
-from .strategy.model import Weights
-from .thresholds import COACH_OWN_T, COACH_OWN_TRADES, COACH_SHARED_T, COACH_T, RETUNE_TRADES
+from .strategy.fit import Sample, agreement, collect_day, fit_like, predictions, quality
+from .strategy.model import Weights, family
+from .thresholds import COACH_MODEL_T, COACH_OWN_T, COACH_OWN_TRADES, COACH_SHARED_T, COACH_T, RETUNE_TRADES
 from .universe import SYMBOLS
 
 MONEY = 10_000.0
@@ -52,7 +53,8 @@ KNOBS = (
     Knob("time limit", (("time_limit", "seconds"),)),
     Knob("entry strictness", (("breakout", "min_flow"), ("breakout", "min_volume"), ("pullback", "min_flow"))),
 )
-RUNS = 2 + sum(len(r) for r in ROUNDS) * len(KNOBS)  # the most setups that are tried on the learning days
+MODELS = ("ridge", "trees")
+RUNS = 1 + len(MODELS) + sum(len(r) for r in ROUNDS) * len(KNOBS)  # the most setups that are tried on the learning days
 
 Table = dict[str, Any]
 Day = dict[str, list[float]]  # {stock: [trades, net, gross, cost, wins]}
@@ -177,14 +179,14 @@ def edge(a: dict[date, Day], b: dict[date, Day], symbol: str | None = None) -> l
     return [net(a[d]) - net(b[d]) for d in a]
 
 
-def cross_fit(samples: dict[date, list[Sample]]) -> dict[date, Table]:
+def cross_fit(samples: dict[date, list[Sample]], model: str = "ridge") -> dict[date, Table]:
     """Weights for each day that were fitted without that day or its neighbours."""
     days = sorted(samples)
     size = -(-len(days) // FOLDS)
     out: dict[date, Table] = {}
     for a in range(0, len(days), size):
         part = days[a:a + size]
-        table = fit(s for d in days if d not in part for s in samples[d]).table
+        table = fit_like(model, (s for d in days if d not in part for s in samples[d])).table
         out |= dict.fromkeys(part, table)
     return out
 
@@ -208,14 +210,24 @@ def study(job: dict[str, Any], lab: Lab) -> dict[str, Any]:
     learn, check = ([date.fromisoformat(d) for d in job[k]] for k in ("learn", "check"))
     base, now = job["settings"], job["weights"]
     lab.step = "Learning how the signals predict each stock"
-    fitted = cross_fit(lab.samples(base, learn))
+    signals = lab.samples(base, learn)
+    made = {m: cross_fit(signals, m) for m in MODELS}
     current = dict.fromkeys([*learn, *check], now["table"])
-    first = lab.replay({"current": Setup(base, current), "fitted": Setup(base, fitted)}, learn)
+    lab.step = "Comparing two kinds of models"
+    first = lab.replay({"current": Setup(base, current), **{m: Setup(base, made[m]) for m in MODELS}}, learn)
+    model = used = family(now["table"])
+    other = next(m for m in MODELS if m != used)
+    ahead = t_value(edge(first[other], first[used]))
+    if ahead >= COACH_MODEL_T:
+        model = other
+    fitted = made[model]
+    contest = {"used": used, "chosen": model, "score": ahead, "needed": COACH_MODEL_T,
+               "results": {m: {**tally(first[m]), **agreement([p for d in learn for p in predictions(signals[d], Weights(made[m][d]))])} for m in MODELS}}
     # Hand-set weights were chosen without these days, so they may win here. Fitted ones have seen some of them.
-    use_fit = now["kind"] != "starting" or tally(first["fitted"])["net"] > tally(first["current"])["net"]
+    use_fit = now["kind"] != "starting" or tally(first[model])["net"] > tally(first["current"])["net"]
     tables = fitted if use_fit else current
 
-    best, tried = base, 2
+    best, tried = base, 1 + len(MODELS)
     own: dict[str, list[str]] = {}
     for factors in ROUNDS:
         for knob in KNOBS:
@@ -235,7 +247,7 @@ def study(job: dict[str, Any], lab: Lab) -> dict[str, Any]:
     learned = lab.replay({"new": Setup(best, tables)}, learn)["new"]
     out: dict[str, Any] = {
         "learn": {"from": job["learn"][0], "to": job["learn"][-1], "days": len(learn)}, "check": {"from": job["check"][0], "to": job["check"][-1], "days": len(check)},
-        "tried": tried, "source": job["source"], "base": job["base"], "own": own, "new_weights": use_fit, "changes": diff_settings(base, best), "settings": best,
+        "tried": tried, "source": job["source"], "base": job["base"], "own": own, "new_weights": use_fit, "models": contest, "changes": diff_settings(base, best), "settings": best,
         "learned": {"current": tally(first["current"]), "new": tally(learned)}, "table": None, "checked": None, "score": None, "better": False, "stocks": {},
     }
     if not changed and not use_fit:
@@ -248,7 +260,7 @@ def study(job: dict[str, Any], lab: Lab) -> dict[str, Any]:
     table = now["table"]
     if use_fit:
         lab.step = "Learning the final signal weights"
-        table = fit(s for rows in lab.samples(best, learn).values() for s in rows).table
+        table = fit_like(model, (s for rows in lab.samples(best, learn).values() for s in rows)).table
     lab.step = "Checking the result on days it has not seen"
     seen = lab.replay({"current": Setup(base, current), "new": Setup(best, dict.fromkeys(check, table))}, check)
     score = t_value(edge(seen["new"], seen["current"]))

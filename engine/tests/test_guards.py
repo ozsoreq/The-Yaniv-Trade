@@ -340,7 +340,7 @@ def test_from_gate_2_to_the_trial_and_what_breaks_the_chain(repo, monkeypatch):
     monkeypatch.setattr(wf, "walk_forward", lambda *a, **k: {1.0: _days(90, 6, 0.9), 2.0: _days(90, 6, 0.4)})
     monkeypatch.setattr(gates, "calendar_gap", lambda *a: None)
     w = Weights.starting(SYMBOLS)
-    monkeypatch.setattr(wf, "final_weights", lambda *a: (w, days[-120], days[-1]))
+    monkeypatch.setattr(wf, "final_weights", lambda *a, **k: (w, days[-120], days[-1]))
     for n in (1, 3):
         gates.record(repo, n, {"passed": True, "checks": []})
     cli.gate(SimpleNamespace(number=2, start=None, end=None, train=120, step=20, money=10_000, json=None), SimpleNamespace())
@@ -361,9 +361,10 @@ def test_from_gate_2_to_the_trial_and_what_breaks_the_chain(repo, monkeypatch):
     repo.add_version(db.capabilities, settings_with(snapback=True))
     with pytest.raises(gates.GateError, match="Snap-back"):
         gates.start_trial(repo, before, "test")
-    assert gates.lineage(repo, repo.settings()[1], noted, 120) is None
+    assert gates.lineage(repo, repo.settings()[1], noted, 120, "ridge") is None
     repo.add_version(db.capabilities, doc)
-    assert gates.lineage(repo, doc, noted, 120) and gates.lineage(repo, doc, noted, 60) is None
+    assert gates.lineage(repo, doc, noted, 120, "ridge") and gates.lineage(repo, doc, noted, 60, "ridge") is None
+    assert gates.lineage(repo, doc, noted, 120, "trees") is None, "another kind of model was not tested"
 
     assert gates.start_trial(repo, before, "test")["start"] == "2026-12-02"
     gates.end_trial(repo, "test")

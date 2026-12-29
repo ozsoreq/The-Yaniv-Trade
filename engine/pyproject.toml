@@ -11,6 +11,8 @@ dependencies = [
   "pyarrow>=18",
   "numpy>=2.1",
   "orjson>=3.10",
+  "xgboost-cpu>=3.0; sys_platform != 'darwin'",  # only the coach learns with it; without the parts for graphics cards
+  "xgboost>=3.0; sys_platform == 'darwin'",
   "httpx>=0.27",
   "websockets>=13",
   "webauthn>=2.2",

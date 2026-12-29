@@ -131,7 +131,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         (Param("multiple", "Total exposure up to", N, 1.0, "× the account", 1, 2, 0.1),),
         "The always-on limits allow three positions of 25% each, so total exposure never passes 75% of the account and this has no effect today."),
     Capability("weekly_retune", SIZE, "Automatic coach", True,
-        "Tests other settings and signal weights on past days every week, and asks for approval before using them.",
+        "Tests other settings, signal weights and models on past days every week, and asks for approval before using them.",
         (Param("train_days", "Learn from the last", N, 120, "trading days", 40, 500, 10),)),
     Capability("phone_alerts", SIZE, "Phone alerts", True,
         "Sends a message on trades, limits reached and failures.",

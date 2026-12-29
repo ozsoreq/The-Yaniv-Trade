@@ -27,6 +27,7 @@ from .market.profiles import MIN_DAYS
 from .store import db
 from .store.files import BarStore
 from .store.repo import Repo
+from .strategy.model import family
 from .testlab.manager import SAFE_ENV
 
 log = logging.getLogger(__name__)
@@ -207,10 +208,10 @@ class Coach:
         new = check({**doc["settings"], "all": {**doc["settings"]["all"], **{k: now["all"][k] for k in ("phone_alerts", "weekly_retune")}}})
         if doc["table"]:
             v = self.repo.add_version(
-                db.weights, doc["table"], f"Learned by the coach, report {version}", status="proposed", trained_from=date.fromisoformat(doc["learn"]["from"]),
+                db.weights, doc["table"], f"{'XGBoost trees' if family(doc['table']) == 'trees' else 'Weights'} learned by the coach, report {version}", status="proposed", trained_from=date.fromisoformat(doc["learn"]["from"]),
                 trained_to=date.fromisoformat(doc["learn"]["to"]),
                 metrics={"kind": "fitted", "source": doc["source"], "coach": version, **{k: doc["checked"][k] for k in ("current", "new")}, "fit_quality": doc["fit_quality"],
-                         "gate2": gates.lineage(self.repo, new, instructions, doc["base"]["train_days"])})
+                         "gate2": gates.lineage(self.repo, new, instructions, doc["base"]["train_days"], family(doc["table"]))})
             self.repo.decide_weights(v, True)
         if new != now:
             self.repo.add_version(db.capabilities, new, f"From the coach, report {version}")
