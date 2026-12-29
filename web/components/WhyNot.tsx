@@ -5,7 +5,7 @@ import { api, save } from "@/lib/api";
 import { SETUPS, count, num, ny } from "@/lib/format";
 import { useAction } from "@/lib/hooks";
 import type { Channel } from "@/lib/socket";
-import type { Capabilities, Decision, LogItem, Status } from "@/lib/types";
+import type { Capabilities, Decision, LogItem, Results, Status } from "@/lib/types";
 import { Icon } from "./ui";
 
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
@@ -50,7 +50,8 @@ export function LogButton({ ch, status }: { ch: Channel; status: Status }) {
 /** One file with everything that is needed to find out what a session did. No keys are in it, because the website never has them. */
 async function download(ch: Channel, status: Status) {
   const get = (path: string) => api.get<unknown>(path).catch((e: Error) => ({ error: e.message }));
-  const [decisions, modes, caps, stock] = await Promise.all([get("/decisions"), get("/modes"), get("/capabilities"), get("/stocks/NVDA")]);
+  const week = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
+  const [results, decisions, modes, caps, stock] = await Promise.all([get(`/results?mode=${status.mode}&start=${week}`), get("/decisions"), get("/modes"), get("/capabilities"), get("/stocks/NVDA")]);
   const c = caps as Partial<Capabilities>;
   const p = (stock as { profile?: { days?: number; as_of?: string } | null }).profile;
   const rows = Array.isArray(decisions) ? (decisions as Decision[]) : [];
@@ -65,6 +66,7 @@ async function download(ch: Channel, status: Status) {
     part("Normal behavior that is stored for NVDA", p ? { days: p.days, as_of: p.as_of } : "none"),
     part("Risk modes", modes),
     part("Settings in use", { version: c.version, doc: c.doc }),
+    part("Days and all trades of the last 7 days", "trades" in (results as object) ? [...(results as Results).days, ...(results as Results).trades].map((x) => JSON.stringify(x)).join("\n") || "None." : results),
     part("Newest decisions, at most 200", Array.isArray(decisions) ? rows.map(line).join("\n") || "None." : decisions),
     part("What happened", ch.log.filter((m) => m.t !== "decision").map((m) => JSON.stringify(m)).join("\n") || "Nothing."),
   ].join("\n"), `${status.mode === "live" ? "live" : "mock"}-log.txt`);
