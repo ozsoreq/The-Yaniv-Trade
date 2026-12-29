@@ -36,7 +36,7 @@ export type Run = {
 export type RunRow = { id: string; kind: string; status: string; label: string; source: string; created_at: string; days: string[]; error: string | null; summary: Summary | null; variants: { label: string; summary: Summary }[] };
 export type DrillInfo = { key: string; label: string; expects: string };
 /** Past prices that the engine loads by itself. An engine from before this existed does not send it. */
-export type PriceHistory = { on: boolean; loading: boolean; error: string | null; stored: number; wanted: number; first_replay: number; minutes_left: number | null };
+export type PriceHistory = { on: boolean; loading: boolean; error: string | null; stored: number; wanted: number; first_replay: number; minutes_left: number | null; held_by?: "alpaca" | "server" | null };
 export type TestOptions = { history?: PriceHistory; days: string[]; sources: Record<string, string>; drills: DrillInfo[]; live_prices: boolean; drill_state: Record<string, { passed: boolean; text: string }> };
 
 export type Slice = { key: string; trades: number; net: number; cost: number; win_rate: number };

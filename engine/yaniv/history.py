@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import json
 import logging
 import shutil
@@ -20,7 +21,7 @@ from typing import Any
 
 from .clock import previous_trading_day
 from .config import Config
-from .feed.alpaca import AlpacaHistory
+from .feed.alpaca import PER_MINUTE, AlpacaHistory
 from .market.profiles import MIN_DAYS
 from .store.files import R2, BarStore
 from .universe import ALL_SYMBOLS
@@ -38,6 +39,7 @@ class History:
         self.command = command or [sys.executable, "-m", "yaniv.history"]
         self.error: str | None = None
         self.minutes_left: int | None = None
+        self.held_by: str | None = None  # what the speed depends on: "alpaca" or "server"
         self._task: asyncio.Task | None = None
         self._proc: asyncio.subprocess.Process | None = None
         self._not_before = 0.0
@@ -62,7 +64,8 @@ class History:
         """For the Test screen."""
         days = self.store.days()
         return {"on": self.cfg.has_alpaca and not self._made_up(days), "loading": self.active, "error": self.error, "stored": len(days),
-                "wanted": KEEP_DAYS, "first_replay": MIN_DAYS + 1, "minutes_left": self.minutes_left if self.active else None}
+                "wanted": KEEP_DAYS, "first_replay": MIN_DAYS + 1, "minutes_left": self.minutes_left if self.active else None,
+                "held_by": self.held_by if self.active else None}
 
     def _made_up(self, days: list[date]) -> bool:
         return bool(days) and self.store.source(days[-1]) == "synthetic"
@@ -85,7 +88,7 @@ class History:
             self._task = None
 
     async def _run(self, today: date, todo: list[date]) -> None:
-        self.minutes_left = None
+        self.minutes_left = self.held_by = None
         said: dict[str, Any] = {}
         try:
             self._proc = p = await asyncio.create_subprocess_exec(
@@ -94,7 +97,7 @@ class History:
             async for line in p.stdout:
                 said = json.loads(line)
                 if "left" in said:
-                    self.error, self.minutes_left = None, max(1, round(said["left"] / 60))
+                    self.error, self.minutes_left, self.held_by = None, max(1, round(said["left"] / 60)), said.get("held_by")
             await p.wait()
             if said.get("done"):
                 self.error, self._finished = None, today
@@ -124,8 +127,10 @@ async def fetch(alpaca: AlpacaHistory, store: BarStore, today: date, days: list[
     t0, before = time.monotonic(), 0
 
     def show(_d, _s, done, *_):
-        n = before + done
-        say(left=(time.monotonic() - t0) / n * (total - n))
+        n, took = before + done, time.monotonic() - t0
+        # Alpaca allows so many requests a minute. Far fewer than that means that this server cannot keep up.
+        full = alpaca.requests >= 0.75 * PER_MINUTE * took / 60
+        say(left=took / n * (total - n), held_by="alpaca" if full else "server")
 
     try:
         for d in days:
@@ -143,6 +148,7 @@ async def fetch(alpaca: AlpacaHistory, store: BarStore, today: date, days: list[
 
 
 def main() -> None:
+    gc.set_threshold(500_000, 20, 100)  # millions of small rows that never form cycles; looking for them wastes a sixth of the time
     cfg = Config()
     today, *days = map(date.fromisoformat, sys.argv[1:])
     remote = R2(cfg.r2_endpoint, cfg.r2_bucket, cfg.r2_key, cfg.r2_secret) if cfg.r2_endpoint and cfg.r2_bucket else None

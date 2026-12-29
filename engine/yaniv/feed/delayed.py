@@ -11,12 +11,13 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable
+from types import SimpleNamespace
 
 from ..clock import ny_datetime
 from ..market.bars import BarBuilder
 from ..model import Sec
 from ..universe import ALL_SYMBOLS
-from .alpaca import NOT_CURRENT, QUOTE_STEP_S, SHARES_SINCE, AlpacaHistory, parse_ts
+from .alpaca import SHARES_SINCE, AlpacaHistory, feed, thin, timed
 
 log = logging.getLogger(__name__)
 
@@ -91,22 +92,11 @@ class DelayedFeed:
     def _build(self, symbol: str, quotes: list[dict], trades: list[dict], start: int, end: int) -> None:
         """The same steps as AlpacaHistory.build_day, so that a mock day and a later replay of it see the same bars."""
         lot = 1 if ny_datetime(start).date() >= SHARES_SINCE else 100
-        base: dict[str, int] = {}
-        kept: dict[int, tuple[float, int, dict]] = {}  # the last quote of each tenth of a second
-        for r in quotes:
-            t = parse_ts(r["t"], base)
-            kept[int(t / QUOTE_STEP_S)] = (t, 0, r)
-        events = [*kept.values(), *((t, 1, r) for r in trades if (t := parse_ts(r["t"], base)) >= self._first and not NOT_CURRENT.intersection(r.get("c") or ()))]
-        events.sort(key=lambda e: e[:2])
-        b, i = self.builders[symbol], 0
+        q = SimpleNamespace(rows=thin(quotes), at=0)
+        t = SimpleNamespace(rows=[x for x in timed(trades) if x[0] >= self._first], at=0)
+        b = self.builders[symbol]
         for sec in range(start, end):
-            while i < len(events) and events[i][0] < sec + 1:
-                t, trade, r = events[i]
-                if trade:
-                    b.trade(t, r["p"], r["s"])
-                else:
-                    b.quote(t, r["bp"], r["ap"], r["bs"] * lot, r["as"] * lot)
-                i += 1
+            feed(b, q, t, sec + 1, lot)
             if sec >= self._first and (bar := b.close_second(sec)) is not None:
                 self._bars.setdefault(sec, {})[symbol] = bar
 

@@ -6,17 +6,17 @@ Used for testing, for the daily completeness check, and by feed/delayed.py for M
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import shutil
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 import numpy as np
+import orjson
 
 from ..clock import session
 from ..market.bars import BarBuilder
@@ -29,9 +29,8 @@ log = logging.getLogger(__name__)
 BASE = "https://data.alpaca.markets"
 PER_MINUTE = 190  # the free plan allows 200
 PAGE = 10_000
-PART_S = 20  # save unfinished stock-days this often
+PART_S = 120  # save unfinished stock-days this often. Each time costs a tenth of a second of a small server
 RAW_FREE_BYTES = 2 * 1024**3  # raw events are a spare copy, so a small disk goes without them
-QUOTE_STEP_S = 0.1  # the live feed sends at most one quote per stock in this time, so past quotes are thinned alike
 SHARES_SINCE = date(2025, 11, 3)  # quote sizes were in lots of 100 before this date
 # Sale conditions that do not reflect the current price: average-price, late, prior-reference,
 # derivatively priced, official open/close and extended-hours prints.
@@ -73,7 +72,7 @@ class AlpacaHistory:
             if r.status_code in (401, 403):
                 raise PermissionError(f"Alpaca refused the request: {r.text[:200]}")
             r.raise_for_status()
-            return r.json()
+            return orjson.loads(r.content)
         raise ConnectionError("Alpaca did not answer after several tries")
 
     async def pages(self, kind: str, symbol: str, start: int, end: int) -> AsyncIterator[list[dict]]:
@@ -115,52 +114,33 @@ class AlpacaHistory:
                         part: Path | None = None) -> tuple[list[tuple[int, Sec]], dict[str, dict[str, list]]]:
         """One stock-day of one-second bars, plus the raw rows if they are to be kept.
 
-        With `part`, the work so far is saved there twice a minute, and a stopped download goes on from it.
+        With `part`, the work so far is saved there every two minutes, and a stopped download goes on from it.
         """
         s = session(day)
         start, end = (s.open_ts - 5400, s.close_ts + 7200) if extended else (s.open_ts, s.close_ts)
         lot = 1 if day >= SHARES_SINCE else 100
-        base: dict[str, int] = {}
         b = BarBuilder()
         out: list[tuple[int, Sec]] = []
         raw: dict[str, dict[str, list]] = {"trades": {"t": [], "p": [], "s": []},
                                            "quotes": {"t": [], "bp": [], "bs": [], "ap": [], "as": []}}
-
-        async def rows(kind: str, from_ts: int) -> AsyncIterator[tuple[float, dict]]:
-            async for page in self.pages(kind, symbol, from_ts, end):
-                keep = raw[kind]
-                for r in page:
-                    t = parse_ts(r["t"], base)
-                    if keep_raw:
-                        keep["t"].append(t)
-                        for k in keep:
-                            if k != "t":
-                                keep[k].append(float(r[k]))
-                    yield t, r
-
         begin = start
         if part and (saved := _read_part(part)) and start < saved["next"] < end:
             begin, out = saved["next"], [(ts, Sec(*x)) for ts, x in saved["bars"]]
             b.restore(saved["builder"])
         kept_at = time.monotonic()
         # The builder already holds the quote that stood when the saved part ended
-        quotes, trades = thin(rows("quotes", start - 60 if begin == start else begin)), rows("trades", begin)
-        q, tr = await anext(quotes, None), await anext(trades, None)
+        quotes = _Rows(self.pages("quotes", symbol, start - 60 if begin == start else begin, end), thin, raw["quotes"] if keep_raw else None)
+        trades = _Rows(self.pages("trades", symbol, begin, end), None, raw["trades"] if keep_raw else None)
         for sec in range(begin, end):
             if part and time.monotonic() - kept_at > PART_S:
                 kept_at = time.monotonic()
                 _write_part(part, {"next": sec, "builder": b.state(), "bars": [(ts, x.to_list()) for ts, x in out]})
             edge = sec + 1
-            while (q and q[0] < edge) or (tr and tr[0] < edge):
-                if q and (not tr or q[0] <= tr[0]):
-                    r = q[1]
-                    b.quote(q[0], r["bp"], r["ap"], r["bs"] * lot, r["as"] * lot)
-                    q = await anext(quotes, None)
-                else:
-                    r = tr[1]
-                    if not NOT_CURRENT.intersection(r.get("c") or ()):
-                        b.trade(tr[0], r["p"], r["s"])
-                    tr = await anext(trades, None)
+            while quotes.known < edge:
+                await quotes.more()
+            while trades.known < edge:
+                await trades.more()
+            feed(b, quotes, trades, edge, lot)
             if (bar := b.close_second(sec)) is not None:
                 out.append((sec, bar))
         return out, raw
@@ -201,26 +181,98 @@ class AlpacaHistory:
 def _write_part(path: Path, doc: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(doc, separators=(",", ":")))
+    tmp.write_bytes(orjson.dumps(doc))
     tmp.replace(path)
 
 
 def _read_part(path: Path) -> dict[str, Any] | None:
     try:
-        return json.loads(path.read_text())
+        return orjson.loads(path.read_bytes())
     except (OSError, ValueError):
         return None
 
 
-async def thin(quotes: AsyncIterator[tuple[float, dict]]) -> AsyncIterator[tuple[float, dict]]:
-    """Only the last quote of each tenth of a second. Order flow adds up every quote, so more quotes give more flow."""
-    last: tuple[float, dict] | None = None
-    async for q in quotes:
-        if last and int(q[0] / QUOTE_STEP_S) != int(last[0] / QUOTE_STEP_S):
-            yield last
-        last = q
-    if last:
-        yield last
+Timed = list[tuple[float, dict]]
+
+
+def timed(rows: list[dict]) -> Timed:
+    """Rows with their time in epoch seconds. Thousands share a second, so each second is worked out once."""
+    base: dict[str, int] = {}
+    seconds: dict[str, int] = {}
+    out = []
+    for r in rows:
+        t = r["t"]
+        sec = seconds.get(key := t[:19])
+        if sec is None:
+            sec = seconds[key] = int(parse_ts(key + "Z", base))
+        out.append((sec + float(t[19:-1] or 0), r))
+    return out
+
+
+def thin(rows: list[dict]) -> Timed:
+    """Only the last quote of each tenth of a second, which is the most that the live feed sends. Order flow adds up every quote, so more quotes give more flow."""
+    kept: dict[str, dict] = {}
+    for r in rows:
+        t = r["t"]
+        # 2027-01-11T14:30:00.1 names the tenth. Without a fraction it is the first one.
+        kept[t[:21] if len(t) > 20 else t[:19] + ".0"] = r
+    return timed(list(kept.values()))
+
+
+class _Rows:
+    """The rows of one kind, page after page. Every row before `known` is here."""
+
+    def __init__(self, pages: AsyncIterator[list[dict]], thinned: Callable[[list[dict]], Timed] | None, raw: dict[str, list] | None):
+        self.pages, self.thinned, self.raw = pages, thinned, raw
+        self.rows: Timed = []
+        self.at = 0
+        self.known = 0.0
+        self._held: list[dict] = []  # the last quote, which the next page may still replace
+
+    async def more(self) -> None:
+        page = await anext(self.pages, None)
+        del self.rows[:self.at]
+        self.at = 0
+        if page is None:
+            self.known = float("inf")
+            self.rows += timed(self._held)
+            self._held = []
+            return
+        if self.raw is not None:
+            for t, r in timed(page):
+                self.raw["t"].append(t)
+                for k, v in self.raw.items():
+                    if k != "t":
+                        v.append(float(r[k]))
+        if self.thinned:
+            rows = self.thinned(self._held + page)
+            self._held = [rows.pop()[1]]
+            self.known = timed(self._held)[0][0]
+        else:
+            rows = timed(page)
+            self.known = rows[-1][0]
+        self.rows += rows
+
+
+def feed(b: BarBuilder, quotes: _Rows, trades: _Rows, edge: float, lot: int) -> None:
+    """Give the builder everything before `edge` in the order of time, a quote before a trade of the same moment."""
+    q, tr, i, j = quotes.rows, trades.rows, quotes.at, trades.at
+    nq, nt = len(q), len(tr)
+    while True:
+        qt = q[i][0] if i < nq else edge
+        tt = tr[j][0] if j < nt else edge
+        if qt < edge and qt <= tt:
+            r = q[i][1]
+            b.quote(qt, r["bp"], r["ap"], r["bs"] * lot, r["as"] * lot)
+            i += 1
+        elif tt < edge:
+            r = tr[j][1]
+            if NOT_CURRENT.isdisjoint(r.get("c") or ()):
+                b.trade(tt, r["p"], r["s"])
+            j += 1
+        else:
+            break
+    quotes.at, trades.at = i, j
 
 
 def flow_strength(live: dict[int, Sec], full: dict[int, Sec]) -> float | None:

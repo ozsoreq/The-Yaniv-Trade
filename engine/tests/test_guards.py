@@ -431,11 +431,8 @@ def sec(ofi):
 
 
 async def test_past_quotes_are_thinned_like_the_live_feed():
-    async def quotes():
-        for t in (10.01, 10.05, 10.09, 10.12, 10.31, 10.39):
-            yield t, {"t": t}
-
-    assert [t async for t, _ in thin(quotes())] == [10.09, 10.12, 10.39]
+    quotes = [{"t": f"1970-01-01T00:00:10{x}Z"} for x in ("", ".01", ".05", ".09", ".12", ".300000001", ".39")]
+    assert [t for t, _ in thin(quotes)] == [10.09, 10.12, 10.39]
     full = {t: sec((-1) ** (t // 30) * 100) for t in range(1000)}
     half = {t: sec(x.ofi / 2) for t, x in full.items()}
     assert flow_strength(half, full) == pytest.approx(0.5, abs=0.01)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 from datetime import date, timedelta
 from pathlib import Path
@@ -143,7 +144,10 @@ class BarStore:
             cols["t"] = cols["ts"] - s.open_ts
             out[sym] = summarize_day(cols)
         path.parent.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(path, **out)
+        # Several processes may prepare the same day at once, and none may read a half-written file
+        tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp.npz")
+        np.savez_compressed(tmp, **out)
+        tmp.replace(path)
         return out
 
     def profiles_before(self, day: date, days: list[date] | None = None) -> dict[str, Profile]:
