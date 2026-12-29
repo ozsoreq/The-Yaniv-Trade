@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -50,7 +50,8 @@ class RunResult:
 
 def run_day(day: date, bars: dict[str, dict[int, Sec]], profiles: dict[str, Profile], settings: dict,
             instructions: dict, weights: Weights, fees: FeeTable, events: Iterable[CalendarEvent] = (),
-            cash: float = 10_000.0, symbols: tuple[str, ...] = SYMBOLS, position_cap_usd: float | None = None) -> DayResult:
+            cash: float = 10_000.0, symbols: tuple[str, ...] = SYMBOLS, position_cap_usd: float | None = None,
+            emit: Callable[[str, dict], None] = lambda kind, r: None) -> DayResult:
     s = session(day)
     rules = resolve_all(settings, instructions)
     broker = SimBroker(fees, cash)
@@ -63,7 +64,7 @@ def run_day(day: date, bars: dict[str, dict[int, Sec]], profiles: dict[str, Prof
 
     trader = Trader(session=s, broker=broker, rules=rules, profiles=profiles, weights=weights, fees=fees,
                     blocks=session_blocks(rules, events, day), symbols=symbols, id_factory=new_id,
-                    position_cap_usd=position_cap_usd)
+                    position_cap_usd=position_cap_usd, emit=emit)
     cols = list(bars.items())
     for ts in range(trader.start_ts, trader.end_ts):
         secs = {sym: b[ts] for sym, b in cols if ts in b}

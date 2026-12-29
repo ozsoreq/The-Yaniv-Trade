@@ -90,6 +90,13 @@ function RunPerformance({ ch, money, weights }: { ch: ReturnType<typeof useChann
   return <Analytics weights={weights} trades={own} startMoney={money} open={open} tools={<span className="tag">Pretend money, all days so far</span>} />;
 }
 
+/** Everything the engine saw, decided and did in this test, in one file to read or to send to Claude. */
+function LogButton({ id }: { id: string }) {
+  const { error, busy, run } = useAction();
+  return <><button className="btn" disabled={busy} title="Every decision and trade of this test in one file. Send it to Claude to find out what to improve." onClick={() => void run(() => api.download(`/tests/${id}/log`, `test-${id}.txt`))}>{busy ? "Preparing…" : "Download log"}</button>
+    {error && <span className="small down" role="alert">{error}</span>}</>;
+}
+
 type Tab = "overview" | "trades" | "skipped" | "expenses" | "setup";
 function Finished({ run }: { run: Run }) {
   const { status } = useStatus();
@@ -97,12 +104,12 @@ function Finished({ run }: { run: Run }) {
   const [variant, setVariant] = useState(0);
   const [copying, setCopying] = useState(false);
   const parts = run.result?.variants ?? (run.result?.summary ? [run.result as RunPart] : []);
-  if (!parts.length) return <><Top run={run} /><Notice kind="bad">{run.result?.error ?? "This test ended before it had any results."}</Notice></>;
+  if (!parts.length) return <><Top run={run} actions={<LogButton id={run.id} />} /><Notice kind="bad">{run.result?.error ?? "This test ended before it had any results."}</Notice></>;
   const p = parts[variant] ?? parts[0];
   const two = parts.length > 1;
   return (
     <>
-      <Top run={run} actions={<button className="btn" onClick={() => setCopying(true)}>Copy settings to {modeName(status?.mode)}…</button>} />
+      <Top run={run} actions={<><LogButton id={run.id} /><button className="btn" onClick={() => setCopying(true)}>Copy settings to {modeName(status?.mode)}…</button></>} />
       {run.status === "stopped" && <Notice>This test was stopped early, so the last day is not complete.</Notice>}
       {two && <div className="cols"><Compare parts={parts} /><section className="panel"><h2>How the setups differ</h2>{run.differences.length ? <Changes list={run.differences} was={parts[0].label ?? "Setup A"} now={parts[1].label ?? "Setup B"} /> : <p className="muted">They do not differ.</p>}</section></div>}
       {two && <Seg label="Setup" value={String(variant)} onChange={(v) => setVariant(Number(v))} options={parts.map((x, i) => [String(i), x.label ?? `Setup ${i + 1}`])} />}

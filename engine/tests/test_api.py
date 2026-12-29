@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import copy
+import csv
+import io
 import json
 import time
 from dataclasses import replace
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 from conftest import DAY, made_up
@@ -151,6 +155,11 @@ def wait(client, run_id, s=90):
     raise AssertionError("the test did not finish")
 
 
+def section(text, title):
+    """The table under a heading of a test log."""
+    return text.split(title, 1)[1].split("\n", 1)[1].split("\n###")[0].split("\n\n")[0]
+
+
 def test_replay_end_to_end(client):
     options = ok(client.get("/tests/options"))
     assert DAY.isoformat() in options["days"] and len(options["drills"]) == 9
@@ -179,6 +188,18 @@ def test_replay_end_to_end(client):
     assert ok(client.get(f"/tests/{run_id}/expenses?slippage_mult=2"))["cost"] > x["cost"]
     assert ok(client.get("/results?mode=paper"))["count"] == 0, "tests never appear in Results"
 
+    log = client.get(f"/tests/{run_id}/log")
+    assert log.status_code == 200 and "MADE UP" in log.text
+    rows = list(csv.DictReader(io.StringIO(section(log.text, "### Trades"))))
+    assert [x["trade"] for x in rows] == [x["id"] for x in r["result"]["trades"]]
+    assert all(float(x["best_while_held"]) >= float(x["worst_while_held"]) for x in rows)
+    taken = [x for x in csv.DictReader(io.StringIO(section(log.text, "### Every decision"))) if x["action"] != "SKIP"]
+    assert {x["trade"] for x in rows} <= {x["trade"] for x in taken}
+    side = 1 if taken[0]["side"] == "long" else -1
+    ts = int(datetime.strptime(taken[0]["time"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=ZoneInfo("America/New_York")).timestamp())
+    p = ok(client.get(f"/prices/{taken[0]['stock']}?day={DAY}&start={ts}&end={ts + 60}"))["p"]
+    assert float(taken[0]["after_1min"]) == pytest.approx(side * (p[-1] / p[0] - 1) * 1e4, abs=1.5)
+
     before = ok(client.get("/capabilities"))["version"]
     preview = ok(client.get(f"/tests/{run_id}/copy"))
     assert [c["capability"] for c in preview["changes"]] == ["Break-even stop"]
@@ -186,6 +207,7 @@ def test_replay_end_to_end(client):
     assert ok(client.post(f"/tests/{run_id}/copy", json={}))["version"] == before + 1
     ok(client.delete(f"/tests/{run_id}"))
     assert client.get(f"/tests/{run_id}").status_code == 404
+    assert client.get(f"/tests/{run_id}/log").status_code == 404
 
 
 def test_export(client):

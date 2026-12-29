@@ -27,6 +27,7 @@ from ..sources.alerts import Alerts
 from ..store import db
 from ..store.files import R2, BarStore
 from ..store.repo import Repo
+from ..testlab import report
 from ..testlab.lab import describe_drills
 from ..testlab.manager import RunError
 from ..universe import SETUP_LABELS, STOCKS, SYMBOLS
@@ -617,6 +618,7 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
             raise EngineError("Stop the test first.")
         _run(run_id)
         repo.delete_run(run_id)
+        report.path(store.root, run_id).unlink(missing_ok=True)
         repo.audit(who, "test deleted", {"test": run_id})
         return {"ok": True}
 
@@ -625,6 +627,13 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
         if not await engine.runs.command(run_id, body.model_dump(exclude_none=True)):
             raise EngineError("That test is not running.")
         return {"ok": True}
+
+    @app.get("/tests/{run_id}/log")
+    def test_log(run_id: str, _: Who = me) -> Response:
+        if run_id in engine.runs.active:
+            raise EngineError("The log is ready when the test has ended.")
+        return Response(report.text(_run(run_id), store.root), media_type="text/plain; charset=utf-8",
+                        headers={"content-disposition": f'attachment; filename="test-{run_id}.txt"'})
 
     @app.get("/tests/{run_id}/expenses")
     def test_expenses(run_id: str, variant: int | None = None, trade_share: Slider = 1.0, size_mult: Slider = 1.0, slippage_mult: Slider = 1.0,

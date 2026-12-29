@@ -20,6 +20,7 @@ from ..model import Sec
 from ..store.files import BarStore
 from ..store.repo import Repo
 from ..universe import SYMBOLS
+from . import report
 
 log = logging.getLogger(__name__)
 FORGOTTEN_S = 3600
@@ -129,6 +130,10 @@ class RunManager:
         if profiles:
             cfg["profiles"] = {s: p.to_dict() for s, p in profiles.items()}
         run_id = uuid.uuid4().hex[:12]
+        log_path = report.path(self.store.root, run_id)
+        await asyncio.to_thread(log_path.parent.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread(log_path.touch)
+        cfg["log_path"] = str(log_path)
         proc = await asyncio.create_subprocess_exec(
             sys.executable, "-m", "yaniv.testlab.worker", stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             env={k: os.environ[k] for k in SAFE_ENV if k in os.environ}, limit=64 * 1024 * 1024,
@@ -150,7 +155,7 @@ class RunManager:
     def _save_new(self, run: Run, label: str) -> None:
         cfg = run.cfg
         self.repo.create_run(id=run.id, kind=cfg["kind"], status="running", label=label, source=cfg["source"],
-                             config={k: v for k, v in cfg.items() if k not in ("instructions", "events", "data_root", "profiles", "weights")}
+                             config={k: v for k, v in cfg.items() if k not in ("instructions", "events", "data_root", "log_path", "profiles", "weights")}
                              | {"weights_version": cfg["weights"]["version"], "weights_kind": cfg["weights"]["kind"]})
 
     async def _write(self, run: Run, msg: dict) -> None:

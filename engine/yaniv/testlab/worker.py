@@ -29,6 +29,7 @@ from ..model import Sec
 from ..store.files import BarStore
 from ..strategy.model import Weights
 from ..trader import Trader
+from . import report
 from .lab import PRACTICE, LabEngine
 
 TICK_S = 0.1  # at most ten screen updates per second, however fast the replay runs
@@ -37,6 +38,13 @@ TICK_S = 0.1  # at most ten screen updates per second, however fast the replay r
 def send(kind: str, **data: Any) -> None:
     sys.stdout.write(json.dumps({"t": kind, **data}, separators=(",", ":"), default=str) + "\n")
     sys.stdout.flush()
+
+
+def _mids(bars: dict[str, dict[int, Sec]]) -> report.Mid:
+    def mid(symbol: str, ts: int) -> float | None:
+        b = bars.get(symbol, {}).get(ts)
+        return (b.bid + b.ask) / 2 if b and b.bid else None
+    return mid
 
 
 class Stop(Exception):
@@ -60,6 +68,8 @@ class Worker:
         self.hist: dict[str, list[float]] = {}
         self.hist_from = 0
         self.last_tick = 0.0
+        self.events: list[tuple[str, dict]] = []  # of this day, for the log of the test
+        self.mids: dict[str, dict[int, float]] = {}  # of a day that is still going on
 
     # -- commands ----------------------------------------------------------------------------------
 
@@ -101,7 +111,24 @@ class Worker:
 
     # -- output --------------------------------------------------------------------------------------
 
+    def remember(self, kind: str, r: dict[str, Any]) -> None:
+        if kind in report.KEPT and (kind != "order" or r["status"] == "not filled"):
+            self.events.append((kind, r))
+
+    def write_log(self, mid: report.Mid, setup: int | None = None) -> None:
+        """Once a day. A log that cannot be written never stops a test."""
+        events, self.events = self.events, []
+        if not (path := self.cfg.get("log_path")):
+            return
+        try:
+            with open(path, "a") as f:
+                for kind, r in events:
+                    f.write(json.dumps({"kind": kind, "setup": setup, "r": report.with_hindsight(kind, r, mid)}, separators=(",", ":"), default=str) + "\n")
+        except OSError as e:
+            print(f"test log: {e}", file=sys.stderr)
+
     def emit(self, kind: str, r: dict[str, Any]) -> None:
+        self.remember(kind, r)
         if kind == "drill":
             self.drills.append(r)
         if kind in ("trade", "decision", "note", "drill", "fill"):
@@ -191,6 +218,7 @@ class Worker:
             finally:
                 self.tick(force=True)
                 cash = self._close_day(day, cash)
+                self.write_log(_mids(dict(bars)))
                 killed = lab.trader.killed
 
     def follow(self) -> None:
@@ -213,10 +241,13 @@ class Worker:
                     continue
                 if c["ts"] >= lab.trader.end_ts:
                     return
+                for s, x in secs.items():
+                    self.mids.setdefault(s, {})[c["ts"]] = (x.bid + x.ask) / 2
                 lab.on_second(c["ts"], secs)
                 self.tick(force=True)
         finally:
             self._close_day(day, cash)
+            self.write_log(lambda s, ts: self.mids.get(s, {}).get(ts))
 
     def compare(self) -> list[dict[str, Any]]:
         variants = self.cfg["variants"]
@@ -228,7 +259,8 @@ class Worker:
                 bars, profiles = self.store.load(day), self.store.profiles_before(day)
                 for i, v in enumerate(variants):
                     r = run_day(day, bars, profiles, v["settings"], self.cfg["instructions"], self.weights, self.fees, self.events,
-                                cash[i], self.symbols)
+                                cash[i], self.symbols, emit=self.remember)
+                    self.write_log(_mids(bars), i)
                     cash[i] = r.end_equity
                     results[i].append(r)
                     self.poll()
