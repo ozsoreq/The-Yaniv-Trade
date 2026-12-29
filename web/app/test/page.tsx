@@ -57,7 +57,7 @@ export default function TestPage() {
   const drilled = o.drills.filter((d) => o.drill_state[d.key]?.passed).length;
   return (
     <>
-      <Head title="Test">The whole app with pretend money. No order ever leaves the system, and nothing here changes paper or live trading.</Head>
+      <Head title="Test">The whole app with pretend money. No order ever leaves the system, and nothing here changes mock or live trading.</Head>
       {o.history && <PriceLoading h={o.history} />}
       <form className="panel" onSubmit={(e) => { e.preventDefault(); if (!why) void go(); }}>
         <Seg label="Kind of test" value={kind} onChange={setKind} options={[["replay", "Replay past days"], ["follow", "Follow today’s market"], ["compare", "Compare two setups"]]} />

@@ -125,7 +125,7 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability("extended_hours", SIZE, "Extended hours", False,
         "Trades outside 9:30 a.m.–4:00 p.m.",
         (Param("max_spread_mult", "Allow spreads up to", N, 1.0, "× the normal limit", 1, 5, 0.5),),
-        "Works in Test only. Paper and live refuse it until it has been tested separately."),
+        "Works in Test only. Mock and live refuse it until it has been tested separately."),
     Capability("leverage", SIZE, "Borrowed money (leverage)", False,
         "Trades with more than the account holds. Multiplies gains and losses.",
         (Param("multiple", "Total exposure up to", N, 1.0, "× the account", 1, 2, 0.1),),

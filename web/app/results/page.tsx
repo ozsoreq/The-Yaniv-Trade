@@ -7,7 +7,7 @@ import { CostSplit, DayBars, HBars } from "@/components/charts";
 import { useStatus } from "@/components/Shell";
 import { Failed, Figures, Head, Icon, Loading, Seg } from "@/components/ui";
 import { api } from "@/lib/api";
-import { SETUPS, count, day, hourInIsrael, num, nyDay, pct, signed, tone, usd } from "@/lib/format";
+import { SETUPS, count, day, hourInIsrael, modeName, num, nyDay, pct, signed, tone, usd } from "@/lib/format";
 import { useAction, useData } from "@/lib/hooks";
 import type { Mode, Results, Slice } from "@/lib/types";
 
@@ -27,12 +27,12 @@ export default function ResultsPage() {
   const name = (s: Slice) => (dim === "setup" ? SETUPS[s.key] ?? s.key : s.key);
   return (
     <>
-      <Head title="Results" actions={<><Seg label="Mode" value={mode ?? "paper"} onChange={pick} options={[["paper", "Paper"], ["live", "Live"]]} />
+      <Head title="Results" actions={<><Seg label="Mode" value={mode ?? "paper"} onChange={pick} options={[["paper", "Mock"], ["live", "Live"]]} />
           <Seg label="Period" value={range} onChange={setRange} options={[["30", "30 days"], ["90", "90 days"], ["all", "All"]]} />
-          <button className="btn" disabled={busy || !r?.count} onClick={() => void run(() => api.download(`/results/export.csv?mode=${mode}${start}`, `trades-${mode}.csv`))}>Export with shekels</button></>}>Everything here is after costs. Test runs never appear on this screen.</Head>
+          <button className="btn" disabled={busy || !r?.count} onClick={() => void run(() => api.download(`/results/export.csv?mode=${mode}${start}`, `trades-${modeName(mode!)}.csv`))}>Export with shekels</button></>}>Everything here is after costs. Test runs never appear on this screen.</Head>
       <Failed text={exportError} />
       {!r ? <Loading error={error} /> : !r.days.length && !r.count ? (
-        <section className="panel"><div className="empty"><span className="orb"><Icon name="chart" size={20} /></span><h2>No {mode} results yet</h2><p>{mode === "live" ? "Live results start once real money is unlocked. That takes gates 1 to 4." : "Paper results appear after the first trading day on live prices. To see trades now, replay a past day on the Test screen."}</p>
+        <section className="panel"><div className="empty"><span className="orb"><Icon name="chart" size={20} /></span><h2>No {modeName(mode ?? "paper")} results yet</h2><p>{mode === "live" ? "Live results start once real money is unlocked. That takes gates 1 to 4." : "Mock results appear after the first trading day on live prices. To see trades now, replay a past day on the Test screen."}</p>
           <Link className="btn primary" href="/test"><Icon name="play" />Replay a past day</Link></div></section>
       ) : <>
         <section className="panel"><Figures main={{ label: "Profit after costs", value: signed(r.net), tone: tone(r.net), note: `${signed(r.gross)} before costs` }} rest={[

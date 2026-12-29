@@ -354,7 +354,7 @@ class LiveEngine:
         if self._demote is None and eq <= self._peak * (1 - ALWAYS_ON.account_stop_pct / 100):
             self._demote = f"The account fell {ALWAYS_ON.account_stop_pct:g}% from its highest point."
             trader.stop_trading("account fell 5% from its highest point")
-            self._say("account_stop", f"{self._demote} Everything is being closed and the system returns to paper trading.", alert=True)
+            self._say("account_stop", f"{self._demote} Everything is being closed and the system returns to mock trading.", alert=True)
         if self._demote and not trader.trades:
             self.set_mode_now("paper", "engine", self._demote)
             # The limit has done its job. If the user goes live again, it is measured from that day's balance.
@@ -382,7 +382,7 @@ class LiveEngine:
             self.log.append(m)
             self.publish("live", m)
         if kind == "trade" and getattr(self, "_alert_trades", False):
-            self.alerts.send(f"{self.mode.upper()} {r['symbol']}: {r['exit_text']}")
+            self.alerts.send(f"{self.mode_name.upper()} {r['symbol']}: {r['exit_text']}")
 
     def _say(self, kind: str, text: str, *, alert: bool = False, ts: float | None = None) -> None:
         m = {"t": "note", "r": {"ts": int(ts or self.now()), "kind": kind, "text": text, "alert": alert}}
@@ -390,7 +390,7 @@ class LiveEngine:
         self.publish("live", m)
         if alert:
             log.warning("%s", text)
-            self.alerts.send(f"{self.mode.upper()}: {text}")
+            self.alerts.send(f"{self.mode_name.upper()}: {text}")
 
     # ------------------------------------------------------------------------------------------
     # End of the day
@@ -538,9 +538,14 @@ class LiveEngine:
     def trial_running(self) -> bool:
         return bool((self.repo.get("trial") or {}).get("active"))
 
+    @property
+    def mode_name(self) -> str:
+        """What the owner calls it: pretend money on live prices is Mock on screen, and paper in the records."""
+        return "mock" if self.mode == "paper" else self.mode
+
     def check_unlocked(self) -> None:
         if self.mode == "paper" and self.trial_running():
-            raise EngineError("Settings are locked while the paper trial runs. End the trial first; its days then start over.")
+            raise EngineError("Settings are locked while the mock trial runs. End the trial first; its days then start over.")
 
     def check_settings(self, doc: dict, confirm: str = "") -> dict:
         """Validate a settings change for the current mode."""
@@ -578,7 +583,7 @@ class LiveEngine:
         if mode == self.mode:
             return
         if mode not in ("paper", "live"):
-            raise EngineError("Choose paper or live.")
+            raise EngineError("Choose mock or live.")
         if self.mode == "live" and self.trader is None and self._open_trades("live"):
             raise EngineError("The last saved state still has open trades, and the trading session is not running right now to close them. Try again when it runs.")
         if mode == "live":
@@ -642,7 +647,7 @@ class LiveEngine:
             if self.problem:
                 why = self.problem
             elif self._feed_factory is None:
-                why = "No live prices. Connect a tastytrade account to the engine to run Paper and Live."
+                why = "No live prices. Connect a tastytrade account to the engine to run Mock and Live."
             elif now < s.open_ts:
                 why = "The market is closed."
         db_ok = self.recorder.ok

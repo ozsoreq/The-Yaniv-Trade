@@ -766,6 +766,6 @@ def test_the_change_log_names_every_control_action(app, c):
     c.post("/trial/end", json={"confirm": "END TRIAL"}, headers=h)
     enroll(c)
     got = [a["action"] for a in c.get("/audit", headers=h).json()]
-    assert {"kill switch pressed", "kill switch released", "paper trial ended early", "passkey added"} <= set(got)
+    assert {"kill switch pressed", "kill switch released", "mock trial ended early", "passkey added"} <= set(got)
     for route in app.routes:
         assert not (route.path.startswith("/audit") and {"POST", "PUT", "DELETE", "PATCH"} & set(getattr(route, "methods", None) or ()))

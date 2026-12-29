@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { KEY, api, getToken } from "@/lib/api";
-import { il, ny, signed, tone, weekday } from "@/lib/format";
+import { il, modeName, ny, signed, tone, weekday } from "@/lib/format";
 import { useAction, useData } from "@/lib/hooks";
 import { useChannel, type Channel } from "@/lib/socket";
 import type { Status } from "@/lib/types";
@@ -12,7 +12,7 @@ import { Login } from "./Login";
 import { Logo } from "./Logo";
 import { Failed, Icon, Notice, TypeToConfirm } from "./ui";
 
-/** What the top bar shows while a test is open, in place of the paper or live session. */
+/** What the top bar shows while a test is open, in place of the mock or live session. */
 export type TestBar = { profit: number | null; killed: boolean; running: boolean; kill: () => Promise<unknown>; rearm: () => Promise<unknown> };
 
 const StatusCtx = createContext<{ status: Status | null; reload: () => Promise<void> }>({ status: null, reload: async () => {} });
@@ -27,13 +27,13 @@ export function useTestBar(b: TestBar | null) {
   useEffect(() => () => set(null), [set]);
 }
 
-const NAV = [["/", "Live", "live"], ["/test", "Test", "test"], ["/results", "Results", "chart"], ["/stocks", "Stocks", "stocks"], ["/capabilities", "Capabilities", "caps"], ["/control", "Control", "control"]] as const;
+const NAV = [["/test", "Test", "test"], ["/mock", "Mock", "live"], ["/live", "Live", "money"], ["/results", "Results", "chart"], ["/stocks", "Stocks", "stocks"], ["/capabilities", "Capabilities", "caps"], ["/control", "Control", "control"]] as const;
 
 const THEMES = [["", "auto", "Same as this device"], ["light", "sun", "Light"], ["dark", "moon", "Dark"]] as const;
-/** Light, dark, or whatever the device uses. Remembered in this browser. */
+/** Dark unless another choice was made in this browser: light, or whatever the device uses. */
 function useTheme() {
-  const [theme, set] = useState("");
-  useEffect(() => { try { set(localStorage.getItem("yaniv-theme") ?? ""); } catch { /* storage is off: follow the device */ } }, []);
+  const [theme, set] = useState("dark");
+  useEffect(() => { try { set(localStorage.getItem("yaniv-theme") ?? "dark"); } catch { /* storage is off: it stays dark */ } }, []);
   useEffect(() => { if (theme) document.documentElement.dataset.theme = theme; else delete document.documentElement.dataset.theme; }, [theme]);
   return [theme, (t: string) => { set(t); try { localStorage.setItem("yaniv-theme", t); } catch { /* it lasts until the page closes */ } }] as const;
 }
@@ -43,13 +43,14 @@ const ThemeSwitch = ({ theme: [theme, set] }: { theme: Theme }) => (
   <div className="theme" role="group" aria-label="Colors">{THEMES.map(([k, icon, text]) => <button key={k} type="button" title={text} aria-label={text} aria-pressed={theme === k} onClick={() => set(k)}><Icon name={icon} /></button>)}</div>
 );
 
-function Side({ theme }: { theme: Theme }) {
+function Side({ theme, status }: { theme: Theme; status: Status | null }) {
   const path = usePathname();
+  const running = status?.running ? (status.mode === "live" ? "/live" : "/mock") : null;
   return (
     <aside className="side">
       <Link href="/" className="brand"><Logo /><span>Yaniv Trade</span></Link>
       <nav className="nav" aria-label="Screens">{NAV.map(([href, text, icon]) => (
-        <Link key={href} href={href} aria-current={(href === "/" ? path === "/" : path.startsWith(href)) ? "page" : undefined}><Icon name={icon} size={18} /><span>{text}</span></Link>
+        <Link key={href} href={href} aria-current={path.startsWith(href) ? "page" : undefined}><Icon name={icon} size={18} /><span>{text}</span>{href === running && <i className="pulse" title="Running now" />}</Link>
       ))}</nav>
       <ThemeSwitch theme={theme} />
     </aside>
@@ -97,7 +98,7 @@ function Inside({ children }: { children: ReactNode }) {
   const ctx = useMemo(() => ({ status, reload }), [status, reload]);
   return (
     <StatusCtx.Provider value={ctx}><LiveCtx.Provider value={live}><BarCtx.Provider value={setBar}>
-      <div className={`app ${onTest ? "in-test" : ""}`}><Side theme={theme} /><div className="page">
+      <div className={`app ${onTest ? "in-test" : ""}`}><Side theme={theme} status={status} /><div className="page">
       <TopBar status={status} live={live} test={bar} reload={reload} />
       <main>
         {error && <Failed text={error} />}
@@ -140,16 +141,16 @@ function TopBar({ status, live, test, reload }: { status: Status | null; live: C
   const killed = inTest ? test.killed : engineKilled;
   const profit = onTest ? test?.profit ?? null : live.view ? live.view.pnl : status ? status.today?.net ?? 0 : null;
   const stop = async () => { setUnsaved(!(await api.post<{ saved: boolean }>("/kill")).saved); await reload(); };
-  const label = inTest ? "Kill switch, test" : onTest ? `Kill switch, ${real === "live" ? "LIVE" : real}` : "Kill switch";
+  const label = inTest ? "Kill switch, test" : onTest ? `Kill switch, ${real === "live" ? "LIVE" : "mock"}` : "Kill switch";
   return (
     <header className={`bar ${mode}`}>
       <div className="bar-in">
-        <Link href="/control" className={`badge mode-${mode}`} title="Modes, gates, weights, prices and the change log">{(inTest || (!onTest && status?.running)) && <i className="pulse" aria-hidden />}{mode.toUpperCase()}</Link>
+        {real === "live" && <Link href="/live" className="badge mode-live" title="The engine is trading with real money">{status?.running && <i className="pulse" aria-hidden />}LIVE</Link>}
         <Clock />
         <div className="bar-right">
-          {profit !== null && <div className="profit" title={onTest ? "Pretend profit of this test, after costs" : "Profit after costs"}><span className="tiny">{onTest ? "This test" : "Today, after costs"}</span><b className={tone(profit)}>{signed(profit)}</b></div>}
+          {profit !== null && <div className="profit" title={onTest ? "Pretend profit of this test, after costs" : "Profit after costs"}><span className="tiny">{onTest ? "This test" : `${real === "live" ? "Live" : "Mock"} today, after costs`}</span><b className={tone(profit)}>{signed(profit)}</b></div>}
           {killed
-            ? <button className="btn outline-danger" disabled={busy} onClick={() => (inTest ? void run(test.rearm) : setAsking(true))}><Icon name="stop" />{onTest && !inTest ? `Stopped, ${real}. Resume` : "Stopped. Resume"}</button>
+            ? <button className="btn outline-danger" disabled={busy} onClick={() => (inTest ? void run(test.rearm) : setAsking(true))}><Icon name="stop" />{onTest && !inTest ? `Stopped, ${modeName(real)}. Resume` : "Stopped. Resume"}</button>
             : <button className="btn danger" disabled={busy} title="Closes every position, cancels every order, and stays stopped" onClick={() => void run(inTest ? test.kill : stop)}><Icon name="stop" />{label}</button>}
           {inTest && real === "live" && status?.running && !engineKilled && <button className="btn danger" onClick={() => void run(stop)}><Icon name="stop" />Kill switch, LIVE</button>}
         </div>
@@ -159,7 +160,7 @@ function TopBar({ status, live, test, reload }: { status: Status | null; live: C
       {asking && (
         <TypeToConfirm title="Release the kill switch" phrase="RESUME" button="Resume trading" error={error} onClose={() => { setAsking(false); setError(""); }}
           onConfirm={(confirm) => run(async () => { await api.post("/rearm", { confirm }); await reload(); })}>
-          <p>The engine may open new trades again right away, in {status?.mode === "live" ? "live mode with real money" : "paper mode"}.</p>
+          <p>The engine may open new trades again right away, in {status?.mode === "live" ? "live mode with real money" : "mock mode"}.</p>
         </TypeToConfirm>
       )}
     </header>

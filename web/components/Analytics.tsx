@@ -13,7 +13,7 @@ const DIMS: [Dim, string][] = [["stock", "Stock"], ["setup", "Setup"], ["exit", 
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 const label = (dim: Dim, key: string) => (dim === "setup" ? SETUPS[key] ?? key : dim === "side" ? (key === "long" ? "Bought" : "Sold short") : cap(key));
 
-/** How a set of trades performed: the same panel for a running test, a finished one, and the paper or live session. */
+/** How a set of trades performed: the same panel for a running test, a finished one, and the mock or live session. */
 export function Analytics({ trades, startMoney, open = null, tools, note, empty = "The numbers fill in with the first finished trade." }: {
   trades: Trade[]; startMoney: number | null; open?: number | null; tools?: ReactNode; note?: ReactNode; empty?: string;
 }) {

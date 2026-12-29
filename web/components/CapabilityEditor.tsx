@@ -100,4 +100,4 @@ export function CapabilityEditor({ doc, onChange, meta, symbols, locked = false 
   return <>{groups.map((g) => <section className="panel" key={g}><div className="panel-head"><h2>{g}</h2><span className="tag">{of(g).filter((c) => doc.all[c.key].enabled).length} of {of(g).length} on</span></div><div className="caps">{of(g).map((c) => <Cap key={c.key} c={c} doc={doc} onChange={onChange} symbols={symbols} locked={locked} />)}</div></section>)}</>;
 }
 
-export const Locked = () => <Notice kind="warn">Settings are locked while the paper trial runs, so all 20 days test the same setup.</Notice>;
+export const Locked = () => <Notice kind="warn">Settings are locked while the mock trial runs, so all 20 days test the same setup.</Notice>;

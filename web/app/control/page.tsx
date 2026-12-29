@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useStatus } from "@/components/Shell";
 import { Confirm, Failed, Head, Icon, Loading, Notice, Progress, TypeToConfirm } from "@/components/ui";
 import { CHANGED, api, setToken } from "@/lib/api";
-import { count, day, num, nyDay, pct, signed, usd } from "@/lib/format";
+import { count, day, modeName, num, nyDay, pct, signed, usd } from "@/lib/format";
 import { useAction, useData } from "@/lib/hooks";
 import { checkPasskey, createPasskey, passkeyOptions } from "@/lib/passkey";
 import type { Change, Fees, Mode, Summary } from "@/lib/types";
@@ -39,15 +39,15 @@ function ModePanel({ g, mode, reload }: { g: Gates; mode: Mode; reload: () => Pr
   const close = () => { setAsking(null); setError(""); };
   const go = (path: string, body: object) => run(async () => { await api.post(path, body); await reload(); });
   return (
-    <section className="panel"><h2>Mode: {mode === "live" ? "Live, real money" : "Paper, pretend money"}</h2>
+    <section className="panel"><h2>Mode: {mode === "live" ? "Live, real money" : "Mock, pretend money"}</h2>
       {mode === "paper" ? <><p className="muted">{g.live_locked ?? "Gates 1 to 4 have passed. Live trading is available."}</p>
         <div className="row"><button className="btn danger" disabled={!!g.live_locked || busy} onClick={() => setAsking("live")}>Switch to live…</button></div></>
-        : <><p className="muted">The system returns to paper by itself if the account falls 5% from its highest point.</p><div className="row"><button className="btn" disabled={busy} onClick={() => void go("/mode", { mode: "paper" })}>Return to paper</button></div></>}
+        : <><p className="muted">The system returns to mock by itself if the account falls 5% from its highest point.</p><div className="row"><button className="btn" disabled={busy} onClick={() => void go("/mode", { mode: "paper" })}>Return to mock</button></div></>}
       {g.live_cap && <><p>Largest position: <b>{usd(g.live_cap.usd, 0)}</b> since {day(g.live_cap.since)}.</p>
         <div className="row"><button className="btn" disabled={!!g.scale_up_blocked || busy} onClick={() => setAsking("size")}>Double it…</button>{g.scale_up_blocked && <span className="small muted" style={{ flex: 1 }}>{g.scale_up_blocked}</span>}</div></>}
       {!asking && <Failed text={error} />}
       {asking === "live" && <TypeToConfirm danger title="Trade with real money?" phrase="TRADE REAL MONEY" button="Switch to live" error={error} onClose={close} onConfirm={(confirm) => run(async () => { await api.post("/mode", { mode: "live", confirm, passkey: await checkPasskey() }); await reload(); })}>
-        <p>The engine will place real orders in your tastytrade account, with positions of up to {usd(g.live_cap?.usd ?? 750, 0)} each. You can lose money. Your passkey is asked for once more.</p>{g.trial.active && <p>This ends the paper trial.</p>}</TypeToConfirm>}
+        <p>The engine will place real orders in your tastytrade account, with positions of up to {usd(g.live_cap?.usd ?? 750, 0)} each. You can lose money. Your passkey is asked for once more.</p>{g.trial.active && <p>This ends the mock trial.</p>}</TypeToConfirm>}
       {asking === "size" && g.live_cap && <TypeToConfirm danger title={`Allow positions of up to ${usd(g.live_cap.usd * 2, 0)}?`} phrase="DOUBLE" button="Double the size" error={error} onClose={close} onConfirm={(confirm) => go("/scale-up", { confirm })}><p>Gains and losses both become about twice as large. The limit of 25% of the account in one stock still applies.</p></TypeToConfirm>}
     </section>
   );
@@ -57,14 +57,16 @@ function TrialPanel({ g, mode, reload }: { g: Gates; mode: Mode; reload: () => P
   const [ending, setEnding] = useState(false);
   const { error, busy, run } = useAction();
   const t = g.trial;
+  const first = g.gates.find((x) => x.gate <= 3 && !x.passed);
   return (
-    <section className="panel"><h2>Paper trial</h2>
-      {t.active ? <><p><b>{t.days} of {t.needed}</b> trading days, since {day(t.start!)}. Settings are locked until it ends.</p><Progress label="Trading days of the paper trial" done={Math.min(t.days, t.needed) / t.needed} />
+    <section className="panel"><h2>Mock trial</h2>
+      {t.active ? <><p><b>{t.days} of {t.needed}</b> trading days, since {day(t.start!)}. Settings are locked until it ends.</p><Progress label="Trading days of the mock trial" done={Math.min(t.days, t.needed) / t.needed} />
         <div className="row"><button className="btn" onClick={() => setEnding(true)}>End the trial early…</button></div></>
-        : <><p className="muted">Runs one fixed setup on live prices for {t.needed} trading days, with every setting locked. Gates 1 to 3 come first.</p>
-          <div className="row"><button className="btn" disabled={busy || mode === "live"} onClick={() => void run(async () => { await api.post("/trial/start"); await reload(); })}>Start the paper trial</button></div></>}
+        : <><p className="muted">Runs one fixed setup on live prices for {t.needed} trading days, with every setting locked. You do not need it to use Test or Mock; it is the last check before real money.</p>
+          {first && <p>Opens after gates 1 to 3. Next is gate {first.gate}, {first.title.toLowerCase()}.</p>}
+          <div className="row"><button className="btn" disabled={busy || mode === "live" || !!first} onClick={() => void run(async () => { await api.post("/trial/start"); await reload(); })}>Start the mock trial</button></div></>}
       {!ending && <Failed text={error} />}
-      {ending && <TypeToConfirm title="End the paper trial?" phrase="END TRIAL" button="End trial" error={error} onClose={() => setEnding(false)} onConfirm={(confirm) => run(async () => { await api.post("/trial/end", { confirm }); await reload(); })}><p>The {count(t.days, "day")} so far will not count. A new trial starts from zero.</p></TypeToConfirm>}
+      {ending && <TypeToConfirm title="End the mock trial?" phrase="END TRIAL" button="End trial" error={error} onClose={() => setEnding(false)} onConfirm={(confirm) => run(async () => { await api.post("/trial/end", { confirm }); await reload(); })}><p>The {count(t.days, "day")} so far will not count. A new trial starts from zero.</p></TypeToConfirm>}
     </section>
   );
 }
@@ -152,6 +154,7 @@ function FeedChecks() {
     })}</tbody></table> : <p className="muted">No checks yet. They need live prices and an Alpaca key.</p>}</section>;
 }
 
+const sentence = (s: string) => s[0].toUpperCase() + s.slice(1);
 type Entry = { id: number; at: string; who: string; action: string; detail: Record<string, unknown> | null };
 const WHO: Record<string, string> = { owner: "you", engine: "the engine", "command line": "the command line", unknown: "someone who was not let in" };
 const WORDS: Record<string, string> = {
@@ -164,7 +167,7 @@ function details(d: Entry["detail"]): string[] {
   if (!d) return [];
   const out = ((d.changes as Change[] | undefined) ?? []).map((c) => `${c.capability}${c.stock ? ` for ${c.stock}` : ""}, ${c.setting.toLowerCase()}: ${c.from} → ${c.to}`);
   if (Array.isArray(d.checks)) out.push(...(d.checks as Gate["checks"]).filter((c) => !c.ok).map((c) => `${c.name}: ${c.detail}`));
-  const short = Object.entries(WORDS).filter(([k]) => d[k] !== undefined && d[k] !== null && d[k] !== "").map(([k, w]) => `${w} ${d[k]}`.replace("$ ", "$").trim());
+  const short = Object.entries(WORDS).filter(([k]) => d[k] !== undefined && d[k] !== null && d[k] !== "").map(([k, w]) => `${w} ${k === "mode" ? modeName(String(d[k])) : d[k]}`.replace("$ ", "$").trim());
   if (typeof d.from === "number") short.push(`version ${d.from} → ${d.to}`);
   else if (d.from) short.push(`days ${d.from} to ${d.to}`);
   if (short.length) out.unshift(short.join(", "));
@@ -180,7 +183,7 @@ function Audit() {
   }, [reload]);
   return <section className="panel log-panel"><h2>Change log</h2>{data?.length ? <ol className="log audit">{data.map((a) => {
     const more = details(a.detail);
-    return <li key={a.id}><time>{when(a.at)}</time><span>{a.action[0].toUpperCase() + a.action.slice(1)} <span className="muted">by {WHO[a.who] ?? a.who}</span>
+    return <li key={a.id}><time>{when(a.at)}</time><span>{sentence(a.action.replace("paper trial", "mock trial"))} <span className="muted">by {WHO[a.who] ?? a.who}</span>
       {more.slice(0, 3).map((x, i) => <span key={i} className="small muted" style={{ display: "block", overflowWrap: "anywhere" }}>{x}</span>)}
       {more.length > 3 && <details className="small muted"><summary>{more.length - 3} more</summary>{more.slice(3).map((x, i) => <span key={i} style={{ display: "block", overflowWrap: "anywhere" }}>{x}</span>)}</details>}</span></li>;
   })}</ol> : <p className="muted">Nothing yet.</p>}</section>;

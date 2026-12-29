@@ -44,7 +44,7 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
   };
 
   // -- every screen --
-  for (const [path, title] of [["/", "Live"], ["/capabilities", "Capabilities"], ["/stocks", "Stocks"], ["/stocks/NVDA", "NVDA, NVIDIA"], ["/results", "Results"], ["/test", "Test"], ["/control", "Mode and gates"]])
+  for (const [path, title] of [["/", "Test"], ["/mock", "Mock"], ["/live", "Live"], ["/capabilities", "Capabilities"], ["/stocks", "Stocks"], ["/stocks/NVDA", "NVDA, NVIDIA"], ["/results", "Results"], ["/test", "Test"], ["/control", "Mode and gates"]])
     await check(`${path} opens`, async () => { await page.goto(web + path); await page.waitForSelector(`h1:has-text("${title}")`); });
   await check("an unknown test explains itself", async () => { await page.goto(web + "/test/000000000000"); await page.waitForSelector(".notice, .empty"); });
 
@@ -236,7 +236,7 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
   // -- phone --
   const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const small = await phone.newPage();
-  for (const path of ["/", "/capabilities", "/stocks", "/stocks/NVDA", "/results", "/test", "/control", new URL(url || web).pathname])
+  for (const path of ["/mock", "/live", "/capabilities", "/stocks", "/stocks/NVDA", "/results", "/test", "/control", new URL(url || web).pathname])
     await check(`${path.startsWith("/stocks/") ? "Q15 " : ""}${path} fits a phone`, async () => {
       await small.goto(web + path);
       await small.waitForSelector("main h1");

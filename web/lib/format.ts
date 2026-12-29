@@ -57,4 +57,6 @@ export const duration = (s: number) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)
 export const tone = (v: number) => (v > 0.004 ? "up" : v < -0.004 ? "down" : "");
 export const SETUPS: Record<string, string> = { breakout: "Breakout", pullback: "Pullback", snapback: "Snap-back", practice: "Practice", recovered: "Recovered" };
 export const COSTS: Record<string, string> = { spread: "Spread", slippage: "Slippage", commission: "Commission", clearing: "Clearing", regulatory: "Regulatory fees" };
+/** The engine calls pretend money on live prices "paper". On screen it is Mock. */
+export const modeName = (mode: string | undefined) => (mode === "live" ? "live" : "mock");
 export const isMadeUp = (source?: string) => source === "synthetic";

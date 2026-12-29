@@ -10,7 +10,7 @@ import { useStatus, useTestBar } from "@/components/Shell";
 import { TradeTable } from "@/components/Trades";
 import { Dialog, Failed, Head, Icon, Loading, Notice, Pass, Progress, Seg, Tabs, TestFacts } from "@/components/ui";
 import { api } from "@/lib/api";
-import { count, day, isMadeUp, num, ny, pct, signed, testName, tone, usd } from "@/lib/format";
+import { count, day, isMadeUp, modeName, num, ny, pct, signed, testName, tone, usd } from "@/lib/format";
 import { useAction, useData } from "@/lib/hooks";
 import { useChannel } from "@/lib/socket";
 import type { Capabilities, Change, DrillResult, Run, RunPart, SettingsDoc, TestOptions } from "@/lib/types";
@@ -102,7 +102,7 @@ function Finished({ run }: { run: Run }) {
   const two = parts.length > 1;
   return (
     <>
-      <Top run={run} actions={<button className="btn" onClick={() => setCopying(true)}>Copy settings to {status?.mode ?? "paper"}…</button>} />
+      <Top run={run} actions={<button className="btn" onClick={() => setCopying(true)}>Copy settings to {modeName(status?.mode)}…</button>} />
       {run.status === "stopped" && <Notice>This test was stopped early, so the last day is not complete.</Notice>}
       {two && <div className="cols"><Compare parts={parts} /><section className="panel"><h2>How the setups differ</h2>{run.differences.length ? <Changes list={run.differences} was={parts[0].label ?? "Setup A"} now={parts[1].label ?? "Setup B"} /> : <p className="muted">They do not differ.</p>}</section></div>}
       {two && <Seg label="Setup" value={String(variant)} onChange={(v) => setVariant(Number(v))} options={parts.map((x, i) => [String(i), x.label ?? `Setup ${i + 1}`])} />}
@@ -159,12 +159,12 @@ function CopyDialog({ id, variant, label, onClose }: { id: string; variant?: num
   const mode = status?.mode ?? "paper";
   const stopOff = data?.changes.some((c) => c.capability === "Stop loss" && c.to === "off") && mode === "live";
   return (
-    <Dialog title={`Copy the settings of ${label} to ${mode}`} onClose={onClose}>
+    <Dialog title={`Copy the settings of ${label} to ${modeName(mode)}`} onClose={onClose}>
       {!data ? <Loading error={error} /> : done ? <Notice>Copied. New trades use these settings from now on.</Notice> : !data.changes.length ? <p>These are already your saved settings. There is nothing to copy.</p> : <>
-        <p>This changes {count(data.changes.length, "setting")} that {mode === "live" ? <b>real trades</b> : "paper trades"} will use. Open trades keep their rules.</p><Changes list={data.changes} />
+        <p>This changes {count(data.changes.length, "setting")} that {mode === "live" ? <b>real trades</b> : "mock trades"} will use. Open trades keep their rules.</p><Changes list={data.changes} />
         {stopOff && <label className="field"><span>This turns off a stop loss. Type NO STOP LOSS to confirm</span><input type="text" value={typed} onChange={(e) => setTyped(e.target.value)} /></label>}
         <Failed text={failed} />
-        <div className="row end"><button className={`btn ${mode === "live" ? "danger" : "primary"}`} disabled={busy} onClick={() => void run(async () => { await api.post(`/tests/${id}/copy`, { variant: variant ?? null, confirm: typed }); setDone(true); })}>Copy to {mode}</button></div></>}
+        <div className="row end"><button className={`btn ${mode === "live" ? "danger" : "primary"}`} disabled={busy} onClick={() => void run(async () => { await api.post(`/tests/${id}/copy`, { variant: variant ?? null, confirm: typed }); setDone(true); })}>Copy to {modeName(mode)}</button></div></>}
     </Dialog>
   );
 }

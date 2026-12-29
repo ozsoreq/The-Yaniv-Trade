@@ -170,7 +170,7 @@ def backtest(a, cfg: Config, gate: bool = False) -> None:
             v = repo.add_version(weights_table, w.table, "Made the way gate 2 tested, on the newest days", status="proposed", trained_from=first, trained_to=last,
                                  metrics={"kind": "fitted", "gate2": setup["id"], "train_days": a.train})
             repo.audit("command line", "weights proposed", {"version": v})
-            print(f"\nGate 2 passed. Approve weights version {v} in the app before you start the paper trial.")
+            print(f"\nGate 2 passed. Approve weights version {v} in the app before you start the mock trial.")
         else:
             print("\nGate 2 not passed. The design says to stop here rather than go live.")
     else:

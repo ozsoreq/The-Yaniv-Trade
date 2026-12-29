@@ -346,7 +346,7 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
     @app.post("/trial/start")
     def start_trial(who: Who = me) -> dict:
         if engine.mode != "paper":
-            raise EngineError("The paper trial runs in Paper mode.")
+            raise EngineError("The mock trial runs in Mock mode.")
         with changing:
             return gates.start_trial(repo, engine.now(), who)
 

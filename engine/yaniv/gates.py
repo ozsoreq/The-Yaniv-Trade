@@ -36,7 +36,7 @@ from .thresholds import SMALL_LIVE_USD as SMALL_LIVE_USD
 from .universe import ALL_SYMBOLS, SYMBOLS
 
 TITLES = {
-    1: "Collect data", 2: "Test on past data", 3: "Build the app", 4: "Paper trade", 5: "Small live trial", 6: "Scale up slowly",
+    1: "Collect data", 2: "Test on past data", 3: "Build the app", 4: "Mock trade", 5: "Small live trial", 6: "Scale up slowly",
 }
 NEEDS = {
     1: "At least two years of prices, and 20 sampled trading days with no unexplained gaps.",
@@ -131,7 +131,7 @@ def live_allowed(repo: Repo) -> str | None:
         return why
     paper, tested = _entry(repo, 4).get("setup") or {}, _entry(repo, 2)["setup"]
     if (paper.get("gate2"), paper.get("trading")) != (tested["id"], tested["trading"]):
-        return "The paper trial that passed used another setup. Run a new paper trial."
+        return "The mock trial that passed used another setup. Run a new mock trial."
     return None
 
 
@@ -233,9 +233,9 @@ def start_trial(repo: Repo, now: float, who: str) -> dict[str, Any]:
     """Freeze the tested setup for the paper trial. A day counts only if the whole session was in the trial."""
     for n in (1, 2, 3):
         if not passed(repo, n):
-            raise GateError(f"Gate {n} ({TITLES[n].lower()}) must pass before the paper trial.")
+            raise GateError(f"Gate {n} ({TITLES[n].lower()}) must pass before the mock trial.")
     if (repo.get("trial") or {}).get("active"):
-        raise GateError("A paper trial is already running.")
+        raise GateError("A mock trial is already running.")
     if why := setup_problem(repo):
         raise GateError(why)
     today = ny_datetime(now).date()
@@ -244,7 +244,7 @@ def start_trial(repo: Repo, now: float, who: str) -> dict[str, Any]:
     trial = {"start": start.isoformat(), "active": True, "settings_version": repo.settings()[0], "instructions_version": repo.instructions()[0],
              "weights_version": repo.active_weights()[0].version, "fees": repo.fees(), "gate2": tested["id"], "trading": tested["trading"]}
     repo.set("trial", trial)
-    repo.audit(who, "paper trial started", {k: v for k, v in trial.items() if k != "fees"})
+    repo.audit(who, "mock trial started", {k: v for k, v in trial.items() if k != "fees"})
     return trial
 
 
@@ -254,10 +254,10 @@ def end_trial(repo: Repo, who: str) -> dict[str, Any]:
     if old.get("active"):
         repo.set("trials_ended", [*repo.get("trials_ended", []), {**old, "active": False}])
         if passed(repo, 4):
-            record(repo, 4, _result([("Paper trial", False, "the trial was ended")]), who)
+            record(repo, 4, _result([("Mock trial", False, "the trial was ended")]), who)
     if not old.get("completed"):
         repo.set("trial", {"active": False})
-    repo.audit(who, "paper trial ended early", {"start": old.get("start")})
+    repo.audit(who, "mock trial ended early", {"start": old.get("start")})
     return repo.get("trial") or {"active": False}
 
 
@@ -307,7 +307,7 @@ def check_paper(repo: Repo, replay: dict[str, Any] | None) -> dict[str, Any]:
     """`replay` holds the trades of replaying the trial's days, see `replay_trial`."""
     trial, days = repo.get("trial") or {}, trial_days(repo)
     if not (trial.get("active") or trial.get("completed")):
-        return _result([("Paper trial started", False, "start it from the gates panel")])
+        return _result([("Mock trial started", False, "start it from the gates panel")])
     counted = {d["day"] for d in days}
     trades = [t for t in repo.trades("paper", date.fromisoformat(trial["start"])) if ny_datetime(t["entry_ts"]).date() in counted]
     same = all(d["settings_version"] == trial.get("settings_version") for d in days) and all(t[k] == trial.get(k) for t in trades for k in _VERSIONS)
@@ -327,7 +327,7 @@ def check_paper(repo: Repo, replay: dict[str, Any] | None) -> dict[str, Any]:
         money = days[0]["start_equity"] if days else 10_000
         checks += [
             (f"At least {MATCH_SHARE:.0%} of the trades are the same as in the replay", share >= MATCH_SHARE,
-             f"{len(pairs)} the same, of {len(trades)} on paper and {len(theirs)} in the replay"),
+             f"{len(pairs)} the same, of {len(trades)} in mock and {len(theirs)} in the replay"),
             (f"Similar profit on those trades (within {MATCH_PROFIT_PCT:g}% of the account)", bool(pairs) and abs(a - b) <= MATCH_PROFIT_PCT / 100 * money,
              f"${a:,.2f} against ${b:,.2f}"),
         ]

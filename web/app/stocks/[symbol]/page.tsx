@@ -75,7 +75,7 @@ function Edit({ s, locked, reload }: { s: Stock; locked: boolean; reload: () => 
       <div className="row"><button className="btn primary" disabled={locked || busy || !dirty} onClick={() => void run(async () => {
         await api.put(`/stocks/${s.symbol}`, { base_version: s.instructions_version, ...Object.fromEntries(keys.map((k) => [k, f[k] ?? ""])) });
         set(null); await reload(); setDone(true);
-      })}>Save instructions</button>{done && !dirty && <span className="muted" role="status">Saved</span>}{locked && <span className="muted">Locked during the paper trial</span>}</div>
+      })}>Save instructions</button>{done && !dirty && <span className="muted" role="status">Saved</span>}{locked && <span className="muted">Locked during the mock trial</span>}</div>
     </section>
   );
 }

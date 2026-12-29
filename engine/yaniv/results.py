@@ -46,6 +46,6 @@ def export_csv(repo: Repo, trades: list[dict[str, Any]], mode: str) -> str:
         if rate:
             day, x = rate
             ils = [day.isoformat(), f"{x:.4f}", *(f"{v * x:.2f}" for v in (open_usd, close_usd, fees, t["net"]))]
-        w.writerow([t["id"], mode, t["symbol"], t["side"], t["qty"], opened.strftime("%Y-%m-%d %H:%M:%S"), closed.strftime("%Y-%m-%d %H:%M:%S"),
+        w.writerow([t["id"], "mock" if mode == "paper" else mode, t["symbol"], t["side"], t["qty"], opened.strftime("%Y-%m-%d %H:%M:%S"), closed.strftime("%Y-%m-%d %H:%M:%S"),
                     f"{t['entry_price']:.4f}", f"{t['exit_price']:.4f}", f"{open_usd:.2f}", f"{close_usd:.2f}", f"{fees:.4f}", f"{t['net']:.2f}", *ils])
     return f.getvalue()

@@ -5,7 +5,7 @@ An automated trader for ten large US stocks, built from the "Micro-trading syste
 > **It has not been shown to make money.** The starting signal weights were set by hand. The prices made by `yaniv demo` are invented, and any profit on them means nothing.
 
 - `engine/`: Python. Strategy, risk limits, pretend broker, tastytrade adapter, tests, API and command line.
-- `web/`: Next.js. The five screens (Live, Capabilities, Stocks, Results, Test), plus a page for modes and gates behind the PAPER/LIVE label.
+- `web/`: Next.js. The screens: Test (past days), Mock (live prices, pretend money), Live (real money), Results, Stocks, Capabilities, and Control (modes and gates). In the code and the records, Mock is called `paper`.
 
 ## Try it on your own computer
 
@@ -34,13 +34,13 @@ Open http://localhost:3000 and start a replay on the Test screen.
 | 1. Data | Two years of real prices without gaps | Alpaca keys, `yaniv download`, then **Check now** in the app |
 | 2. Past data | 500 trades, and on 60 unseen days a steady profit after costs from at least 100 trades, also with the running cost paid and with costs doubled | `yaniv refresh`, `yaniv backtest` while trying ideas, then `yaniv gate 2` |
 | 3. App | All nine practice emergencies pass | Buttons on a running test |
-| 4. Paper | 20 trading days and 20 trades on live prices, at least 80% of them the same as in a replay | tastytrade account, approve the weights from gate 2, then **Start the paper trial** |
+| 4. Mock | 20 trading days and 20 trades on live prices, at least 80% of them the same as in a replay | tastytrade account, approve the weights from gate 2, then **Start the mock trial** |
 | 5. Small live | 20 days at $750 a position, real costs at most 1.25 times the assumed ones | **Switch to live** |
 | 6. Scale up | A profitable month before each doubling | **Double it** |
 
 `yaniv backtest` leaves the last 60 stored days alone. Every `yaniv gate 2` looks at them, so run it only when you have settled on a setup. After a look it runs again only when 20 newer trading days have been added, and every look stays on the list in the app. The engine counts the combinations you try and refuses the gate after 20. If gate 2 fails, the document says to stop.
 
-What passes is what trades. When gate 2 passes, it fits the final signal weights the same way and offers them on the mode page. The paper trial and the first switch to live need those weights, or later weekly ones made the same way, and the same settings and stock instructions. Your own notes may change. After the switch you may change settings, and the app then says on every screen that live trading differs from what was tested.
+What passes is what trades. When gate 2 passes, it fits the final signal weights the same way and offers them on the mode page. The mock trial and the first switch to live need those weights, or later weekly ones made the same way, and the same settings and stock instructions. Your own notes may change. After the switch you may change settings, and the app then says on every screen that live trading differs from what was tested.
 
 Gate 2 also needs past Fed, inflation, jobs and earnings dates for the days it tests, and names what is missing. The first three are built in for December 2024 to December 2026; `yaniv refresh` loads the earnings dates.
 
