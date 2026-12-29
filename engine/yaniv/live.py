@@ -23,6 +23,8 @@ from .clock import Session, is_trading_day, next_trading_day, ny_datetime, ny_to
 from .coach import Coach, in_words
 from .config import Config
 from .costs import FeeTable
+from .day_news import DayNews
+from .day_news import in_words as news_in_words
 from .feed.alpaca import AlpacaHistory
 from .feed.delayed import DELAY_S, DelayedFeed
 from .feed.dxlink import DxLinkFeed
@@ -85,6 +87,7 @@ class LiveEngine:
         self.coach = Coach(repo, store, self._coach_done)
         self.modes = Modes(repo, store, self._modes_done)
         self.runs.trained = self.modes.latest
+        self.day_news = DayNews(repo, store, cfg, self._day_news_done)
         self.runs.make_room = self._rest
         self.tasty = TastyClient(cfg.tasty_secret, cfg.tasty_refresh) if cfg.has_broker else None
         # Without a broker, Mock runs on Alpaca's free prices, and then the engine's clock is as late as they are
@@ -536,6 +539,7 @@ class LiveEngine:
         await self.history.pause()
         await self.coach.pause()
         await self.modes.pause()
+        await self.day_news.pause()
 
     async def _background(self, today: date) -> None:
         """Learning and past prices share a small server, so only one of them works at a time: first the model behind
@@ -543,7 +547,7 @@ class LiveEngine:
         None of it runs next to a test: together they can fill the memory of the server and stop the engine."""
         if self.runs.busy():
             return
-        if self.modes.active:
+        if self.modes.active or self.day_news.active:
             return
         if self.modes.next and (said := await asyncio.to_thread(self._start_chosen)):
             self._say("modes", said, alert=True)
@@ -554,6 +558,10 @@ class LiveEngine:
         if await self.modes.due() and not self.runs.busy():
             await self.history.pause()
             self.modes.start()
+            return
+        if await self.day_news.due() and not self.runs.busy():  # minutes, not hours
+            await self.history.pause()
+            self.day_news.start()
             return
         if self.history.active and not self.history.older:
             return
@@ -583,6 +591,10 @@ class LiveEngine:
     def _modes_done(self, result: dict[str, Any], version: int) -> None:
         self._say("modes", modes_in_words(result, self.modes.next is not None), alert=not result["why"])
 
+    def _day_news_done(self, result: dict[str, Any], _runs: int) -> None:
+        if said := news_in_words(result):
+            self._say("day_news", said)
+
     def _coach_done(self, result: dict[str, Any], version: int) -> None:
         self._say("coach", in_words(result), alert=result["better"])
 
@@ -593,7 +605,7 @@ class LiveEngine:
 
     def _maybe_stop(self, now: float) -> None:
         """On a server that bills by the hour, stop when there is nothing to do."""
-        if self.viewers() or self.runs.busy() or self.job or self.history.active or self.coach.active or self.modes.active:
+        if self.viewers() or self.runs.busy() or self.job or self.history.active or self.coach.active or self.modes.active or self.day_news.active:
             self.last_used = time.monotonic()
         today = ny_datetime(now).date()
         s = session(today) if is_trading_day(today) else None
@@ -830,6 +842,7 @@ class LiveEngine:
         await self.history.pause()
         await self.coach.pause()
         await self.modes.pause()
+        await self.day_news.pause()
         await self.runs.stop_all()
         if self.day and self.buffer:
             await asyncio.to_thread(self._checkpoint, self.day)

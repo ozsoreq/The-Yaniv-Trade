@@ -329,6 +329,26 @@ class Repo:
         with self.engine.begin() as c:
             _set_state(c, key, value)
 
+    def add_news(self, rows: list[dict[str, Any]]) -> None:
+        """Keep what is not there yet. The same news may be given twice."""
+        rows = list({(r["id"], r["symbol"]): r for r in rows}.values())
+        if not rows:
+            return
+        x = t.news.c
+        with self.engine.begin() as c:
+            lo, hi = min(r["ts"] for r in rows), max(r["ts"] for r in rows)
+            have = {tuple(r) for r in c.execute(select(x.id, x.symbol).where(x.ts >= lo, x.ts <= hi))}
+            if new := [r for r in rows if (r["id"], r["symbol"]) not in have]:
+                c.execute(insert(t.news), new)
+
+    def news(self, since: int) -> list[dict]:
+        x = t.news.c
+        return self._rows(select(x.symbol, x.ts, x.kind, x["items"], x.tagged).where(x.ts >= since).order_by(x.ts))
+
+    def news_counts(self) -> dict[str, int]:
+        with self.engine.connect() as c:
+            return {k: n for k, n in c.execute(select(t.news.c.kind, func.count(func.distinct(t.news.c.id))).group_by(t.news.c.kind))}
+
     def save_feed_check(self, day: date, symbol: str, **values: Any) -> None:
         self._upsert(t.feed_checks, {"day": day, "symbol": symbol}, values)
 

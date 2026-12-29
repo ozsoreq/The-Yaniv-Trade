@@ -104,6 +104,13 @@ market_calendar = Table(
     Column("confirmed", Boolean, nullable=False, default=True), Column("source", Text), _created(),
 )
 
+news = Table(  # articles and company filings about a stock, by the time they came out
+    "news", meta,
+    Column("id", String(40), primary_key=True), Column("symbol", String(8), primary_key=True), Column("ts", Integer, nullable=False),
+    Column("kind", String(8), nullable=False), Column("title", Text), Column("items", String(80)), Column("tagged", Integer),
+    Index("ix_news_ts", "ts"),
+)
+
 decisions = Table(
     "decisions", meta,
     Column("id", Integer, primary_key=True), Column("mode", String(6), nullable=False), Column("ts", Integer, nullable=False),

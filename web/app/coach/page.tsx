@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { DayNews } from "@/components/DayNews";
 import { useStatus } from "@/components/Shell";
 import { Failed, Head, Loading, Notice, Progress } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -42,7 +43,8 @@ export default function CoachScreen() {
         <tbody>{older.map((r) => <tr key={r.version}><td className="nowrap">{r.version}</td><td data-k="Result">{STATUS[r.status]}</td>
           <td className="nowrap" data-k="Tested on">{day(r.check.from, false)} to {day(r.check.to)}</td>
           <td className="n" data-k="Your settings">{r.checked ? signed(r.checked.current.net) : "–"}</td><td className="n" data-k="Coach’s settings">{r.checked ? signed(r.checked.new.net) : "–"}</td></tr>)}</tbody></table></div></section>}
-      <section className="panel"><h2>What it may change</h2>
+      <DayNews />
+      <section className="panel"><h2>What the coach may change</h2>
         <p>The stop loss, the profit target, the time limit, how strict it is about entering, and the model that predicts each move: how strongly each signal counts for each stock, or decision trees if they clearly do better.</p>
         <p className="muted">It never touches how much money goes into a trade, the daily loss limit, the kill switch or the checks before real money.</p></section>
     </>

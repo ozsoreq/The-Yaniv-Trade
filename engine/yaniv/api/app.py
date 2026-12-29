@@ -611,6 +611,11 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
     def get_coach(_: Who = me) -> dict:
         return {**engine.coach.view(), "reports": engine.coach.reports()}
 
+    @app.get("/day-news")
+    def get_day_news(_: Who = me) -> dict:
+        """Whether news and the kind of day would help. It only measures."""
+        return engine.day_news.view()
+
     @app.post("/coach/{version}/{decision}")
     def decide_coach(version: RowId, decision: Literal["approve", "reject"], who: Who = me) -> dict:
         with changing:

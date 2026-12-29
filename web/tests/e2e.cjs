@@ -260,6 +260,12 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
   // -- phone --
   const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const small = await phone.newPage();
+  await check("Coach: the news measurement is there and says that it changes nothing", async () => {
+    await page.goto(`${web}/coach`);
+    const p = page.locator("section", { has: page.getByRole("heading", { name: "Would news help?" }) });
+    await p.waitFor();
+    return /does not change any trade/.test(await p.innerText()) && /Company filings/.test(await p.innerText());
+  });
   for (const path of ["/mock", "/live", "/capabilities", "/stocks", "/stocks/NVDA", "/results", "/test", "/coach", "/control", new URL(url || web).pathname])
     await check(`${path.startsWith("/stocks/") ? "Q15 " : ""}${path} fits a phone`, async () => {
       await small.goto(web + path);

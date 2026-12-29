@@ -71,6 +71,8 @@ With 65 days stored, the coach starts by itself and repeats when 5 newer days ar
 3. **Decide.** It proposes the candidate only if it made money there after costs, in at least 20 trades, and beat the current setup with a score of 2.
 4. **Ask.** The Coach screen shows the result either way. Nothing changes until you approve it, and never while live trading is on.
 
+**Would news help?** On the same screen, a separate measurement (`day_news.py`, `day_search.py`) runs after each new day, from 11 stored days on. It collects Benzinga's articles through Alpaca, and 8-K filings from the SEC when `SEC_USER_AGENT` is set, starting 45 days before the first stored day. News is counted, not read. A small model of its own guesses each stock's next half hour, first with what the trading model sees, then also with the kind of day, then also with the counted news. An addition "helps" with a score of 3 on 40 or more days that the model was not fitted on. It never changes a trade, and it is not part of the code that decides when the risk modes are trained again.
+
 XGBoost is only used to learn. Approved trees are stored as plain numbers, and the trading engine reads them without the library. Gate 2 and `retune` fit the kind of model that is in use, so what is tested is what trades.
 
 It never touches position size, the daily loss limit, the kill switch or the gates. Approved settings were chosen with those newest days, so gate 2 does not accept them as unseen days any more. The thresholds are in `thresholds.py`. The "Automatic coach" checkbox under Capabilities turns it off.

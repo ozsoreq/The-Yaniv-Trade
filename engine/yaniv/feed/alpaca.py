@@ -29,6 +29,7 @@ log = logging.getLogger(__name__)
 BASE = "https://data.alpaca.markets"
 PER_MINUTE = 190  # the free plan allows 200
 PAGE = 10_000
+NEWS_PAGE = 50  # the most that Alpaca gives at once
 PART_S = 120  # save unfinished stock-days this often. Each time costs a tenth of a second of a small server
 RAW_FREE_BYTES = 2 * 1024**3  # raw events are a spare copy, so a small disk goes without them
 SHARES_SINCE = date(2025, 11, 3)  # quote sizes were in lots of 100 before this date
@@ -106,6 +107,21 @@ class AlpacaHistory:
             d = await self._get("/v2/stocks/bars", params)
             for s, rows in (d.get("bars") or {}).items():
                 out[s] += rows
+            if not d.get("next_page_token"):
+                return out
+            params["page_token"] = d["next_page_token"]
+
+    async def news(self, symbols: tuple[str, ...], start: int, end: int) -> list[dict[str, Any]]:
+        """Benzinga's articles about these stocks, by the time they were first published. Without their text."""
+        out: list[dict[str, Any]] = []
+        params = {"symbols": ",".join(symbols), "start": _iso(start), "end": _iso(end), "limit": NEWS_PAGE, "sort": "asc", "include_content": "false"}
+        while True:
+            d = await self._get("/v1beta1/news", params)
+            for a in d.get("news") or []:
+                tagged = a.get("symbols") or []
+                ts = int(datetime.fromisoformat(a["created_at"].replace("Z", "+00:00")).timestamp())
+                out += [{"id": f"a{a['id']}", "symbol": s, "ts": ts, "kind": "article", "title": (a.get("headline") or "")[:300], "items": "", "tagged": len(tagged)}
+                        for s in dict.fromkeys(tagged) if s in symbols]
             if not d.get("next_page_token"):
                 return out
             params["page_token"] = d["next_page_token"]

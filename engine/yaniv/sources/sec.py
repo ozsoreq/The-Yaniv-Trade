@@ -28,6 +28,22 @@ class Sec:
         r.raise_for_status()
         return parse_facts(r.json())
 
+    async def filings(self, cik: int, since: date) -> list[dict[str, Any]]:
+        """Every 8-K since a day: news that a company must report, with the kinds of news in it."""
+        r = await self.http.get(f"/submissions/CIK{cik:010d}.json")
+        r.raise_for_status()
+        doc = r.json()["filings"]
+        out = parse_filings(doc["recent"])
+        if min(doc["recent"]["filingDate"], default="") > since.isoformat():  # a bank files a thousand papers in days
+            for page in doc.get("files", []):
+                if page["filingTo"] >= since.isoformat():
+                    await asyncio.sleep(0.15)  # the SEC allows ten requests a second
+                    r = await self.http.get(f"/submissions/{page['name']}")
+                    r.raise_for_status()
+                    out += parse_filings(r.json())
+        first = datetime(since.year, since.month, since.day, tzinfo=NY).timestamp()
+        return [x for x in out if x["ts"] >= first]
+
     async def report_dates(self, cik: int, known: Iterable[dict[str, Any]] = (), limit: int = 24) -> list[dict[str, Any]]:
         """The last `limit` earnings reports, newest first. `known` are the ones found before.
 
@@ -78,6 +94,11 @@ def parse_facts(doc: dict[str, Any]) -> list[dict[str, Any]]:
                      "eps": eps.get((kind, end)), "net_margin": inc / rev if inc is not None and rev else None, "source": "SEC"})
     quarters = [r for r in rows if r["period"].endswith("Q")][-20:]
     return [r for r in rows if r["period"].startswith("FY")][-6:] + quarters
+
+
+def parse_filings(page: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"id": f"f{number}", "ts": int(datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()), "items": items}
+            for form, number, items, at in zip(page["form"], page["accessionNumber"], page["items"], page["acceptanceDateTime"], strict=True) if form == "8-K"]
 
 
 def parse_releases(page: dict[str, Any]) -> list[dict[str, Any]]:

@@ -30,7 +30,7 @@ LOOK_S = 60  # how often it checks whether there is something to do
 HERE = Path(__file__).parent
 # What a search never uses. Everything else can change its results, and those of different code are not mixed.
 UNUSED = ("api", "broker/tastytrade.py", "feed", "sources", "testlab", "backtest/walkforward.py", "store/db.py", "store/repo.py", "store/seed.py", "cli.py", "coach.py", "config.py",
-          "gates.py", "history.py", "jobs.py", "live.py", "modes.py", "recorder.py", "results.py", "retune.py", "study.py")
+          "day_news.py", "day_search.py", "gates.py", "history.py", "jobs.py", "live.py", "modes.py", "recorder.py", "results.py", "retune.py", "study.py")
 
 
 def _code() -> str:
