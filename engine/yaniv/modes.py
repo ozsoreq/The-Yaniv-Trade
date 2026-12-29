@@ -94,7 +94,7 @@ class Modes(Study):
             doc = r["doc"]
             last = self.repo.get("modes_run") or {}
             found = {"outdated": last.get("code") != CODE, "version": r["version"], "created_at": r["created_at"], **{k: doc[k] for k in ("learn", "check", "source", "goal", "examples", "quality")},
-                     "modes": {m: {"facts": facts(x["settings"]), "learned": x["learned"], "checked": x["checked"]} for m, x in doc["modes"].items()}}
+                     "versions": len(doc.get("versions") or ()), "modes": {m: {"facts": facts(x["settings"]), "learned": x["learned"], "checked": x["checked"], "goal": x.get("goal", doc["goal"])} for m, x in doc["modes"].items()}}
         return {**super().view(), "current": mode, "used_set": used, "next": self.next, "set": found}
 
     def choose(self, mode: str | None, who: str) -> None:
@@ -122,9 +122,10 @@ class Modes(Study):
         new = check(self.settings(mode, r))
         model, _ = self.repo.active_weights()
         weights = model.version
-        if model.table != doc["table"]:
+        table = table_of(doc, mode)
+        if model.table != table:
             weights = self.repo.add_version(
-                db.weights, doc["table"], f"XGBoost trees behind the risk modes, training {version}", status="proposed", trained_from=date.fromisoformat(doc["learn"]["from"]),
+                db.weights, table, f"XGBoost trees behind the risk modes, training {version}", status="proposed", trained_from=date.fromisoformat(doc["learn"]["from"]),
                 trained_to=date.fromisoformat(doc["learn"]["to"]), metrics={"kind": "fitted", "source": doc["source"], "modes": version, "fit_quality": doc["quality"], "gate2": None})
             self.repo.decide_weights(weights, True)
         if new != now:
@@ -135,6 +136,11 @@ class Modes(Study):
         self.repo.audit(who, "risk mode changed", {"to": mode, "training": version})
         self.choose(None, who)
         return True
+
+
+def table_of(doc: dict[str, Any], mode: str) -> dict[str, Any]:
+    """The model of a mode. Both share one, unless high risk needed a version that trades more often."""
+    return doc["modes"][mode].get("table") or doc["table"]
 
 
 def facts(doc: dict) -> list[dict[str, str]]:
@@ -148,7 +154,7 @@ def facts(doc: dict) -> list[dict[str, str]]:
         {"label": "Most money in one trade", "value": f"{span('volatility_sizing', 'size_pct', ALWAYS_ON.max_position_pct / 100)}% of the account"},
         {"label": "Stop loss", "value": f"{span('stop_loss', 'vol_mult')}× the stock's normal 2-minute move"},
         {"label": "Profit target", "value": f"{span('profit_target', 'stop_mult')}× the stop distance"},
-        {"label": "Longest hold", "value": f"{span('time_limit', 'seconds')} seconds"},
+        {"label": "Longest hold", "value": f"{span('time_limit', 'seconds', 1 / 60)} minutes"},
         {"label": "Expected move at least", "value": f"{a['cost_filter']['multiple']:g}× the cost"},
         {"label": "Entry rules", "value": entry},
         {"label": "Market must suit the setup", "value": "Yes" if a["market_filter"]["enabled"] else "No"},

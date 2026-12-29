@@ -135,7 +135,7 @@ class RunManager:
                 raise RunError("The model has not finished its first training. Low risk and High risk can be tested after that.")
             doc = r["doc"]
             return {"settings": validate(doc["modes"][mode]["settings"], "test"), "risk_mode": mode, "training": r["version"], "learned_to": doc["learn"]["to"],
-                    "weights": {"table": doc["table"], "version": r["version"], "kind": "fitted"}}
+                    "weights": {"table": doc["modes"][mode].get("table") or doc["table"], "version": r["version"], "kind": "fitted"}}
         if (given := x.get("settings") or saved) is None:
             raise RunError("Each side of a comparison needs its settings.")
         w, info = self.repo.active_weights()

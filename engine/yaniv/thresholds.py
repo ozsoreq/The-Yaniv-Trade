@@ -41,4 +41,6 @@ COACH_OWN_T = 3.0  # about 160 comparisons of single stocks are made in one run.
 COACH_OWN_TRADES = 20
 
 # -- The low-risk and high-risk modes
-TRADES_A_DAY = 35  # the owner's goal: at least 100 trades in a test of three days
+TRADES_A_DAY = 35  # the owner's goal: at least 100 trades in a test of three days. High risk aims for it
+LOW_TRADES_A_DAY = 5  # low risk only takes trades that should pay for themselves. With fewer, a few lucky ones decide the result
+PAPER_TRADES = 10  # a day, on which the versions of the model are compared. The same number for each, so none wins by trading less

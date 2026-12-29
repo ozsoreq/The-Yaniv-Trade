@@ -125,7 +125,7 @@ class Lab:
         with open(self.file, "a") as f:
             f.write("\n" * (f.tell() > 0) + json.dumps({"k": key, "v": value}, separators=(",", ":")))
 
-    def _count(self, keys: list[str], fresh: int) -> None:
+    def count(self, keys: list[str], fresh: int) -> None:
         self.counted.update(keys)
         self.fresh += fresh
         if fresh:
@@ -151,7 +151,7 @@ class Lab:
                     self._keep(keys[name], by)
             for name in setups:
                 out[name][d] = self.known[keys[name]]
-            self._count(list(keys.values()), len(todo))
+            self.count(list(keys.values()), len(todo))
         return out
 
     def samples(self, settings: dict, days: list[date]) -> dict[date, list[Sample]]:
@@ -162,7 +162,7 @@ class Lab:
                 got = collect_day(d, self.store.load(d), self.store.profiles_before(d, self.days), settings, self.job["instructions"], self.events)
                 self._keep(key, [[s.symbol, s.setup, [round(v, 5) for v in s.x], round(s.y, 5)] for s in got])
             out[d] = [Sample(d, sym, setup, tuple(x), y) for sym, setup, x, y in self.known[key]]
-            self._count([key], int(fresh))
+            self.count([key], int(fresh))
         return out
 
 

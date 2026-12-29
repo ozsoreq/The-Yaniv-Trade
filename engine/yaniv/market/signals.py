@@ -188,6 +188,16 @@ class SymbolState:
         lo.append((i, d))
         return g
 
+    def flow(self, seconds: int) -> float:
+        """Order flow over the last `seconds`, in units of what is normal at this time of day."""
+        p, minute, n = self.profile, max(0, min(389, (self.i - self.offset) // 60)), seconds / 10
+        j = self.i - seconds
+        total = self.c_ofi[self.i] - (self.c_ofi[j] if j >= 0 else 0.0)
+        return (total - n * p.ofi_mean[minute] / self.scale) / (p.ofi_sd[minute] / self.scale * sqrt(n))
+
+    def normal_vol_bps(self) -> float:
+        return self.profile.vol_2min_bps[max(0, min(389, (self.i - self.offset) // 60))]
+
     def move_bps(self, seconds: int) -> float:
         """Price change over the last `seconds`, in bps."""
         j = max(self.i - seconds, self.first)

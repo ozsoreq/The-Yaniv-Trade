@@ -63,7 +63,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         (Param("trigger_mult", "After a gain of", N, 1.0, "× stop distance", 0.3, 3, 0.1),)),
     Capability("time_limit", PROTECT, "Time limit", True,
         "Closes trades that go nowhere.",
-        (Param("seconds", "Longest hold", N, 300, "seconds", 30, 300, 10),)),
+        (Param("seconds", "Longest hold", N, 300, "seconds", 30, 1800, 10),)),
     Capability("flow_exit", PROTECT, "Flow-reversal exit", True,
         "Leaves early when buying pressure turns into selling pressure.",
         (Param("seconds", "Strong reversal for", N, 5, "seconds", 1, 60, 1),

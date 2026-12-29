@@ -5,6 +5,7 @@ import random
 import sys
 from datetime import date
 
+import numpy as np
 import pytest
 from conftest import DAY, made_up
 from fastapi.testclient import TestClient
@@ -22,8 +23,9 @@ from yaniv.modes import Modes
 from yaniv.risk import ALWAYS_ON
 from yaniv.store import db
 from yaniv.store.repo import Repo
-from yaniv.strategy.fit import Sample, collect_day
-from yaniv.strategy.model import FEATURES, Weights, family
+from yaniv.strategy.fit import HOLDS_S, KEYS, MOMENT, collect_day, collect_rows
+from yaniv.strategy.model import FEATURES, INPUTS, Weights, family
+from yaniv.strategy.trees import fit_rows
 from yaniv.universe import SYMBOLS, default_instructions
 
 
@@ -44,14 +46,15 @@ def study(tmp_path, monkeypatch, trades, pays, per_day=100):
         out = [{"symbol": SYMBOLS[i % 10], "net": (n := pays(day, settings, rng)), "gross": n + 1, "cost": 1.0} for i in range(trades(settings))]
         return DayResult(day, cash, cash, out, {})
 
-    def collect_day(day, *a):
+    def collect_rows(day, *a):
         rng = random.Random(day.isoformat())
-        return [Sample(day, SYMBOLS[i % 10], "breakout", tuple(rng.gauss(0, 1) for _ in FEATURES), rng.gauss(0, 1)) for i in range(per_day)]
+        # setup, stock, second, volatility, cost, three moves, inputs
+        return np.array([[0, i % 10, i * 200, 10.0, 2.0, *(rng.gauss(0, 1) for _ in HOLDS_S), *(rng.gauss(0, 1) for _ in INPUTS)] for i in range(per_day)], dtype=np.float32)
 
     from yaniv import coach_search as cs
     from yaniv.store.files import BarStore
     monkeypatch.setattr(cs, "run_day", run_day)
-    monkeypatch.setattr(cs, "collect_day", collect_day)
+    monkeypatch.setattr(ms, "collect_rows", collect_rows)
     monkeypatch.setattr(BarStore, "load", lambda *_: {})
     monkeypatch.setattr(BarStore, "profiles_before", lambda *_: {})
     return ms.study(j, Lab(tmp_path, j, lambda **m: None)), seen
@@ -64,13 +67,21 @@ def eager(doc):
 def test_both_modes_trade_often_enough_when_something_does(tmp_path, monkeypatch):
     r, _ = study(tmp_path, monkeypatch, eager, lambda d, s, rng: rng.gauss(0.1, 1) - 0.1 * eager(s) / 10)
     for m in ms.MODES:
-        assert r["modes"][m]["learned"]["per_day"] >= ms.TRADES_A_DAY
+        assert r["modes"][m]["learned"]["per_day"] >= ms.GOAL[m]
     assert level_of(r["modes"]["high"]["settings"]) == ms.LEVELS[4], "the best paid one of those that reach the goal"
+
+
+def test_low_risk_never_takes_a_trade_that_should_lose(tmp_path, monkeypatch):
+    r, seen = study(tmp_path, monkeypatch, eager, lambda d, s, rng: rng.gauss(0, 1))
+    assert r["modes"]["low"]["settings"]["all"]["cost_filter"]["multiple"] >= 1
+    half = [s for _, s, _t in seen if effective(s, "NVDA", "volatility_sizing")["size_pct"] == 50]
+    assert half and all(s["all"]["cost_filter"]["enabled"] and s["all"]["cost_filter"]["multiple"] >= 1 for s in half)
 
 
 def test_without_enough_trades_the_most_active_setting_is_taken(tmp_path, monkeypatch):
     r, _ = study(tmp_path, monkeypatch, lambda s: eager(s) // 10, lambda d, s, rng: rng.gauss(-1, 1))
-    assert level_of(r["modes"]["low"]["settings"]) == ms.LEVELS[-1] and r["modes"]["low"]["learned"]["per_day"] == 7.0
+    assert level_of(r["modes"]["low"]["settings"]) == ms.LEVELS[-2] or r["modes"]["low"]["learned"]["per_day"] >= 5
+    assert level_of(r["modes"]["high"]["settings"]) == ms.LEVELS[-1] and r["modes"]["high"]["learned"]["per_day"] == 7.0
 
 
 def test_low_risk_avoids_bad_days_and_high_risk_takes_the_most_profit(tmp_path, monkeypatch):
@@ -101,7 +112,8 @@ def test_newest_days_come_last_and_never_with_a_model_that_saw_them(tmp_path, mo
     r, seen = study(tmp_path, monkeypatch, eager, lambda d, s, rng: rng.gauss(0, 1))
     late = [i for i, (d, _, _) in enumerate(seen) if d >= DAYS[23]]
     assert late == list(range(len(seen) - 14, len(seen)))
-    assert all(t == r["table"] for d, _, t in seen if d >= DAYS[23]) and all(t != r["table"] for d, _, t in seen if d < DAYS[23])
+    finals = [r["table"], r["modes"]["high"].get("table")]
+    assert all(t in finals for d, _, t in seen if d >= DAYS[23]) and all(t not in finals for d, _, t in seen if d < DAYS[23])
 
 
 def test_too_few_examples_make_no_modes(tmp_path, monkeypatch):
@@ -329,7 +341,7 @@ async def test_the_real_process_trains_from_start_to_finish(tmp_path, few, monke
     repo = Repo(db.connect(f"sqlite:///{tmp_path}/m.db"))
     repo.seed()
     told: list = []
-    code = "from yaniv import modes_search as m, coach_search as c; c.FOLDS = 2; m.LEVELS = m.LEVELS[-1:]; m.TUNED = (); m.main()"
+    code = "from yaniv import modes_search as m, coach_search as c; c.FOLDS = 2; m.LEVELS = m.LEVELS[-2:]; m.TUNED = (); m.main()"
     m = Modes(repo, few, lambda r, v: told.append(r), [sys.executable, "-c", code])
     few_job = m.job()
     few_job["learn"], few_job["check"] = [d.isoformat() for d in few.days()[5:7]], [few.days()[7].isoformat()]
@@ -398,3 +410,108 @@ def test_it_trains_again_when_the_rules_for_a_trade_changed(app, web):
     assert web.get("/modes").json()["set"]["outdated"] is True
     m = Modes(e.repo, Days(e.store.root, 30), lambda *a: None)
     assert m.waits_for() is None
+
+
+# -- the versions of the model ---------------------------------------------------------------------------------------
+
+
+def invented(days, per, seed, hold=2, strength=0.5):
+    """Moments in which a wide input (the first after the features) says what the price does over one of the holds."""
+    rng = np.random.default_rng(seed)
+    out = {}
+    for d in days:
+        x = rng.normal(size=(per, len(INPUTS)))
+        ys = rng.normal(size=(per, len(HOLDS_S)))
+        ys[:, hold] += strength * x[:, len(FEATURES)]
+        setup = np.where(np.arange(per) % 5 == 0, 0, MOMENT)
+        out[d] = np.column_stack([setup, np.arange(per) % 10, np.arange(per) * 20, np.full(per, 10.0), np.full(per, 2.0), ys, x]).astype(np.float32)
+    return out
+
+
+def test_the_version_that_sees_the_signal_wins():
+    got = ms.compare(invented(DAYS[:9], 1000, 1), default_settings())
+    assert len(got) == 2 * len(HOLDS_S)
+    assert (got[0]["hold"], got[0]["wide"]) == (2, True) and got[0]["bps"] > 0
+    assert all(v["score"] < got[0]["score"] / 2 for v in got[1:] if not (v["hold"] == 2 and v["wide"]))
+
+
+def test_no_version_looks_good_on_noise():
+    got = ms.compare(invented(DAYS[:9], 1000, 2, strength=0.0), default_settings())
+    assert all(v["bps"] < 2 for v in got), "each trade costs 2 bps and nothing here can be known"
+
+
+def test_a_long_hold_gets_a_wider_stop_and_keeps_the_rest():
+    s = default_settings()
+    h = ms.held(s, 1800)
+    for x in SYMBOLS:
+        assert effective(h, x, "time_limit")["seconds"] == 1800
+        assert effective(s, x, "stop_loss")["vol_mult"] < effective(h, x, "stop_loss")["vol_mult"] <= 4
+        assert effective(h, x, "volatility_sizing") == effective(s, x, "volatility_sizing")
+    assert ms.held(s, 0) == s
+
+
+def test_high_risk_uses_a_quicker_version_when_long_holds_trade_too_little(tmp_path, monkeypatch):
+    def trades(doc):
+        return 40 if effective(doc, "NVDA", "time_limit")["seconds"] <= 420 else 8
+    monkeypatch.setattr(ms, "compare", lambda older, plain, real=ms.compare: sorted(real(older, plain), key=lambda v: (-v["hold"], -v["wide"])))
+    r, _ = study(tmp_path, monkeypatch, trades, lambda d, s, rng: rng.gauss(0.1, 1))
+    low, high = (r["modes"][m] for m in ("low", "high"))
+    assert effective(low["settings"], "NVDA", "time_limit")["seconds"] >= 1260 and "table" not in low
+    assert effective(high["settings"], "NVDA", "time_limit")["seconds"] <= 420 and high["table"] != r["table"] and high["learned"]["per_day"] == 40
+
+
+def test_rows_hold_what_really_followed(bars, profiles, settings, instructions):
+    from yaniv.clock import session
+    from yaniv.costs import FeeTable
+    rows = collect_rows(DAY, bars, profiles, settings, instructions, [], FeeTable())
+    setups = rows[rows[:, 0] >= 0]
+    same = collect_day(DAY, bars, profiles, settings, instructions)
+    assert len(setups) == len(same) and (rows[:, 0] == MOMENT).sum() > 2000
+    n = len(KEYS) + len(HOLDS_S)
+    for a, b in zip(setups, same, strict=True):
+        assert a[n:].tolist() == pytest.approx(b.x, abs=1e-5) and (np.isnan(a[len(KEYS)]) or a[len(KEYS)] == pytest.approx(b.y, abs=1e-4))
+    assert (rows[:, 4] > 0).all() and np.isfinite(rows[:, n:]).all()
+    o = session(DAY).open_ts
+    r = next(x for x in rows if x[0] == MOMENT and x[1] == 0 and np.isfinite(x[len(KEYS) + 1]))
+    now, then = (bars[SYMBOLS[0]][o + int(r[2]) + k] for k in (0, 900))
+    move = ((then.bid + then.ask) / (now.bid + now.ask) - 1) * 1e4 / r[3]
+    assert abs(r[len(KEYS) + 1]) == pytest.approx(min(abs(move), 4 * 3 ** 0.5), abs=1e-3)
+
+
+def test_the_stored_trees_say_what_xgboost_says_and_old_ones_still_work():
+    import xgboost as xgb
+
+    from yaniv.strategy import trees
+    rows = np.concatenate(list(invented(DAYS[:3], 2000, 3).values()))
+    w = fit_rows(rows, 2, True)
+    assert w.table["inputs"] == len(INPUTS) and len(w.table["trees"]["breakout"]) == trees.BASE_ROUNDS + trees.EXTRA_ROUNDS
+    n = len(KEYS) + len(HOLDS_S)
+    x = np.hstack([rows[:, n:], np.eye(10, dtype=np.float32)[rows[:, 1].astype(int)]])
+    base = trees._grow(x[rows[:, 0] == MOMENT], rows[rows[:, 0] == MOMENT, len(KEYS) + 2], trees.BASE_SHAPE, trees.BASE_ROUNDS)
+    at = rows[:, 0] == 0
+    before = base.predict(xgb.DMatrix(x))[at]
+    top = trees._grow(x[at], rows[at, len(KEYS) + 2], trees.SHAPE, trees.EXTRA_ROUNDS, before)
+    theirs = top.predict(xgb.DMatrix(x[at], base_margin=before))
+    ours = [w.expected_bps(SYMBOLS[int(r[1])], "breakout", tuple(r[n:].tolist()), 1.0) for r in rows[at]]
+    assert ours == pytest.approx(theirs.tolist(), abs=1e-4)
+    old = Weights({"trees": {"breakout": [[len(FEATURES), 0.5, 1.0, 2.0]]}, "symbols": list(SYMBOLS)})  # asks whether it is the first stock
+    assert old.expected_bps(SYMBOLS[0], "breakout", (0.0,) * len(INPUTS), 1.0) == 2.0 and old.expected_bps(SYMBOLS[1], "breakout", (9.0,) * len(INPUTS), 1.0) == 1.0
+
+
+def test_the_inputs_have_no_favorite_direction(bars, profiles, settings, instructions):
+    from yaniv.clock import session
+    from yaniv.market.signals import SymbolState
+    from yaniv.strategy.model import MORE, inputs
+    from yaniv.universe import GUIDES
+    states = {s: SymbolState(s, profiles[s]) for s in (*SYMBOLS, *GUIDES)}
+    for i in range(700):
+        for s, st in states.items():
+            if (b := bars[s].get(session(DAY).open_ts + i)):
+                st.update(i, b)
+                st.compute()
+    plain = {"volume", "stretch", "volatility", "spread"}
+    for s in SYMBOLS:
+        a, b = (inputs(states, s, "QQQ", side, 0.0) for side in (1, -1))
+        assert len(a) == len(INPUTS) == len(FEATURES) + len(MORE)
+        for name, x, y in zip(INPUTS, a, b, strict=True):
+            assert y == pytest.approx(x if name in plain else -x), name

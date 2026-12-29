@@ -17,8 +17,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from ..universe import SETUPS, SYMBOLS
-from .fit import MIN_SAMPLES
-from .model import Weights, tree_input
+from .fit import HOLDS_S, KEYS, MIN_SAMPLES, MOMENT
+from .model import FEATURES, INPUTS, Weights, tree_input
 
 if TYPE_CHECKING:
     from .fit import Sample
@@ -26,20 +26,57 @@ if TYPE_CHECKING:
 ROUNDS = 100
 SHAPE = {"max_depth": 3, "eta": 0.03, "min_child_weight": 100, "subsample": 0.7, "lambda": 20.0,
          "objective": "reg:squarederror", "base_score": 0.0, "tree_method": "hist", "seed": 7, "nthread": 1}
+# With what follows any moment learned first, a setup only needs a short addition. Tried on invented signals as weak as real ones.
+BASE_SHAPE = {**SHAPE, "min_child_weight": 1000}
+BASE_ROUNDS = 200
+EXTRA_ROUNDS = 40
 
 
 def fit_trees(samples: Iterable[Sample], version: int = 0) -> Weights:
-    import xgboost as xgb  # large, and only the learning processes need it
-
     samples = list(samples)
     trees: dict[str, list[Any]] = {}
+    n = len(samples[0].x) if samples else len(INPUTS)
     for setup in SETUPS:
         rows = [s for s in samples if s.setup == setup]
-        if len(rows) < MIN_SAMPLES:
-            continue
-        data = xgb.DMatrix(np.array([tree_input(s.symbol, s.x, SYMBOLS) for s in rows]), label=np.array([s.y for s in rows]))
-        trees[setup] = plain(xgb.train(SHAPE, data, ROUNDS))
-    return Weights({"trees": trees, "symbols": list(SYMBOLS)}, version)
+        if len(rows) >= MIN_SAMPLES:
+            trees[setup] = plain(_grow(np.array([tree_input(s.symbol, s.x, SYMBOLS) for s in rows]), np.array([s.y for s in rows]), SHAPE, ROUNDS))
+    return Weights({"trees": trees, "symbols": list(SYMBOLS), "inputs": n}, version)
+
+
+def fit_rows(rows: np.ndarray, hold: int, wide: bool) -> Weights:
+    """Trees from `fit.collect_rows` that look HOLDS_S[hold] ahead.
+
+    The wide kind first learns from every stock at every minute what usually follows, with all inputs. On top of that it
+    learns what is different when a setup is there. The other kind only knows the features and the setups.
+    """
+    rows = rows[np.isfinite(rows[:, len(KEYS) + hold])]
+    n = len(INPUTS) if wide else len(FEATURES)
+    who = rows[:, 1].astype(int)
+    x = np.hstack([rows[:, len(KEYS) + len(HOLDS_S):][:, :n], np.eye(len(SYMBOLS), dtype=np.float32)[who]])
+    y, setups = rows[:, len(KEYS) + hold], rows[:, 0]
+    base: list[Any] = []
+    usual = np.zeros(0)
+    if wide and (at := setups == MOMENT).sum() >= 10 * MIN_SAMPLES:
+        booster = _grow(x[at], y[at], BASE_SHAPE, BASE_ROUNDS)
+        base, usual = plain(booster), _expect(booster, x)
+    trees = {}
+    for k, setup in enumerate(SETUPS):
+        at = setups == k
+        if at.sum() >= MIN_SAMPLES:
+            trees[setup] = base + plain(_grow(x[at], y[at], SHAPE, EXTRA_ROUNDS if base else ROUNDS, usual[at] if base else None))
+    return Weights({"trees": trees, "symbols": list(SYMBOLS), "inputs": n})
+
+
+def _grow(x: np.ndarray, y: np.ndarray, shape: dict[str, Any], rounds: int, before: np.ndarray | None = None) -> Any:
+    import xgboost as xgb  # large, and only the learning processes need it
+
+    return xgb.train(shape, xgb.DMatrix(x, label=y, base_margin=before), rounds)
+
+
+def _expect(booster: Any, x: np.ndarray) -> np.ndarray:
+    import xgboost as xgb
+
+    return booster.predict(xgb.DMatrix(x))
 
 
 def plain(booster: Any) -> list[Any]:

@@ -25,7 +25,7 @@ from .market.regime import UNKNOWN, WILD, MarketMode
 from .market.signals import SymbolState
 from .model import LONG, BrokerEvent, BrokerPosition, EntryOrder, Fill, Sec, Trade
 from .risk import ALWAYS_ON, RiskGate
-from .strategy.model import Weights, features
+from .strategy.model import Weights, inputs
 from .strategy.setups import Candidate, find, instruction_veto
 from .universe import GUIDES, SETUP_LABELS, STOCKS
 
@@ -542,7 +542,7 @@ class Trader:
                 if not self.weights.has(sym, c.setup):
                     self._refuse(c, "no fitted weights for this setup", 0.0, 0.0)
                     continue
-                expected = self.weights.expected_bps(sym, c.setup, features(g, c.side, c.stretch_bps), g.vol_2min_bps)
+                expected = self.weights.expected_bps(sym, c.setup, inputs(self.states, sym, rules.guide, c.side, c.stretch_bps), g.vol_2min_bps)
                 spread = st.sec.ask - st.sec.bid
                 nominal = max(1, int(self.equity() * 0.25 * rules.get("volatility_sizing", "size_pct") / 100 // g.price))
                 cost = self.plan_fees.round_trip_bps(g.price, nominal, spread)

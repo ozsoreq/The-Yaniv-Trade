@@ -18,6 +18,7 @@ import numpy as np
 
 from ..capabilities import quiet, resolve_all
 from ..clock import session
+from ..costs import FeeTable
 from ..market.events import CalendarEvent, active_block, session_blocks
 from ..market.profiles import Profile
 from ..market.regime import UNKNOWN, WILD
@@ -26,12 +27,17 @@ from ..model import Sec
 from ..risk import ALWAYS_ON
 from ..trader import market_key, markets
 from ..universe import GUIDES, SETUPS, SYMBOLS
-from .model import FEATURES, Weights, features
-from .setups import find, instruction_veto
+from .model import FEATURES, INPUTS, Weights, inputs
+from .setups import WARMUP_S, find, instruction_veto
 
 MIN_SAMPLES = 150  # across all stocks, for a setup to be tradable at all
 POOL_RIDGE = 50.0
 STOCK_RIDGE = 300.0
+HOLDS_S = (0, 900, 1800)  # how far ahead a model can look. 0 is the time limit of each stock
+MOMENT_S = 60  # how often every stock is written down, whether or not the rules see an entry
+END_S = 600  # no example may reach into the last minutes, when everything is sold
+MOMENT = -1  # stands where the setup is in an example that no setup found
+KEYS = ("setup", "symbol", "i", "vol", "cost")  # what each row starts with; then a move for each hold, then the inputs
 SPACING_S = 20  # signals closer than this are the same opportunity
 
 
@@ -62,13 +68,48 @@ def loosened(settings: dict) -> dict:
 def collect_day(day: date, bars: dict[str, dict[int, Sec]], profiles: dict[str, Profile], settings: dict,
                 instructions: dict, events: Iterable[CalendarEvent] = ()) -> list[Sample]:
     """All setup signals of one day under the loosened entry rules, for every setup and both directions."""
+    found, states, holds = _watch(day, bars, profiles, settings, instructions, events)
+    out = []
+    for i, sym, setup, side, x, vol, _ in found:
+        if (y := _move(states[sym].mid, i, side, vol, holds[sym])) is not None:
+            out.append(Sample(day, sym, setup, x, y))
+    return out
+
+
+def collect_rows(day: date, bars: dict[str, dict[int, Sec]], profiles: dict[str, Profile], settings: dict,
+                 instructions: dict, events: Iterable[CalendarEvent], fees: FeeTable) -> np.ndarray:
+    """The same signals, and every stock once a minute, with the move over each of HOLDS_S. One row each, see KEYS."""
+    found, states, holds = _watch(day, bars, profiles, settings, instructions, events, fees)
+    last = max((len(st.mid) for st in states.values()), default=0) - END_S
+    rows = []
+    for i, sym, setup, side, x, vol, cost in found:
+        ys = [_move(states[sym].mid, i, side, vol, h) if i + (h := hold or holds[sym]) < last else None for hold in HOLDS_S]
+        rows.append((SETUPS.index(setup) if setup else MOMENT, SYMBOLS.index(sym), i, vol, cost, *(np.nan if y is None else y for y in ys), *x))
+    return np.array(rows, dtype=np.float32).reshape(-1, len(KEYS) + len(HOLDS_S) + len(INPUTS))
+
+
+def _move(mids: list[float], i: int, side: int, vol: float, hold: int) -> float | None:
+    """The move after `i`, in units of volatility. Wild ones are cut off, further out for a longer hold."""
+    if i + hold >= len(mids):
+        return None
+    far = 4.0 * max(1.0, hold / 300) ** 0.5
+    return max(-far, min(far, side * (mids[i + hold] / mids[i] - 1) * 1e4 / vol))
+
+
+Found = tuple[int, str, str, int, tuple[float, ...], float, float]
+
+
+def _watch(day: date, bars: dict[str, dict[int, Sec]], profiles: dict[str, Profile], settings: dict, instructions: dict,
+           events: Iterable[CalendarEvent], fees: FeeTable | None = None) -> tuple[list[Found], dict[str, SymbolState], dict[str, int]]:
+    """With `fees`, also what each trade would cost, and a moment of every stock each minute."""
     s = session(day)
     rules = resolve_all(loosened(settings), instructions)
     blocks = session_blocks(rules, events, day)
     states = {x: SymbolState(x, profiles.get(x), window=int(rules[x].get("breakout", "window_minutes") * 60) if x in rules else 300)
               for x in (*SYMBOLS, *GUIDES)}
     modes = markets(rules)
-    found: list[tuple[int, str, str, int, tuple[float, ...], float]] = []
+    holds = {x: int(r.get("time_limit", "seconds")) for x, r in rules.items()}
+    found: list[Found] = []
     last: dict[tuple[str, str], int] = {}
     cols = list(bars.items())
     for ts in range(s.open_ts, s.close_ts):
@@ -94,9 +135,14 @@ def collect_day(day: date, bars: dict[str, dict[int, Sec]], profiles: dict[str, 
                 continue
             if r.on("quiet_hours") and quiet(r, s.ny_seconds(ts)):
                 continue
-            hold = int(r.get("time_limit", "seconds"))
-            if ts + hold >= s.close_ts - 600:
+            if ts + holds[sym] >= s.close_ts - END_S:
                 continue
+            g, cost = st.sig, 0.0
+            if fees:
+                cost = fees.round_trip_bps(g.price, max(1, int(2500 // g.price)), st.sec.ask - st.sec.bid)
+                if i % MOMENT_S == 0 and st.warm(WARMUP_S) and not active_block(blocks[sym], ts):
+                    side = 1 if i // MOMENT_S % 2 else -1  # both directions, so that a month of rising prices does not teach it to buy
+                    found.append((i + 1, sym, "", side, inputs(states, sym, r.guide, side, 0.0), g.vol_2min_bps, cost))
             for c in find(st, r, mode, every=True):
                 key = (sym, c.setup)
                 if i - last.get(key, -SPACING_S) < SPACING_S or active_block(blocks[sym], ts):
@@ -104,15 +150,8 @@ def collect_day(day: date, bars: dict[str, dict[int, Sec]], profiles: dict[str, 
                 if instruction_veto(c, states, r, i / 60):
                     continue
                 last[key] = i
-                found.append((i + 1, sym, c.setup, c.side, features(st.sig, c.side, c.stretch_bps), st.sig.vol_2min_bps))
-    out = []
-    for i, sym, setup, side, x, vol in found:
-        mids = states[sym].mid
-        hold = int(rules[sym].get("time_limit", "seconds"))
-        if i + hold < len(mids):
-            move = side * (mids[i + hold] / mids[i] - 1) * 1e4 / vol
-            out.append(Sample(day, sym, setup, x, max(-4.0, min(4.0, move))))
-    return out
+                found.append((i + 1, sym, c.setup, c.side, inputs(states, sym, r.guide, c.side, c.stretch_bps), g.vol_2min_bps, cost))
+    return found, states, holds
 
 
 def _ridge(x: np.ndarray, y: np.ndarray, lam: float, prior: np.ndarray) -> np.ndarray:
@@ -128,7 +167,7 @@ def fit(samples: Iterable[Sample], version: int = 0) -> Weights:
         rows = [s for s in samples if s.setup == setup]
         if len(rows) < MIN_SAMPLES:
             continue
-        x = np.array([(1.0, *s.x) for s in rows])
+        x = np.array([(1.0, *s.x[:k - 1]) for s in rows])
         y = np.array([s.y for s in rows])
         pooled = _ridge(x, y, POOL_RIDGE, np.zeros(k))
         who = np.array([s.symbol for s in rows])
