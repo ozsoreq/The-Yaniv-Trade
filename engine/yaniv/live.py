@@ -30,6 +30,8 @@ from .history import History
 from .market.events import session_blocks
 from .market.profiles import Profile
 from .model import Sec
+from .modes import Modes
+from .modes import in_words as modes_in_words
 from .recorder import Recorder
 from .risk import ALWAYS_ON
 from .sources.alerts import Alerts
@@ -81,6 +83,7 @@ class LiveEngine:
         self.runs = RunManager(repo, store, publish)
         self.history = History(cfg, store, self._refresh_profiles)
         self.coach = Coach(repo, store, self._coach_done)
+        self.modes = Modes(repo, store, self._modes_done)
         self.tasty = TastyClient(cfg.tasty_secret, cfg.tasty_refresh) if cfg.has_broker else None
         # Without a broker, Mock runs on Alpaca's free prices, and then the engine's clock is as late as they are
         self.delay_s = 0 if feed_factory or self.tasty or not cfg.has_alpaca else DELAY_S
@@ -139,6 +142,7 @@ class LiveEngine:
                         self.problem = None
                         await self.history.pause()
                         await self.coach.pause()
+                        await self.modes.pause()
                         await self._session(s)
                         continue
                 await self._jobs(today, now)
@@ -504,6 +508,7 @@ class LiveEngine:
         if await asyncio.to_thread(self.repo.get, "jobs_after_close") != last.isoformat():
             await self.history.pause()
             await self.coach.pause()
+            await self.modes.pause()
             self.job = "Daily refresh"
             try:
                 await after_close(self, last)
@@ -512,11 +517,17 @@ class LiveEngine:
                 self.job = None
 
     async def _background(self, today: date) -> None:
-        """Past prices and the coach share a small server, so only one of them works at a time: first the last
-        months of prices, then the coach, and with the time that is left the older days."""
+        """Learning and past prices share a small server, so only one of them works at a time: first the model behind
+        the risk modes, then the last months of prices, then the coach, and with the time that is left the older days."""
+        if self.modes.active:
+            return
         if self.coach.active:
             if await asyncio.to_thread(self.coach.outdated):
                 await self.coach.pause()
+            return
+        if await self.modes.due():
+            await self.history.pause()
+            self.modes.start()
             return
         if self.history.active and not self.history.older:
             return
@@ -529,6 +540,9 @@ class LiveEngine:
         else:
             await self.history.keep_up(today, older=True)
 
+    def _modes_done(self, result: dict[str, Any], version: int) -> None:
+        self._say("modes", modes_in_words(result), alert=not result["why"])
+
     def _coach_done(self, result: dict[str, Any], version: int) -> None:
         self._say("coach", in_words(result), alert=result["better"])
 
@@ -539,7 +553,7 @@ class LiveEngine:
 
     def _maybe_stop(self, now: float) -> None:
         """On a server that bills by the hour, stop when there is nothing to do."""
-        if self.viewers() or self.runs.busy() or self.job or self.history.active or self.coach.active:
+        if self.viewers() or self.runs.busy() or self.job or self.history.active or self.coach.active or self.modes.active:
             self.last_used = time.monotonic()
         today = ny_datetime(now).date()
         s = session(today) if is_trading_day(today) else None
@@ -775,6 +789,7 @@ class LiveEngine:
     async def close(self) -> None:
         await self.history.pause()
         await self.coach.pause()
+        await self.modes.pause()
         await self.runs.stop_all()
         if self.day and self.buffer:
             await asyncio.to_thread(self._checkpoint, self.day)

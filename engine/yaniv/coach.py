@@ -6,17 +6,9 @@ is stopped before trading starts and goes on afterwards. Nothing changes until t
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
-import json
-import logging
-import os
 import shutil
-import sys
-import time
 from collections.abc import Callable
 from datetime import date
-from pathlib import Path
 from typing import Any
 
 from sqlalchemy import desc, select, update
@@ -28,33 +20,20 @@ from .store import db
 from .store.files import BarStore
 from .store.repo import Repo
 from .strategy.model import family
-from .testlab.manager import SAFE_ENV
+from .study import Study
 
-log = logging.getLogger(__name__)
 CHECK_DAYS = 20  # the newest days, which only the final candidate sees
 LEARN_DAYS = 40  # at least
 NEW_DAYS = 5  # before it looks at the newest days again
 NEEDS = MIN_DAYS + LEARN_DAYS + CHECK_DAYS
-RETRY_S = 1800
-LOOK_S = 60  # how often it checks whether there is something to do
 
 
-class Coach:
+class Coach(Study):
+    name, module = "coach", "yaniv.coach_search"
+
     def __init__(self, repo: Repo, store: BarStore, tell: Callable[[dict[str, Any], int], Any], command: list[str] | None = None):
-        self.repo, self.store, self.tell = repo, store, tell
-        self.folder = Path(store.root) / "coach"
-        self.command = command or [sys.executable, "-m", "yaniv.coach_search"]
-        self.progress: dict[str, Any] = {}
-        self.error: str | None = None
-        self._started_from: dict[str, Any] | None = None
-        self._task: asyncio.Task | None = None
-        self._proc: asyncio.subprocess.Process | None = None
-        self._not_before = 0.0
+        super().__init__(repo, store, tell, command)
         self.waiting = any(r["status"] == "proposed" for r in self.reports(1))  # a proposal waits for the owner
-
-    @property
-    def active(self) -> bool:
-        return self._task is not None and not self._task.done()
 
     # -- when ------------------------------------------------------------------------------------------------
 
@@ -85,86 +64,15 @@ class Coach:
     def job(self) -> dict[str, Any]:
         """What to study. An unfinished job goes on, unless the setup it started from has changed."""
         _, settings = self.repo.settings()
-        _, instructions = self.repo.instructions()
         weights, _ = self.repo.active_weights()
         base = self._base()
         days = self.store.days()
-        path = self.folder / "job.json"
-        with contextlib.suppress(OSError, ValueError, KeyError):
-            old = json.loads(path.read_text())
-            if old["base"] == base and sum(d.isoformat() > old["check"][-1] for d in days) < NEW_DAYS:
-                return old
-        shutil.rmtree(self.folder, ignore_errors=True)
-        self.folder.mkdir(parents=True)
+        old = self._unfinished()
+        if old and old.get("base") == base and sum(d.isoformat() > old["check"][-1] for d in days) < NEW_DAYS:
+            return old
         usable = days[MIN_DAYS:]
-        learn, check = usable[:-CHECK_DAYS][-base["train_days"]:], usable[-CHECK_DAYS:]
-        job = {
-            "base": base, "root": str(self.store.root), "all_days": [d.isoformat() for d in days], "learn": [d.isoformat() for d in learn],
-            "check": [d.isoformat() for d in check], "settings": settings, "instructions": instructions, "fees": self.repo.fees(),
-            "weights": {"table": weights.table, "kind": weights.kind}, "events": [e.to_dict() for e in self.repo.events(learn[0], check[-1])],
-            "source": "synthetic" if any(self.store.source(d) == "synthetic" for d in (learn[0], check[-1])) else self.store.source(check[-1]),
-        }
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(job, default=str))
-        tmp.replace(path)
-        return job
-
-    def view(self) -> dict[str, Any]:
-        return {"running": self.active, "error": self.error, "waits_for": None if self.active else self.waits_for(), **(self.progress if self.active else {})}
-
-    # -- running ---------------------------------------------------------------------------------------------
-
-    async def due(self) -> bool:
-        if self.active or time.monotonic() < self._not_before:
-            return False
-        self._not_before = time.monotonic() + LOOK_S
-        return await asyncio.to_thread(self.waits_for) is None
-
-    def start(self) -> None:
-        if not self.active:
-            self._task = asyncio.create_task(self._run())
-
-    async def pause(self) -> None:
-        if self._task:
-            self._task.cancel()
-            await asyncio.gather(self._task, return_exceptions=True)
-            self._task = None
-            self._not_before = 0.0
-
-    async def _run(self) -> None:
-        self.progress, self._started_from = {}, None
-        result = None
-        try:
-            self._started_from = (await asyncio.to_thread(self.job))["base"]
-            self._proc = p = await asyncio.create_subprocess_exec(
-                *self.command, str(self.folder), stdout=asyncio.subprocess.PIPE, limit=16 * 1024 * 1024,
-                env={k: os.environ[k] for k in SAFE_ENV if k in os.environ})
-            assert p.stdout is not None
-            async for line in p.stdout:
-                m = json.loads(line)
-                if "result" in m:
-                    result = m["result"]
-                else:
-                    self.error = None
-                    self.progress = {"step": m["step"], "done": m["done"], "total": m["total"], "minutes_left": max(1, round(m["left"] / 60))}
-            await p.wait()
-            if result is None:
-                raise RuntimeError(f"the search ended with code {p.returncode}")
-            version = await asyncio.to_thread(self.save, result)
-            self.error = None
-            self.tell(result, version)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("the coach failed")
-            self.error = "The last run stopped before it was done. It goes on in half an hour."
-            self._not_before = time.monotonic() + RETRY_S
-        finally:
-            if self._proc and self._proc.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    self._proc.kill()
-                await self._proc.wait()
-            self._proc = None
+        return self._new_job(days, usable[:-CHECK_DAYS][-base["train_days"]:], usable[-CHECK_DAYS:], base=base, settings=settings,
+                             weights={"table": weights.table, "kind": weights.kind})
 
     # -- reports ---------------------------------------------------------------------------------------------
 

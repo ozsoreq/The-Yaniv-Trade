@@ -39,3 +39,6 @@ COACH_MODEL_T = 2.0  # what the other kind of model needs to replace the one in 
 COACH_SHARED_T = 1.0  # only decides what is tried next; the unseen days decide what is proposed
 COACH_OWN_T = 3.0  # about 160 comparisons of single stocks are made in one run. At 2, several would win by luck
 COACH_OWN_TRADES = 20
+
+# -- The low-risk and high-risk modes
+TRADES_A_DAY = 35  # the owner's goal: at least 100 trades in a test of three days

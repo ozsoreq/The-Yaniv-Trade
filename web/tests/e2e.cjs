@@ -268,6 +268,19 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
       same(await small.evaluate(() => Math.max(0, document.documentElement.scrollWidth - screen.width)), 0);
     });
 
+  await check("Risk modes: the long list of settings only shows under Custom, and looking changes nothing", async () => {
+    await page.goto(web + "/capabilities");
+    const box = page.getByRole("checkbox", { name: /^Stop loss/ }).first();
+    await box.waitFor();
+    const version = await page.locator(".tag", { hasText: "Version" }).innerText();
+    for (const name of ["Low risk", "High risk"]) {
+      await page.locator(".mode-card", { hasText: name }).click();
+      await box.waitFor({ state: "hidden" });
+    }
+    await page.locator(".mode-card", { hasText: "Custom" }).click();
+    await box.waitFor();
+    same(await page.locator(".tag", { hasText: "Version" }).innerText(), version);
+  });
   await check("no script errors on any screen", async () => same(errors, []));
   await browser.close();
   console.log(`${passed} passed, ${failed} failed`);

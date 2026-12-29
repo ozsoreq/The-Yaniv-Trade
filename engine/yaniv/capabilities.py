@@ -1,4 +1,4 @@
-"""The 24 capabilities, their settings, validation, and the per-stock resolved rules.
+"""The 25 capabilities, their settings, validation, and the per-stock resolved rules.
 
 A settings document looks like
 
@@ -95,6 +95,10 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability("market_filter", ENTRY, "Market filter", True,
         "Uses only setups that suit the whole market's current behavior.",
         (Param("trend_strength", "QQQ and SPY count as trending at", N, 0.8, "× normal move", 0.2, 3, 0.1),)),
+    Capability("cost_filter", ENTRY, "Cost filter", True,
+        "Takes a trade only when the model expects a move well above what the trade costs. Lower means more trades, and thinner ones.",
+        (Param("multiple", "Expected move at least", N, 3.0, "× the cost", 0, 10, 0.5),),
+        "Below 1×, the expected move does not even pay for the trade. Live trading refuses that."),
     Capability("spread_filter", ENTRY, "Spread filter", True,
         "Skips a stock while the gap between bid and ask is too wide.",
         (Param("max_bps", "Widest spread", N, 2.0, "bps", 0.2, 20, 0.1),)),
@@ -139,11 +143,21 @@ CAPABILITIES: tuple[Capability, ...] = (
 )
 
 BY_KEY = {c.key: c for c in CAPABILITIES}
-assert len(CAPABILITIES) == 24
+assert len(CAPABILITIES) == 25
 
 
 class SettingsError(ValueError):
     """The combination of settings is not valid. `args[0]` is a sentence for the user."""
+
+
+LATER = ("cost_filter",)  # added after settings had been saved without them
+
+
+def complete(doc: dict) -> dict:
+    """Settings that were saved before a capability existed, with its starting value filled in."""
+    if not isinstance(doc.get("all"), dict) or all(k in doc["all"] for k in LATER):
+        return doc
+    return {**doc, "all": {**{k: {"enabled": BY_KEY[k].default_on, **{p.key: p.default for p in BY_KEY[k].params}} for k in LATER}, **doc["all"]}}
 
 
 def default_settings() -> dict:
@@ -202,6 +216,7 @@ def validate(doc: dict, mode: str = "test") -> dict:
     """Return a clean copy of `doc`, or raise SettingsError. `mode` is test, paper or live."""
     if not isinstance(doc, dict) or not isinstance(doc.get("all"), dict):
         raise SettingsError("Settings are incomplete.")
+    doc = complete(doc)
     if unknown := set(doc["all"]) - set(BY_KEY):
         raise SettingsError(f"Unknown capability: {min(unknown)}.")
     clean: dict = {"all": {}, "stocks": {}}
@@ -257,6 +272,8 @@ def validate(doc: dict, mode: str = "test") -> dict:
             raise SettingsError(f"{sym}: the break-even stop moves the stop loss. Turn it off too, or keep the stop loss on.")
         if e["partial_profit"]["enabled"] and not e["profit_target"]["enabled"]:
             raise SettingsError(f"{sym}: partial profit taking sells at the profit target, so the target must be on.")
+        if mode == "live" and (not e["cost_filter"]["enabled"] or e["cost_filter"]["multiple"] < 1):
+            raise SettingsError(f"{sym}: with real money, the expected move must at least pay for the trade. Set the cost filter to 1× or more.")
         if mode != "test" and e["extended_hours"]["enabled"]:
             raise SettingsError("Extended hours can only be used in Test until they have been tested separately.")
     return clean

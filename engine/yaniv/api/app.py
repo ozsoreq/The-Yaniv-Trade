@@ -52,6 +52,10 @@ class ModeIn(Confirm):
     passkey: dict | None = None  # a fresh answer, needed for live
 
 
+class RiskModeIn(BaseModel):
+    version: int
+
+
 class SettingsIn(Confirm):
     doc: dict
     base_version: int
@@ -564,6 +568,25 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
             if not repo.decide_weights(version, decision == "approve"):
                 raise EngineError("Those weights are no longer waiting for a decision.")
             repo.audit(who, f"weights {decision}d" if decision == "approve" else "weights rejected", {"version": version})
+            engine.apply_settings()
+            return {"ok": True}
+
+    # -- risk modes ----------------------------------------------------------------------------------------------------------
+
+    @app.get("/modes")
+    def get_modes(_: Who = me) -> dict:
+        return engine.modes.view()
+
+    @app.post("/modes/{mode}")
+    def use_mode(mode: Literal["low", "high"], body: RiskModeIn, who: Who = me) -> dict:
+        with changing:
+            engine.check_unlocked()
+            if engine.mode == "live":
+                raise EngineError("Switch to mock first. A new model is tried with pretend money before it trades real money.")
+            try:
+                engine.modes.use(mode, body.version, who, engine.check_settings)
+            except ValueError as e:
+                raise EngineError(str(e)) from None
             engine.apply_settings()
             return {"ok": True}
 

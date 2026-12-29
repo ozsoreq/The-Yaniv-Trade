@@ -306,7 +306,7 @@ class DatabaseDown(Drill):
 
 class PositionLimits(Drill):
     key, label = "position_limits", "Position limits"
-    expects = "A fourth position and an eleventh trade are refused. Needs at least three stocks."
+    expects = "A fourth position is refused, and so is a trade above the daily limit. Needs at least three stocks."
     needs_position = False
     needs_stocks = ALWAYS_ON.max_open_positions
 
@@ -332,7 +332,7 @@ class PositionLimits(Drill):
         t.entries_today = keep
         ok = fourth is None and self.lab.broker.sent == sent and v.qty == 0 and biggest <= ALWAYS_ON.max_position_pct + 0.1
         t._close_all("practice emergency")
-        self.finish(ok, f"Three positions were open, the largest {biggest:.1f}% of the account. A fourth position and an eleventh trade were refused."
+        self.finish(ok, f"Three positions were open, the largest {biggest:.1f}% of the account. A fourth position was refused, and so was trade {ALWAYS_ON.max_trades_per_day + 1} of the day."
                     if ok else f"Fourth position refused: {fourth is None}. Eleventh trade refused: {v.qty == 0}. Largest position {biggest:.1f}%.")
 
 

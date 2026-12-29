@@ -48,6 +48,18 @@ Every limit used by the gates is in `engine/yaniv/thresholds.py`, with its reaso
 
 With Alpaca keys set, the engine loads the newest 85 trading days by itself, newest first, and keeps them up to date. Unfinished days are saved as they load, so a stop loses less than a minute of work. After that it goes on with older days in the background, up to about two years or until the disk is almost full.
 
+### Low risk, high risk or custom
+
+The Capabilities screen starts with three choices. Under **Custom** you set all 25 capabilities yourself. The values behind **Low risk** and **High risk** come from a trained XGBoost model.
+
+- **When.** The first training starts by itself as soon as 11 days of prices are stored, before older days are loaded. It repeats when twice as many days are in, up to 60, and later after every 5 newer days. It pauses while Mock or Live is trading. The "Automatic coach" checkbox turns the repeats off.
+- **What it learns from.** Every moment that looks like one of the three setups, under looser entry rules than trading used before. That gives hundreds of examples a day instead of a handful.
+- **How it chooses.** It replays the older days with 8 levels of eagerness, then with other values for the stop loss, profit target and time limit. A day is never traded with a model that was fitted on it. High risk takes the most profit after costs. Low risk puts half the money into each trade and counts a dollar lost on a bad day three times.
+- **Goal.** Both must reach 35 trades a day on the older days, so that three days give at least 100. If nothing does, the most active setting is taken, and the screen says so. The fixed limit is 100 trades a day.
+- **Check.** The newest quarter of the days is replayed once at the end, and the screen shows that result.
+
+Choosing a mode puts its settings and its model to use together. Nothing changes without your click, also when a newer training is ready. A mode cannot be chosen while Live is on. No mode borrows money, sells short, trades outside regular hours or turns the stop loss off, and the daily loss limit, kill switch and gates stay as they are.
+
 ### The coach
 
 With 65 days stored, the coach starts by itself and repeats when 5 newer days are in. It runs while Mock and Live are not trading, saves after every day it replays, and keeps the server awake until it is done.

@@ -115,7 +115,7 @@ function Models({ m, days, learned }: { m: Contest; days: number; learned: boole
   const other = m.used === "ridge" ? "trees" : "ridge";
   return (
     <section className="panel"><h2>Two models compared</h2>
-      <p>{silent ? `Both learned models expected moves too small to pay for the costs, so neither made a trade.${learned ? "" : " The model you use now stays."}`
+      <p>{silent ? `Neither learned model found a trade worth its cost on these days.${learned ? "" : " The model you use now stays."}`
         : !learned ? "Neither learned model earned more than the starting weights that were set by hand, so those stay."
         : m.chosen === m.used ? `The coach kept the ${MODEL[m.used].toLowerCase().replace("xgboost", "XGBoost")}. The other model scored ${num(m.score, 1)} against it, and needs ${num(m.needed, 1)} to take over.`
         : `The coach picked the ${MODEL[other].toLowerCase().replace("xgboost", "XGBoost")}. It beat the other model with a score of ${num(m.score, 1)}, and needed ${num(m.needed, 1)}.`}</p>

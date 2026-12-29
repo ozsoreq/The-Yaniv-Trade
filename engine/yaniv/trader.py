@@ -29,7 +29,6 @@ from .strategy.model import Weights, features
 from .strategy.setups import Candidate, find, instruction_veto
 from .universe import GUIDES, SETUP_LABELS, STOCKS
 
-EDGE_MULTIPLE = 3.0  # expected move must be at least this many times the full cost
 FEED_SILENT_S = 2
 FEED_LOST_S = 10
 ENTRY_TIMEOUT_S = 3
@@ -549,8 +548,10 @@ class Trader:
                 cost = self.plan_fees.round_trip_bps(g.price, nominal, spread)
                 if veto := instruction_veto(c, self.states, rules, minutes):
                     self._refuse(c, veto, expected, cost)
-                elif expected < EDGE_MULTIPLE * cost:
-                    self._refuse(c, "expected move is under 3× the cost", expected, cost)
+                elif expected <= 0:
+                    self._refuse(c, "the model expects no gain", expected, cost)
+                elif rules.on("cost_filter") and expected < (m := rules.get("cost_filter", "multiple")) * cost:
+                    self._refuse(c, f"expected move is under {m:g}× the cost", expected, cost)
                 else:
                     candidates.append((expected / cost, c, expected, cost))
         # The best opportunity gets the first claim on the limits

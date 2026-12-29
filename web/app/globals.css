@@ -316,6 +316,16 @@ td.wide { min-width: 260px; }
 .drills svg { margin-top: 3px; }
 
 /* -- capabilities ----------------------------------------------------------------------- */
+.modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.mode-card { text-align: left; font: inherit; color: inherit; cursor: pointer; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--lift); padding: 16px 18px; display: grid; gap: 6px; align-content: start; }
+.mode-card:hover { border-color: var(--line-strong); }
+.mode-card[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.mode-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; }
+.mode-top b { font-size: 16px; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px 24px; margin: 0; }
+.facts dt { font-size: 12px; color: var(--ink-3); }
+.facts dd { margin: 2px 0 0; font-weight: 500; }
+@media (max-width: 720px) { .modes { grid-template-columns: 1fr; } .mode-card { padding: 12px 14px; } }
 .caps { container-type: inline-size; }
 .cap { display: grid; grid-template-columns: 18px minmax(0, 1fr) 380px 196px; gap: 4px 16px; padding: 14px 0; border-top: 1px solid var(--line); align-items: start; }
 .cap:last-child { padding-bottom: 0; }

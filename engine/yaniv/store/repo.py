@@ -7,7 +7,7 @@ from typing import Any
 
 from sqlalchemy import Engine, Table, delete, desc, func, insert, select, update
 
-from ..capabilities import default_settings
+from ..capabilities import complete, default_settings
 from ..clock import ny_datetime, ny_today
 from ..costs import DEFAULT_FEES
 from ..market.events import CalendarEvent
@@ -80,7 +80,7 @@ class Repo:
     def latest(self, table: Table) -> tuple[int, dict]:
         r = self._one(select(table).order_by(desc(table.c.version)))
         assert r is not None, f"{table.name} is empty; seed() has not run"
-        return r["version"], r["doc"]
+        return r["version"], complete(r["doc"]) if table is t.capabilities else r["doc"]
 
     def add_version(self, table: Table, doc: dict, note: str = "", **extra: Any) -> int:
         with self.engine.begin() as c:
@@ -92,7 +92,7 @@ class Repo:
         r = self._one(select(table.c.doc).where(table.c.version == v))
         if r is None:
             raise KeyError(f"{table.name} has no version {v}")
-        return r["doc"]
+        return complete(r["doc"]) if table is t.capabilities else r["doc"]
 
     def versions(self, table: Table, limit: int = 50) -> list[dict]:
         extra = [table.c.applies_from] if "applies_from" in table.c else []

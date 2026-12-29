@@ -95,6 +95,7 @@ weights = _versioned(
 )
 
 coach_reports = _versioned("coach_reports", Column("status", String(12), nullable=False))  # proposed | approved | rejected | replaced | nothing
+mode_sets = _versioned("mode_sets")  # what low risk and high risk meant after each training
 
 market_calendar = Table(
     "market_calendar", meta,

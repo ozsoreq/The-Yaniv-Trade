@@ -1,13 +1,15 @@
 """Fit signal weights on past data.
 
 For every moment a setup's entry conditions were met, we record its features and what the price then
-did over the stock's holding time. A ridge regression turns those samples into weights. Each stock
+did over the stock's holding time. Moments are collected with looser entry rules than trading uses: with the usual ones
+there are only a few a day, too few to learn from, and the model would never see what the rules keep out. A ridge regression turns those samples into weights. Each stock
 gets its own weights, pulled toward the all-stock fit when it has few samples; the all-stock fit is
 pulled toward zero. With no real signal the expected move therefore ends up near zero and nothing trades.
 """
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
@@ -42,11 +44,26 @@ class Sample:
     y: float  # signed move over the holding time, in units of 2-minute volatility
 
 
+LOOSE = {("breakout", "min_flow"): 0.5, ("breakout", "min_volume"): 0.5, ("pullback", "min_flow"): 0.1, ("pullback", "vwap_bps"): 10}
+
+
+def loosened(settings: dict) -> dict:
+    """The settings with entry conditions that let many more moments through, in any market."""
+    out = copy.deepcopy(settings)
+    for caps in (out["all"], *out["stocks"].values()):
+        for (cap, param), value in LOOSE.items():
+            if param in caps.get(cap, {}):
+                caps[cap][param] = (max if param == "vwap_bps" else min)(caps[cap][param], value)
+        if "market_filter" in caps:
+            caps["market_filter"]["enabled"] = False
+    return out
+
+
 def collect_day(day: date, bars: dict[str, dict[int, Sec]], profiles: dict[str, Profile], settings: dict,
                 instructions: dict, events: Iterable[CalendarEvent] = ()) -> list[Sample]:
-    """All setup signals of one day that the trader's filters let through, for every setup and both directions."""
+    """All setup signals of one day under the loosened entry rules, for every setup and both directions."""
     s = session(day)
-    rules = resolve_all(settings, instructions)
+    rules = resolve_all(loosened(settings), instructions)
     blocks = session_blocks(rules, events, day)
     states = {x: SymbolState(x, profiles.get(x), window=int(rules[x].get("breakout", "window_minutes") * 60) if x in rules else 300)
               for x in (*SYMBOLS, *GUIDES)}

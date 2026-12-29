@@ -27,6 +27,7 @@ from yaniv.market.bars import order_flow
 from yaniv.market.profiles import Profile, build_profile, summarize_day
 from yaniv.market.signals import SymbolState
 from yaniv.model import LONG, SHORT, BrokerPosition, EntryOrder, Sec
+from yaniv.risk import ALWAYS_ON
 from yaniv.strategy.fit import collect_day
 from yaniv.strategy.model import Weights, features
 from yaniv.strategy.setups import Candidate, find
@@ -261,11 +262,11 @@ def test_limits_hold_under_random_orders_partial_fills_and_moves(seed):
         most = max(most, len(t.trades))
         assert len(t.trades) <= 3
         assert all(x.notional() <= 0.2505 * t.equity() for x in t.trades.values())
-        assert t.entries_today + sum(not x.filled for x in t.trades.values()) <= 10
+        assert t.entries_today + sum(not x.filled for x in t.trades.values()) <= ALWAYS_ON.max_trades_per_day
         held = {p.trade_id: p.qty for p in b.broker.positions()}
         assert held == {x.id: x.open_qty for x in t.trades.values() if x.open_qty}
         assert t.equity() == pytest.approx(b.broker.equity(), abs=0.02)
-    assert most == 3 and t.entries_today == 10
+    assert most == 3 and t.entries_today == ALWAYS_ON.max_trades_per_day
 
 
 def test_loss_past_the_daily_limit_is_bounded_by_the_gap():
