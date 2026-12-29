@@ -3,6 +3,9 @@
 Buys pay the ask and sells receive the bid, plus slippage, fees and a short delay. An order larger
 than the shares on offer is only partly filled. When a stop and a target could both have filled in
 the same second, the stop is assumed.
+
+A single trade report can be seconds old or from outside the exchanges, at a price nobody could sell at any more. So a
+report only sets off a stop when it is close to the prices on offer before or after it.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ from dataclasses import dataclass
 from ..costs import FeeTable
 from ..model import LONG, BrokerEvent, BrokerPosition, EntryOrder, Sec
 
+STRAY_BPS = 3.0  # a trade report this far (or two spreads, if more) beyond the prices on offer is a stray one
 MAX_QUOTE_AGE_S = 2  # an older quote is not a price anyone trades at, for example during a halt
 UNSOLD_PENALTY = 0.01  # a position that could not be sold is booked this much worse than its last price
 
@@ -50,6 +54,7 @@ class SimBroker:
         self.orders: dict[str, _Order] = {}
         self.pos: dict[str, _Position] = {}
         self.last: dict[str, Sec] = {}
+        self.before: dict[str, Sec] = {}  # the prices one step earlier
         self.last_ts: dict[str, int] = {}
         self.log: dict[str, list[BrokerEvent]] = {}  # every fill, by trade
         self.events: list[BrokerEvent] = []
@@ -149,6 +154,7 @@ class SimBroker:
     def on_second(self, ts: int, secs: dict[str, Sec]) -> None:
         """Match resting orders against this second's prices. Called before the trader sees the second."""
         self.ts = ts
+        self.before = {s: self.last.get(s, x) for s, x in secs.items()}
         self.last.update(secs)
         self.last_ts.update(dict.fromkeys(secs, ts))
         for tid in list(self.pos):
@@ -185,7 +191,12 @@ class SimBroker:
         long = p.side == LONG
         touch = s.bid if long else s.ask
         if p.stop is not None:
-            hit = (s.bid <= p.stop or (s.n and s.l <= p.stop)) if long else (s.ask >= p.stop or (s.n and s.h >= p.stop))
+            b = self.before.get(p.symbol, s)
+            room = max(2 * (s.ask - s.bid), touch * STRAY_BPS / 1e4)
+            if long:
+                hit = s.bid <= p.stop or (s.n and s.l <= p.stop and p.stop >= min(s.bid, b.bid) - room)
+            else:
+                hit = s.ask >= p.stop or (s.n and s.h >= p.stop and p.stop <= max(s.ask, b.ask) + room)
             if hit:
                 worse = min(p.stop, touch) if long else max(p.stop, touch)
                 self._fill(p.trade_id, p.symbol, -p.side, p.qty, worse, s, "stop")

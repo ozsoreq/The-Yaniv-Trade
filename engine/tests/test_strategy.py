@@ -91,9 +91,9 @@ def test_sim_stop_fills_at_the_gap_not_at_the_stop():
 
 def test_sim_when_stop_and_target_are_both_touched_the_stop_wins():
     b = SimBroker(FeeTable())
-    b.submit_entry(order())
+    b.submit_entry(order(stop=99.96))
     b.on_second(1, {"AAPL": sec(99.98, 100.00)})
-    b.on_second(2, {"AAPL": sec(102.10, 102.12, l=98.9)})
+    b.on_second(2, {"AAPL": sec(102.10, 102.12, l=99.95)})
     assert [e for e in b.drain() if e.kind == "fill"][-1].leg == "stop"
 
 

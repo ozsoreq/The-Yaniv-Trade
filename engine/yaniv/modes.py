@@ -22,7 +22,7 @@ from .risk import ALWAYS_ON
 from .store import db
 from .store.files import BarStore
 from .store.repo import Repo
-from .study import Study
+from .study import CODE, Study
 from .universe import SYMBOLS
 
 FIRST_DAYS = 6  # enough for a first model; it is trained again as more days come in
@@ -49,6 +49,8 @@ class Modes(Study):
             return None
         if not self.repo.settings()[1]["all"]["weekly_retune"]["enabled"]:
             return {"off": True}
+        if last.get("code") != CODE:
+            return None  # the rules for making a trade changed, so what it found does not hold any more
         usable, goal = min(len(days) - MIN_DAYS, MOST_DAYS), min(2 * last["days"], MOST_DAYS)
         fresh = sum(d.isoformat() > last["to"] for d in days)
         if fresh >= NEW_DAYS or last["days"] < goal <= usable:
@@ -66,7 +68,7 @@ class Modes(Study):
 
     def save(self, result: dict[str, Any]) -> int:
         v = self.repo.add_version(db.mode_sets, result, result["why"] or "")
-        self.repo.set("modes_run", {"days": result["learn"]["days"] + result["check"]["days"], "to": result["check"]["to"]})
+        self.repo.set("modes_run", {"code": CODE, "version": v, "days": result["learn"]["days"] + result["check"]["days"], "to": result["check"]["to"]})
         self.repo.audit("engine", "low-risk and high-risk modes trained" if not result["why"] else "the modes could not be trained", {"version": v})
         shutil.rmtree(self.folder, ignore_errors=True)
         return v
@@ -90,7 +92,8 @@ class Modes(Study):
         found = None
         if r:
             doc = r["doc"]
-            found = {"version": r["version"], "created_at": r["created_at"], **{k: doc[k] for k in ("learn", "check", "source", "goal", "examples", "quality")},
+            last = self.repo.get("modes_run") or {}
+            found = {"outdated": last.get("code") != CODE, "version": r["version"], "created_at": r["created_at"], **{k: doc[k] for k in ("learn", "check", "source", "goal", "examples", "quality")},
                      "modes": {m: {"facts": facts(x["settings"]), "learned": x["learned"], "checked": x["checked"]} for m, x in doc["modes"].items()}}
         return {**super().view(), "current": mode, "used_set": used, "next": self.next, "set": found}
 

@@ -302,12 +302,12 @@ def test_it_starts_with_few_days_and_again_when_there_are_twice_as_many(tmp_path
     assert not m.folder.joinpath("done.jsonl").exists(), "results of older code are not mixed in"
 
     def ran(n, to):
-        repo.set("modes_run", {"days": n, "to": DAYS[to].isoformat()})
+        repo.set("modes_run", {"code": modes_mod.CODE, "days": n, "to": DAYS[to].isoformat()})
     ran(6, 10)
     m.store.n = 11
     assert m.waits_for() == {"stored": 11, "needs": 17}
     # older days arrive before the ones it had
-    repo.set("modes_run", {"days": 6, "to": DAYS[-1].isoformat()})
+    repo.set("modes_run", {"code": modes_mod.CODE, "days": 6, "to": DAYS[-1].isoformat()})
     m.store.n = 17
     assert m.waits_for() is None
     ran(60, 80)
@@ -388,3 +388,13 @@ async def test_helpers_go_before_the_engine_when_memory_runs_out():
     p.kill()
     await p.wait()
     give_way(p.pid)  # already gone
+
+
+def test_it_trains_again_when_the_rules_for_a_trade_changed(app, web):
+    e = app.state.engine
+    trained(e.modes)
+    assert web.get("/modes").json()["set"]["outdated"] is False
+    e.repo.set("modes_run", {k: v for k, v in e.repo.get("modes_run").items() if k != "code"})  # as an older version wrote it
+    assert web.get("/modes").json()["set"]["outdated"] is True
+    m = Modes(e.repo, Days(e.store.root, 30), lambda *a: None)
+    assert m.waits_for() is None

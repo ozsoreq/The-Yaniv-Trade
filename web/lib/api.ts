@@ -13,6 +13,8 @@ export function setToken(t: string) {
   window.dispatchEvent(new Event("yaniv-auth"));
 }
 
+const PATIENCE_MS = 15_000; // a server that is down can leave a request waiting for minutes
+
 async function send(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   const token = getToken();
@@ -38,7 +40,7 @@ async function send(path: string, init: RequestInit = {}): Promise<Response> {
 }
 
 export const api = {
-  get: async <T,>(path: string): Promise<T> => (await send(path)).json(),
+  get: async <T,>(path: string): Promise<T> => (await send(path, { signal: AbortSignal.timeout(PATIENCE_MS) })).json(),
   post: async <T = unknown,>(path: string, body: unknown = {}): Promise<T> => (await send(path, { method: "POST", body: JSON.stringify(body) })).json(),
   put: async <T = unknown,>(path: string, body: unknown): Promise<T> => (await send(path, { method: "PUT", body: JSON.stringify(body) })).json(),
   del: async <T = unknown,>(path: string): Promise<T> => (await send(path, { method: "DELETE" })).json(),

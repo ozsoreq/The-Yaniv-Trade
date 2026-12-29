@@ -14,7 +14,7 @@ export type RiskModes = {
   running: boolean; error: string | null; waits_for: { stored?: number; needs?: number } | null; step?: string; done?: number; total?: number; minutes_left?: number;
   /** A test is running, and the training waits for it. */ test_first?: boolean;
   current: RiskMode; used_set: number | null; /** Chosen before the training is done. An engine from before this existed does not send it. */ next?: "low" | "high" | null;
-  set: { version: number; learn: Span; check: Span; source: string; goal: number; examples: number; modes: Record<"low" | "high", Found> } | null;
+  set: { /** Trained with older rules for making a trade. */ outdated?: boolean; version: number; learn: Span; check: Span; source: string; goal: number; examples: number; modes: Record<"low" | "high", Found> } | null;
 };
 
 export const MODE_NAME: Record<RiskMode, string> = { low: "Low risk", high: "High risk", custom: "Custom" };
@@ -43,6 +43,7 @@ export function RiskPicker({ m, shown, onShow, onUsed, locked, live, unsaved }: 
           <span className="mode-top"><b>{ABOUT[r][0]}</b>{m.current === r && <span className="tag good"><Icon name="ok" size={12} />In use</span>}{m.current !== r && m.next === r && <span className="tag"><Icon name="wait" size={12} />Chosen</span>}</span><span className="muted">{ABOUT[r][1]}</span></button>))}</div>
       <Training m={m} />
       {shown !== "custom" && (found ? <section className="panel"><div className="panel-head"><h2>{ABOUT[shown][0]}, as the model chose it <AboutModel /></h2><span className="tag">Training {m.set!.version}</span></div>
+        {m.set!.outdated && <Notice kind="warn">This training is out of date: the way trades are simulated was corrected after it. A new one runs by itself. Wait for it before you judge this mode.</Notice>}
         {m.set!.source === "synthetic" && <Notice kind="warn">This was trained on made-up prices. It says nothing about real trading.</Notice>}
         <Facts found={found} />
         <h3 className="rule">What it did on past days, after costs, with $10,000</h3>

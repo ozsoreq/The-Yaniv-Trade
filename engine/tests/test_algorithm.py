@@ -723,3 +723,31 @@ def test_every_try_of_the_final_days_is_counted(tmp_path, monkeypatch, capsys):
             look(train, end)
     assert len(r.get("gate2_looks")) == 5
     assert [a["action"] for a in r.audit_rows()].count("gate 2 looked at the unseen days") == 5
+
+
+@pytest.mark.parametrize("side", [LONG, SHORT])
+def test_a_stray_trade_report_does_not_set_off_a_stop(side):
+    """Reports of private trades come seconds late, at an old price. In a real test 34 of 156 trades ended that way."""
+    b = Bench(settings_with(short_selling=True, flow_exit=False))
+    t = b.open(side=side)
+    far = PRICE - side * (t.stop_dist + 0.02)
+    b.extra["NVDA"] = {"l" if side == LONG else "h": far}
+    b.step(5)
+    assert t.id in b.trader.trades and b.trader.trades[t.id].open_qty
+
+
+@pytest.mark.parametrize("side", [LONG, SHORT])
+def test_real_moves_still_set_off_the_stop(side):
+    # the price on offer passes the stop
+    b = Bench(settings_with(short_selling=True, flow_exit=False))
+    t = b.open(side=side)
+    b.mid["NVDA"] = PRICE - side * (t.stop_dist + 0.05)
+    b.step(2)
+    assert t.id not in b.trader.trades and b.trader.closed[-1]["exit_reason"] == "stop loss"
+    # it comes close, and one trade within the second goes through the stop
+    b = Bench(settings_with(short_selling=True, flow_exit=False))
+    t = b.open(side=side)
+    b.mid["NVDA"] = PRICE - side * (t.stop_dist - 0.03)
+    b.extra["NVDA"] = {"l" if side == LONG else "h": round(t.stop - side * 0.01, 2)}
+    b.step(2)
+    assert t.id not in b.trader.trades and b.trader.closed[-1]["exit_reason"] == "stop loss"

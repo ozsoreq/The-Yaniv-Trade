@@ -39,8 +39,6 @@ def _code() -> str:
 
 
 CODE = _code()
-# A training that began before only the files in use counted goes on, as long as those are still the same
-SAME = {("db9bdc9ffe4ec4d2", "579375a10dc85efc")}
 
 
 class Study:
@@ -79,7 +77,7 @@ class Study:
     def _unfinished(self) -> dict[str, Any] | None:
         with contextlib.suppress(OSError, ValueError, KeyError):
             old = json.loads((self.folder / "job.json").read_text())
-            if old["code"] == CODE or (CODE, old["code"]) in SAME:
+            if old["code"] == CODE:
                 return old
         return None
 
