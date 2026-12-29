@@ -155,7 +155,13 @@ class Repo:
             c.execute(delete(e).where(e.c.symbol == symbol, e.c.day >= date.today() - timedelta(days=1), e.c.day <= day + timedelta(days=45)))
             c.execute(insert(e).values(symbol=symbol, day=day, time=at, confirmed=True, source=source))
 
-    def save_past_earnings(self, symbol: str, rows: list[dict]) -> None:
+    def save_past_earnings(self, symbol: str, rows: list[dict], source: str) -> None:
+        """Store the reports found by `source`. What it gave before for the same period and no longer does was no report."""
+        if not rows:
+            return
+        e, days = t.earnings_events, [r["day"] for r in rows]
+        with self.engine.begin() as c:
+            c.execute(delete(e).where(e.c.symbol == symbol, e.c.source == source, e.c.day >= min(days), e.c.day.not_in(days)))
         for r in rows:
             r = dict(r)
             self._upsert(t.earnings_events, {"symbol": symbol, "day": r.pop("day")}, r)

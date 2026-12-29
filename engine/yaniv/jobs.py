@@ -16,7 +16,7 @@ from .feed.alpaca import AlpacaHistory, completeness, flow_strength
 from .market.profiles import MAX_DAYS
 from .retune import retune
 from .sources import calendars, fx
-from .sources.sec import Sec
+from .sources.sec import SOURCE, Sec
 from .store.files import BarStore
 from .store.repo import Repo
 from .universe import ALL_SYMBOLS, STOCKS, SYMBOLS
@@ -154,10 +154,10 @@ async def refresh_companies(repo: Repo, cfg: Any, day: date) -> None:
         daily = {s: {date.fromisoformat(b["t"][:10]): b["c"] for b in rows} for s, rows in bars.items()}
     for s in STOCKS.values():
         repo.save_fundamentals(s.symbol, await sec.fundamentals(s.cik))
-        reports = await sec.report_dates(s.cik)
+        reports = await sec.report_dates(s.cik, [{k: e[k] for k in ("day", "time", "confirmed", "source")} for e in repo.earnings(s.symbol) if e["source"] == SOURCE])
         for r in reports:
             r["reaction_pct"] = reaction(daily.get(s.symbol, {}), r["day"], r["time"])
-        repo.save_past_earnings(s.symbol, reports)
+        repo.save_past_earnings(s.symbol, reports, SOURCE)
         await asyncio.sleep(0.2)  # well under the SEC's ten requests a second
 
 

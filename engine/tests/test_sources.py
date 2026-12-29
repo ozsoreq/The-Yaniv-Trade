@@ -1,5 +1,6 @@
 """Outside formats: Alpaca paging, DXLink, SEC, BLS and Bank of Israel."""
 
+import asyncio
 from datetime import date
 
 import httpx
@@ -9,7 +10,7 @@ from yaniv.feed.alpaca import AlpacaHistory, completeness, parse_ts
 from yaniv.feed.dxlink import DxLinkFeed
 from yaniv.model import Sec as Bar
 from yaniv.sources import calendars, fx
-from yaniv.sources.sec import parse_facts, parse_reports
+from yaniv.sources.sec import Sec, parse_facts, parse_releases, real_reports
 
 DAY = date(2027, 1, 11)
 
@@ -104,9 +105,53 @@ def test_sec_parsing():
     rows = {r["period"]: r for r in parse_facts(doc)}
     assert set(rows) == {"FY2025", "2025-12 Q"}
     assert rows["FY2025"]["revenue"] == 100 and rows["FY2025"]["net_margin"] == 0.25 and rows["FY2025"]["eps"] == 1.5
-    subs = {"filings": {"recent": {"form": ["8-K", "8-K", "10-Q"], "items": ["2.02,9.01", "5.02", ""],
-                                   "acceptanceDateTime": ["2026-11-19T21:21:12.000Z", "2026-11-01T21:00:00.000Z", "2026-11-20T21:00:00.000Z"]}}}
-    assert parse_reports(subs) == [{"day": date(2026, 11, 19), "time": "16:21", "confirmed": True, "source": "SEC 8-K"}]
+    page = _page(("8-K", "2.02,9.01", "2026-11-19T21:21:12.000Z"), ("8-K", "5.02", "2026-11-01T21:00:00.000Z"),
+                 ("10-Q", "", "2026-11-20T21:00:00.000Z"), ("8-K/A", "2.02", "2026-11-25T21:00:00.000Z"))
+    assert parse_releases(page) == [{"day": date(2026, 11, 19), "time": "16:21", "confirmed": True, "source": "SEC 8-K"}]
+
+
+def _page(*filings):
+    return {"form": [f[0] for f in filings], "items": [f[1] for f in filings], "acceptanceDateTime": [f[2] for f in filings],
+            "filingDate": [f[2][:10] for f in filings]}
+
+
+def _release(day):
+    return {"day": date.fromisoformat(day), "time": "16:10", "confirmed": True, "source": "SEC 8-K"}
+
+
+def test_deliveries_and_early_warnings_are_not_earnings():
+    # Tesla's real filings, with the car deliveries at the start of each quarter
+    tesla = ["2026-10-02", "2026-07-22", "2026-07-02", "2026-04-22", "2026-04-02", "2026-01-28", "2026-01-02", "2025-10-22"]
+    days = lambda xs: [r["day"].isoformat() for r in real_reports(map(_release, xs))]  # noqa: E731
+    assert days(tesla) == ["2026-07-22", "2026-04-22", "2026-01-28", "2025-10-22"]  # the third quarter's report is still to come
+    assert days(["2026-10-21", *tesla])[0] == "2026-10-21"
+    assert days(["2022-05-25", "2022-08-08", "2022-08-24", "2022-11-16"]) == ["2022-11-16", "2022-08-24", "2022-05-25"]  # Nvidia's warning
+    assert days(["2026-04-29", "2026-02-05"]) == ["2026-04-29", "2026-02-05"]  # Amazon, 83 days
+    assert days(["2025-04-24", "2025-02-04"]) == ["2025-04-24", "2025-02-04"]  # Google, 79 days, the shortest
+
+
+def test_older_filings_are_read_until_no_report_is_missing():
+    days = ["2026-10-13", "2026-07-14", "2026-04-14", "2026-01-13", "2025-10-14"]
+    filing = lambda d: ("8-K", "2.02,9.01", d + "T10:30:00.000Z")  # noqa: E731
+    pages = {f"p{i}.json": _page(("424B2", "", d + "T10:00:00.000Z"), filing(d)) for i, d in enumerate(days)}
+    main = {"filings": {"recent": _page(("424B2", "", "2026-12-23T10:00:00.000Z")),
+                        "files": [{"name": f"p{i}.json", "filingFrom": d, "filingTo": d} for i, d in enumerate(days)]}}
+    asked = []
+
+    def answer(req):
+        name = req.url.path.rsplit("/", 1)[1]
+        asked.append(name)
+        return httpx.Response(200, json=pages.get(name, main))
+
+    async def go(known):
+        asked.clear()
+        rows = await Sec("test", httpx.MockTransport(answer)).report_dates(1, known, limit=4)
+        return [r["day"].isoformat() for r in rows], len(asked) - 1
+
+    assert asyncio.run(go([])) == (days[:4], 4)
+    assert asyncio.run(go([_release(d) for d in days[:4]])) == (days[:4], 0)  # nothing new since: one request
+    assert asyncio.run(go([_release(d) for d in days[1:]])) == (days[:4], 1)  # the newest was missed
+    assert asyncio.run(go([_release(d) for d in (days[0], days[1], days[3], days[4])])) == (days[:4], 3)  # a hole
 
 
 def test_bls_calendar():

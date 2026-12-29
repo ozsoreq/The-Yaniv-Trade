@@ -87,6 +87,17 @@ def test_shekel_export_uses_the_last_published_rate(repo):
     assert row["rate_date"] == "2026-11-30" and row["profit_ils"] == "5.25" and row["open_value_ils"] == "3500.00"
 
 
+def test_a_release_that_was_no_report_is_removed(repo):
+    row = lambda *d: {"day": date(*d), "time": "16:10", "confirmed": True, "source": "SEC 8-K"}  # noqa: E731
+    repo.save_past_earnings("TSLA", [row(2025, 4, 22), row(2025, 7, 2), row(2025, 7, 23)], "SEC 8-K")
+    repo.save_past_earnings("AAPL", [row(2025, 7, 2)], "SEC 8-K")
+    future = [e["day"] for e in repo.earnings("TSLA") if e["source"] != "SEC 8-K"]
+    repo.save_past_earnings("TSLA", [row(2025, 4, 22), row(2025, 7, 23)], "SEC 8-K")
+    repo.save_past_earnings("TSLA", [], "SEC 8-K")
+    assert [e["day"] for e in repo.earnings("TSLA")] == [date(2025, 4, 22), date(2025, 7, 23), *future]
+    assert date(2025, 7, 2) in [e["day"] for e in repo.earnings("AAPL")]
+
+
 def test_earnings_confirmation_replaces_the_estimate(repo):
     repo.confirm_earnings("NVDA", date(2027, 2, 24), "16:20", "entered by you")
     e = [r for r in repo.earnings("NVDA") if r["day"] == date(2027, 2, 24)]
