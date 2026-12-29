@@ -806,7 +806,7 @@ class Trader:
             })
         return {
             "ts": self.ts, "mode": self.mode, "market": self.market.mode, "pnl": round(self.day_pnl(), 2),
-            "equity": round(self.equity(), 2), "trades_today": self.entries_today, "halted": self.halted,
+            "equity": round(self.equity(), 2), "trades_today": self.entries_today, "trades_limit": self.risk.limits.max_trades_per_day, "halted": self.halted,
             "killed": self.killed, "feed_silent_s": self.silent_s, "db_ok": self.db_ok,
             "stocks": tiles, "positions": positions,
         }

@@ -46,7 +46,7 @@ export function RunView({ ch, symbols, noPrices = false }: { ch: Channel; symbol
   return (
     <>
       <div className="section"><h2>Stocks</h2>
-        <dl className="session"><Small k="Account" v={view ? usd(view.equity, 0) : "–"} /><Small k="Trades" v={view ? `${view.trades_today} of 10` : "–"} /><Small k="Market" v={view ? MARKET[view.market] ?? view.market : "–"} /></dl></div>
+        <dl className="session"><Small k="Account" v={view ? usd(view.equity, 0) : "–"} /><Small k="Trades" v={view ? `${view.trades_today}${view.trades_limit ? ` of ${view.trades_limit}` : ""}` : "–"} /><Small k="Market" v={view ? MARKET[view.market] ?? view.market : "–"} /></dl></div>
       <div className="tiles">{symbols.map((s) => {
         const t = view?.stocks[s];
         const p = held.get(s);

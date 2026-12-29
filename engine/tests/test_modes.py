@@ -136,7 +136,7 @@ def test_the_cost_filter_is_a_setting_and_a_loss_is_never_bought(bars, profiles,
     trades = {n: len(run_day(DAY, bars, profiles, s, instructions, Weights({"trees": {"breakout": [x], "pullback": [x]}, "symbols": list(SYMBOLS)}), FeeTable(), [], 10_000.0).trades)
               for n, x in (("gain", 5.0), ("loss", -0.1))}
     assert trades["gain"] > 20 and trades["loss"] == 0
-    assert trades["gain"] <= ALWAYS_ON.max_trades_per_day == 100
+    assert trades["gain"] <= ALWAYS_ON.max_trades_per_day == 50
 
 
 def test_settings_from_before_the_cost_filter_still_work(tmp_path):

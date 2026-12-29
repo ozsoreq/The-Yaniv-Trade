@@ -10,9 +10,9 @@ import { useData } from "@/lib/hooks";
 import type { Mode, StockRow } from "@/lib/types";
 
 const OUTSIDE: [string, string, string][] = [["tastytrade", "tastytrade", "live prices and real trading"], ["alpaca", "Alpaca", "past prices, and Mock without tastytrade"], ["telegram", "Telegram", "phone alerts"]];
-const LIMITS = [
+const limitsOf = (trades?: number) => [
   "A loss of 1% in a day closes everything and stops trading until the next day.",
-  "At most 25% of the account in one stock, 3 open positions and 100 trades a day.",
+  `At most 25% of the account in one stock, 3 open positions${trades ? ` and ${trades} trades a day` : ""}.`,
   "The kill switch closes everything and stays on until you release it.",
   "Every order is checked for size, price and age before it is sent.",
 ];
@@ -28,7 +28,8 @@ export function Session({ mode }: { mode: Mode }) {
   if (status.mode !== mode) return <Off mode={mode} title={title} about={about} />;
   const v = live.view;
   const symbols = v ? Object.keys(v.stocks) : stocks?.map((s) => s.symbol) ?? [];
-  const limits = status.live_cap && mode === "live" ? [...LIMITS, `Positions are limited to ${usd(status.live_cap.usd, 0)} each for now.`] : LIMITS;
+  const always = limitsOf(status.trades_limit);
+  const limits = status.live_cap && mode === "live" ? [...always, `Positions are limited to ${usd(status.live_cap.usd, 0)} each for now.`] : always;
   return (
     <>
       <Head title={title}>{about}</Head>

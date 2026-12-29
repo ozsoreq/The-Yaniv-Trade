@@ -783,7 +783,7 @@ class LiveEngine:
         return {
             "trial": {k: v for k, v in (self.repo.get("trial") or {}).items() if k != "fees"},
             "weights": {"version": info["version"], "kind": (info["metrics"] or {}).get("kind", "fitted")},
-            "live_cap": self.repo.get("live_cap"), "stop_loss_off": stop_loss_off(settings),
+            "live_cap": self.repo.get("live_cap"), "trades_limit": ALWAYS_ON.max_trades_per_day, "stop_loss_off": stop_loss_off(settings),
             "not_as_tested": gates.differences(self.repo) if self.mode == "live" else [],
             "today": next(iter(self.repo.daily(self.mode, ny_today())), None),
         }

@@ -87,6 +87,10 @@ export const Figures = ({ main, rest }: { main: Figure; rest: Figure[] }) => (
   <dl className="figures">{[main, ...rest].map((f, i) => <div key={f.label} className={i ? "figure" : "figure main"}><dt>{f.label}</dt><dd className={`figure-v ${f.tone ?? ""}`}>{f.value}</dd><dd className="figure-n">{f.note}</dd></div>)}</dl>
 );
 
+export const FigureRow = ({ figures }: { figures: Figure[] }) => (
+  <dl className="figures more">{figures.map((f) => <div key={f.label} className="figure"><dt>{f.label}</dt><dd className={`figure-v ${f.tone ?? ""}`}>{f.value}</dd><dd className="figure-n">{f.note}</dd></div>)}</dl>
+);
+
 export const Progress = ({ done, label, marks = 0 }: { done: number; label: string; marks?: number }) => (
   <div className="progress" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(done * 100)}>
     <i style={{ transform: `scaleX(${done})` }} />{Array.from({ length: marks }, (_, i) => <u key={i} style={{ left: `${((i + 1) / (marks + 1)) * 100}%` }} />)}

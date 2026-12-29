@@ -422,6 +422,8 @@ dialog > div > .row.between { flex-wrap: nowrap; align-items: flex-start; }
 .figure.main .figure-v { font-size: 46px; line-height: 1.12; letter-spacing: -0.05em; }
 .figure-n { font-size: 12px; line-height: 1.4; color: var(--ink-3); }
 .figure.main .figure-n { font-size: 13px; }
+.figures.more { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.figures.more .figure:first-child { padding-left: 0; border-left: 0; }
 .perf { gap: 18px; }
 .perf-body { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 3fr); gap: 36px; padding-top: 18px; border-top: 1px solid var(--line); }
 .perf-chart { position: relative; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
@@ -429,9 +431,7 @@ dialog > div > .row.between { flex-wrap: nowrap; align-items: flex-start; }
 .perf-table { flex: 1 1 0; min-height: 260px; overflow: auto; }
 .perf-table th { position: sticky; top: 0; background: var(--surface); }
 .perf-table td { padding-top: 8px; padding-bottom: 8px; }
-.perf-head:has(.perf-empty) { display: flex; }
-.perf-empty { display: flex; align-items: center; gap: 14px; flex: 1; padding-left: 24px; border-left: 1px solid var(--line); color: var(--ink-2); }
-.perf-head:has(.perf-empty) .figures { flex: none; min-width: 264px; padding-right: 24px; }
+.perf-empty { display: flex; align-items: center; gap: 10px; margin-top: 18px; color: var(--ink-2); }
 .perf-empty svg { flex: none; }
 .facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 24px; margin-top: auto; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13px; }
 .facts dt { font-size: 12px; color: var(--ink-3); }
@@ -516,6 +516,8 @@ dialog > div > .row.between { flex-wrap: nowrap; align-items: flex-start; }
   .figure-n { grid-column: 1; grid-row: 2; }
   .figure-n:empty { display: none; }
   .figures { row-gap: 0; }
+  .figures.more { margin-top: 0; padding-top: 0; border-top: 0; }
+  .figures.more .figure:first-child { border-top: 1px solid var(--line); }
   .signals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
   .stats .stat { grid-template-rows: 1fr auto; }
@@ -539,8 +541,6 @@ dialog > div > .row.between { flex-wrap: nowrap; align-items: flex-start; }
   .gate-side { grid-column: 2; justify-items: start; padding-top: 6px; }
   .perf-chart > .row { display: contents; }
   .perf-chart > .row .link { order: 1; align-self: flex-start; }
-  .perf-head:has(.perf-empty) { display: block; }
-  .perf-empty { border-left: 0; padding: 0; }
   .panel-head > .row { width: 100%; }
   .hbar { grid-template-columns: 84px minmax(0, 1fr) 76px; min-height: 32px; }
   td.wide { min-width: 0; }

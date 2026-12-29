@@ -25,10 +25,11 @@ export function LivePerformance({ mode, status, live }: { mode: Mode; status: St
   const v = live?.view;
   const today = v ? v.equity - v.pnl : null;
   const money = period === "0" && today ? today : r?.days[0]?.start_equity || today;
+  const balance = v ? v.equity : r?.days.at(-1)?.end_equity ?? null;
   return (
     <>
       {error && !r && <Failed text={error} />}
-      <Analytics trades={r?.trades ?? NONE} startMoney={money} open={v ? v.positions.reduce((s, p) => s + p.pnl, 0) : null}
+      <Analytics trades={r?.trades ?? NONE} startMoney={money} balance={balance} open={v ? v.positions.reduce((s, p) => s + p.pnl, 0) : null}
         tools={<div className="row between"><span className={`tag ${mode === "live" ? "bad" : ""}`}>{mode === "live" ? "Real money" : "Pretend money"}</span><Seg label="Period" value={period} onChange={pick} options={[["0", "Today"], ["30", "30 days"], ["90", "90 days"], ["all", "All"]]} /></div>}
         weights={status.weights?.kind}
         note={r && r.count > r.trades.length ? `From the newest ${num(r.trades.length)} of ${count(r.count, "trade")}.` : undefined}
