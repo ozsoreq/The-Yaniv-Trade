@@ -40,6 +40,14 @@ class BarBuilder:
         self._tick = 0
         self._reset()
 
+    def state(self) -> list:
+        """Everything it knows between two seconds, to go on after a stop."""
+        return [getattr(self, k) for k in self.__slots__]
+
+    def restore(self, state: list) -> None:
+        for k, v in zip(self.__slots__, state, strict=True):
+            setattr(self, k, v)
+
     def _reset(self) -> None:
         self._o = self._h = self._l = None
         self._v = self._n = 0

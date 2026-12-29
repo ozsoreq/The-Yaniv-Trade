@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from .live import LiveEngine
 
 log = logging.getLogger(__name__)
+RETUNE_DAYS = 60
 LOW_COVERAGE = 0.95
 FLOW_RANGE = (0.8, 1.25)  # outside this, live signals are clearly weaker or stronger than the tested ones
 
@@ -51,7 +52,7 @@ async def after_close(e: LiveEngine, day: date) -> None:
 
 
 async def saturday(e: LiveEngine, train_days: int) -> None:
-    if len(e.store.days()) < 60:
+    if len(e.store.days()) < RETUNE_DAYS:
         return
     try:
         # One worker process, so the small server is not overloaded
@@ -71,7 +72,7 @@ async def fetch_day(e: LiveEngine, day: date) -> None:
         a = AlpacaHistory(e.cfg.alpaca_key, e.cfg.alpaca_secret)
         if e.store.days() or live:
             await a.download(e.store, [day], today=day)
-        if live:
+        if live and not e.delay_s:  # late prices are Alpaca's own copy, so there is nothing to compare
             low, odd = [], []
             for sym, r in (await completeness(a, day, live)).items():
                 flow = flow_strength(live[sym], e.store.load(day, (sym,))[sym]) if e.store.has(day, sym) else None

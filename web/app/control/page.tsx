@@ -7,7 +7,7 @@ import { CHANGED, api, setToken } from "@/lib/api";
 import { count, day, modeName, num, nyDay, pct, signed, usd } from "@/lib/format";
 import { useAction, useData } from "@/lib/hooks";
 import { checkPasskey, createPasskey, passkeyOptions } from "@/lib/passkey";
-import type { Change, Fees, Mode, Summary } from "@/lib/types";
+import type { Change, Fees, Mode, Summary, TestOptions } from "@/lib/types";
 
 type Gate = { gate: number; title: string; needs: string; passed: boolean; checks: { name: string; ok: boolean; detail: string }[]; at: string | null };
 type Look = { at: string; from: string; to: string; passed: boolean; net: number; trades: number };
@@ -58,13 +58,15 @@ function TrialPanel({ g, mode, reload }: { g: Gates; mode: Mode; reload: () => P
   const { error, busy, run } = useAction();
   const t = g.trial;
   const first = g.gates.find((x) => x.gate <= 3 && !x.passed);
+  const late = !!useStatus().status?.delay_s;
   return (
     <section className="panel"><h2>Mock trial</h2>
       {t.active ? <><p><b>{t.days} of {t.needed}</b> trading days, since {day(t.start!)}. Settings are locked until it ends.</p><Progress label="Trading days of the mock trial" done={Math.min(t.days, t.needed) / t.needed} />
         <div className="row"><button className="btn" onClick={() => setEnding(true)}>End the trial early…</button></div></>
         : <><p className="muted">Runs one fixed setup on live prices for {t.needed} trading days, with every setting locked. You do not need it to use Test or Mock; it is the last check before real money.</p>
           {first && <p>Opens after gates 1 to 3. Next is gate {first.gate}, {first.title.toLowerCase()}.</p>}
-          <div className="row"><button className="btn" disabled={busy || mode === "live" || !!first} onClick={() => void run(async () => { await api.post("/trial/start"); await reload(); })}>Start the mock trial</button></div></>}
+          {late && <p>It also needs live prices from a tastytrade account. The late prices of Mock cannot prove that live trading works.</p>}
+          <div className="row"><button className="btn" disabled={busy || mode === "live" || !!first || late} onClick={() => void run(async () => { await api.post("/trial/start"); await reload(); })}>Start the mock trial</button></div></>}
       {!ending && <Failed text={error} />}
       {ending && <TypeToConfirm title="End the mock trial?" phrase="END TRIAL" button="End trial" error={error} onClose={() => setEnding(false)} onConfirm={(confirm) => run(async () => { await api.post("/trial/end", { confirm }); await reload(); })}><p>The {count(t.days, "day")} so far will not count. A new trial starts from zero.</p></TypeToConfirm>}
     </section>
@@ -86,13 +88,15 @@ function GateList({ gates, looks, reload }: { gates: Gate[]; looks: Look[]; relo
   );
 }
 
+const RETUNE_DAYS = 60;
 function WeightsPanel() {
   const { data, reload, error } = useData<Weights[]>("/weights");
+  const h = useData<TestOptions>("/tests/options").data?.history;
   const act = useAction();
   if (!data) return <Loading error={error} />;
   const decide = (v: number, d: "approve" | "reject") => void act.run(async () => { await api.post(`/weights/${v}/${d}`); await reload(); });
   return (
-    <section className="panel"><h2>Signal weights</h2><p className="muted">Refitted every Saturday. New weights are offered here only if they clearly beat the current ones on 20 days they have not seen, and they start only when you approve them.</p>
+    <section className="panel"><h2>Signal weights</h2><p className="muted">Refitted every Saturday{h && h.stored < RETUNE_DAYS ? <b>, once {RETUNE_DAYS} days of prices are stored. Now there are {h.stored}</b> : ""}. New weights are offered here only if they clearly beat the current ones on 20 days they have not seen, and they start only when you approve them.</p>
       {data.find((w) => w.status === "active")?.metrics?.kind === "starting" && <Notice kind="warn">The active weights were set by hand as a starting point. They have not been fitted to real prices, so do not expect them to make money.</Notice>}
       <Failed text={act.error} />
       <div className="scroll"><table className="fold"><thead><tr><th>Version</th><th>Status</th><th>What we know</th><th className="n">Unseen days, current</th><th className="n">Unseen days, new</th><th /></tr></thead>
@@ -119,6 +123,8 @@ function FeesPanel() {
   const [done, setDone] = useState(false);
   const act = useAction();
   useEffect(() => { if (data) { setDoc(data.doc); setFrom(nyDay(Date.now() / 1000)); } }, [data]);
+  const here = !!doc;
+  useEffect(() => { if (here && window.location.hash === "#fees") document.getElementById("fees")?.scrollIntoView(); }, [here]);
   if (!data || !doc) return <Loading error={error} />;
   const edit = (f: (d: Fees) => void) => { const d = structuredClone(doc); f(d); setDoc(d); setDone(false); };
   const box = (label: string, value: number, on: (v: number) => void) => <label className="field" key={label}><span>{label}</span><input type="number" min={0} step="any" defaultValue={value} onChange={(e) => { on(e.target.valueAsNumber); }} /></label>;
@@ -126,7 +132,7 @@ function FeesPanel() {
   const blank = hasBlank(doc);
   const dirty = JSON.stringify(doc) !== JSON.stringify(data.doc);
   return (
-    <section className="panel" key={data.versions[0]?.version}><div className="panel-head"><h2>Fees and service prices</h2><span className="tag">Applies from {day(data.doc.applies_from)}</span></div>
+    <section id="fees" className="panel" key={data.versions[0]?.version}><div className="panel-head"><h2>Fees and service prices</h2><span className="tag">Applies from {day(data.doc.applies_from)}</span></div>
       <p className="muted">In dollars. Old tests keep the prices they were run with.</p>
       <h3>Trading and tax</h3>
       <div className="fields"><label className="field"><span>Broker for trading costs</span><select value={doc.active_broker} onChange={(e) => edit((d) => { d.active_broker = e.target.value; })}>{Object.entries(doc.brokers).map(([k, b]) => <option key={k} value={k}>{b.label}</option>)}</select></label>
@@ -202,6 +208,7 @@ function Account() {
   const create = () => void act.run(async () => { setToken(await createPasskey(ready!, "", `Added ${new Date().toLocaleDateString("en-GB")}`)); setReady(null); await reload(); say("Added"); });
   return <section className="panel"><h2>Sign-in</h2><p className="muted">Keep a second passkey, for example on your phone, so losing one device does not lock you out. If you lose a device, remove its passkey here.</p>
     {keys && <table><thead><tr><th>Passkey</th><th>Added</th><th /></tr></thead><tbody>{keys.map((k) => <tr key={k.id}><td>{k.name}</td><td>{when(k.created_at)}</td><td className="n">{keys.length > 1 && <button className="link small" disabled={act.busy} onClick={() => setRemoving(k)}>Remove</button>}</td></tr>)}</tbody></table>}
+    {keys?.length === 1 && <Notice kind="warn">You have only one passkey. If you lose this device, you can get back in only with a recovery code set in Fly. Adding your phone now takes a minute.</Notice>}
     {!removing && <Failed text={act.error} />}
     <div className="row">{ready ? <button className="btn primary" disabled={act.busy} onClick={create}>Create the new passkey</button> : <button className="btn" disabled={act.busy} onClick={add}>Add another passkey</button>}
       <button className="btn" onClick={() => setToken("")}>Sign out</button><button className="btn" disabled={act.busy} onClick={() => void act.run(async () => { await api.post("/auth/sign-out-everywhere"); setToken(""); })}>Sign out on every device</button>{said && <span className="muted" role="status">{said}</span>}</div>

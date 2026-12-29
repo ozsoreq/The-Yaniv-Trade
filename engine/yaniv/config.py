@@ -19,6 +19,7 @@ class Config:
     ui_origin: str = field(default_factory=lambda: _env("UI_ORIGIN", "http://localhost:3000"))
     session_secret: str = field(default_factory=lambda: _env("SESSION_SECRET"), repr=False)
     setup_code: str = field(default_factory=lambda: _env("SETUP_CODE"), repr=False)
+    recovery_code: str = field(default_factory=lambda: _env("RECOVERY_CODE"), repr=False)
     no_login: bool = field(default_factory=lambda: _env("LOCAL_NO_LOGIN") == "1")
     auto_stop: bool = field(default_factory=lambda: _env("AUTO_STOP") == "1")
     # Broker

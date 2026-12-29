@@ -168,6 +168,32 @@ def test_first_passkey_race_has_one_winner(app, c):
     assert c.post("/auth/register", json={"credential": slow.create(late), "code": CODE}).status_code == 403
 
 
+def test_the_recovery_code_lets_the_owner_back_in_once(app, c):
+    _, token = enroll(c)
+    lost = {"authorization": f"Bearer {token}"}
+    assert c.post("/auth/register/options", json={"code": CODE}).status_code == 403, "the setup code is spent"
+    assert c.get("/auth/status").json()["recovery"] is False
+    auth, code = app.state.auth, "a-long-recovery-code"
+    auth.cfg = replace(auth.cfg, recovery_code="too-short")
+    assert c.post("/auth/register/options", json={"code": "too-short"}).status_code == 403
+    auth.cfg = replace(auth.cfg, recovery_code=code)
+    assert c.get("/auth/status").json()["recovery"] is True
+    assert c.post("/auth/register/options", json={"code": "a-wrong-recovery-code"}).status_code == 403
+    key, new = enroll(c, code=code)
+    assert c.get("/status", headers=lost).status_code == 401, "the lost device is signed out"
+    assert c.get("/status", headers={"authorization": f"Bearer {new}"}).status_code == 200 and sign_in(c, key).status_code == 200
+    assert c.get("/auth/status").json()["recovery"] is False
+    assert c.post("/auth/register/options", json={"code": code}).status_code == 403, "each code works once"
+    assert any(a["action"] == "passkey added with the recovery code" for a in app.state.repo.audit_rows())
+
+
+def test_recovery_code_guessing_is_slowed(app, c):
+    enroll(c)
+    app.state.auth.cfg = replace(app.state.auth.cfg, recovery_code="a-long-recovery-code")
+    got = [c.post("/auth/register/options", json={"code": f"guess-number-{i:06}"}).status_code for i in range(12)]
+    assert got == [403] * 10 + [429] * 2
+
+
 def test_passkey_answers_are_checked(app, c):
     key, _ = enroll(c)
     assert sign_in(c, key, origin="https://evil.example").status_code == 403
@@ -271,7 +297,7 @@ def test_server_limits_websocket_messages(tmp_path, monkeypatch):
     import uvicorn
 
     seen = {}
-    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: seen.update(kw))
+    monkeypatch.setattr(uvicorn.Server, "run", lambda self: seen.update(ws_max_size=self.config.ws_max_size))
     cli.serve(argparse.Namespace(host="127.0.0.1", port=8100), Config(data_dir=tmp_path, database_url="", session_secret=SECRET, ui_origin=ORIGIN))
     assert seen.get("ws_max_size", 16 * 1024 * 1024) <= 1024 * 1024
 
@@ -300,7 +326,7 @@ def test_no_login_is_refused_on_a_public_address(tmp_path, monkeypatch):
     import uvicorn
 
     started = []
-    monkeypatch.setattr(uvicorn, "run", lambda *a, **kw: started.append(kw))
+    monkeypatch.setattr(uvicorn.Server, "run", lambda self: started.append(self.config.host))
     cfg = Config(data_dir=tmp_path, database_url="", no_login=True, ui_origin=ORIGIN)
     cli.serve(argparse.Namespace(host="127.0.0.1", port=8100), cfg)
     assert started, "on this computer it is fine"

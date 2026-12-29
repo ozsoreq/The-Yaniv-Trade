@@ -10,6 +10,7 @@ import { useChannel, type Channel } from "@/lib/socket";
 import type { Status } from "@/lib/types";
 import { Login } from "./Login";
 import { Logo } from "./Logo";
+import { Waking } from "./Waking";
 import { Failed, Icon, Notice, TypeToConfirm } from "./ui";
 
 /** What the top bar shows while a test is open, in place of the mock or live session. */
@@ -60,20 +61,22 @@ function Side({ theme, status }: { theme: Theme; status: Status | null }) {
 export function Shell({ children }: { children: ReactNode }) {
   const [auth, setAuth] = useState<"asking" | "in" | "out">("asking");
   const [hasPasskey, setHas] = useState(true);
-  const [waking, setWaking] = useState("");
+  const [recovery, setRecovery] = useState(false);
+  const [failing, setFailing] = useState(false);
 
   useEffect(() => {
     let over = false;
     const ask = async () => {
       try {
-        const s = await api.get<{ login_needed: boolean; has_passkey: boolean }>("/auth/status");
+        const s = await api.get<{ login_needed: boolean; has_passkey: boolean; recovery?: boolean }>("/auth/status");
         if (over) return;
         setHas(s.has_passkey);
-        setWaking("");
+        setRecovery(!!s.recovery);
+        setFailing(false);
         setAuth(!s.login_needed || getToken() ? "in" : "out");
-      } catch (e) {
+      } catch {
         if (over) return;
-        setWaking(e instanceof Error ? e.message : "The engine did not answer.");
+        setFailing(true);
         setTimeout(ask, 2500);
       }
     };
@@ -84,8 +87,8 @@ export function Shell({ children }: { children: ReactNode }) {
     return () => { over = true; window.removeEventListener("yaniv-auth", ask); window.removeEventListener("storage", other); };
   }, []);
 
-  if (auth === "asking") return <div className="login"><div className="empty" role="status"><span className="waking"><Logo /></span><h1>Starting the engine</h1><p>{waking ? "It sleeps when there is nothing to do, and takes a few seconds to start." : "Connecting…"}</p></div></div>;
-  if (auth === "out") return <Login first={!hasPasskey} />;
+  if (auth === "asking") return <Waking failing={failing} />;
+  if (auth === "out") return <Login first={!hasPasskey} recovery={recovery} />;
   return <Inside>{children}</Inside>;
 }
 

@@ -13,6 +13,18 @@ class Socket {
   private wait = 500;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private listeners = new Set<(up: boolean) => void>();
+  private away: ReturnType<typeof setTimeout> | undefined;
+
+  constructor() {
+    if (typeof document === "undefined") return;
+    // A forgotten tab in the background must not keep the engine awake
+    document.addEventListener("visibilitychange", () => {
+      clearTimeout(this.away);
+      if (document.hidden) this.away = setTimeout(() => this.close(), 300_000);
+      else if (!this.ws && this.handlers.size) this.open();
+    });
+  }
+
   up = false;
 
   subscribe(ch: string, fn: Handler): () => void {

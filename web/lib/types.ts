@@ -45,7 +45,7 @@ export type Day = { day: string; net: number; cost: number; trades: number; wins
 export type Results = { days: Day[]; trades: Trade[]; count: number; net: number; gross: number; cost: number; costs: Partial<Costs>; win_rate: number | null; largest_drop: number; by: Breakdown; by_version: { version: number; trades: number; net: number; per_trade: number }[]; running_monthly: number };
 
 export type Status = {
-  mode: Mode; running: boolean; why_not: string | null; job: string | null; next_open: number; next_close: number; early_close: boolean; now: number; killed: boolean;
+  mode: Mode; /** How late the prices are, in seconds. 0 with a broker. */ delay_s?: number; running: boolean; why_not: string | null; job: string | null; next_open: number; next_close: number; early_close: boolean; now: number; killed: boolean;
   trial: { active?: boolean; start?: string } | null; feed: { connected: boolean; delayed: boolean; error: string | null }; connections: Record<string, boolean>;
   db_ok: boolean; records_waiting: number; speed: { slowest_ms: number; behind_s: number }; weights: { version: number; kind: string } | null; live_cap: { usd: number; since: string } | null;
   stop_loss_off: string[]; not_as_tested: string[]; today: Day | null; version: string;

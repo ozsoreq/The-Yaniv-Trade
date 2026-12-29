@@ -44,8 +44,12 @@ def serve(a, cfg: Config) -> None:
 
     if cfg.no_login and a.host not in LOCAL:
         sys.exit("LOCAL_NO_LOGIN=1 works only on this computer. Remove it, or start without --host.")
-    uvicorn.run(create_app(cfg), host=a.host, port=a.port, log_level="info", access_log=False, ws_ping_interval=20, ws_max_size=65536,
-                limit_concurrency=1000)
+    app = create_app(cfg)
+    server = uvicorn.Server(uvicorn.Config(app, host=a.host, port=a.port, log_level="info", access_log=False, ws_ping_interval=20,
+                                           ws_max_size=65536, limit_concurrency=1000))
+    # Going to sleep must end with code 0. After a signal it would be 143, which the host takes for a crash and restarts.
+    app.state.engine.on_idle = lambda: setattr(server, "should_exit", True)
+    server.run()
 
 
 def demo(a, cfg: Config) -> None:

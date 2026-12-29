@@ -20,7 +20,7 @@ export function PriceLoading({ h }: { h: PriceHistory }) {
       <div className="panel-head"><h2>Loading real past prices</h2><span className="tag">{days} of {h.wanted} days</span></div>
       <Progress label="Past prices loaded" done={days / h.wanted} />
       <p className="muted">{h.stored < h.first_replay
-        ? unlocks(h) : "You can already test the newest days."}{h.minutes_left !== null && ` The whole month is in after about ${left(h.minutes_left)}.`} You can close this page; the engine carries on.</p>
+        ? unlocks(h) : "You can already test the newest days, and older ones follow."}{h.minutes_left !== null && ` All ${h.wanted} days are in after about ${left(h.minutes_left)}.`} You can close this page; the engine carries on.</p>
     </section>
   );
 }

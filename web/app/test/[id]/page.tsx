@@ -76,18 +76,18 @@ function Running({ run, ch }: { run: Run; ch: ReturnType<typeof useChannel> }) {
       {v?.crashed && <Notice kind="bad">The test engine has crashed on purpose. The broker still holds the stop loss.</Notice>}
       {v && v.feed_silent_s >= 2 && <Notice kind="bad">No prices for {v.feed_silent_s} seconds. No new trades until they return.</Notice>}
       {v && !v.db_ok && <Notice kind="bad">The test database is down. No new trades until it is back.</Notice>}
-      {lost && <Notice kind="warn">The connection to the test dropped. The test goes on without this page. Reconnecting…</Notice>}
-      <RunPerformance ch={ch} money={run.config.start_money} />
+      {lost && <Notice kind="warn">The connection to the engine dropped. Reconnecting… If only the connection failed, the test goes on. If the engine itself stopped, the test ends with what it had so far.</Notice>}
+      <RunPerformance ch={ch} money={run.config.start_money} weights={run.config.weights_kind} />
       <RunView ch={ch} symbols={run.config.symbols} noPrices={ch.speed === 0} />
     </>
   );
 }
 
 /** The performance of a test while it runs. Trades opened by a practice emergency do not count, as in the results. */
-function RunPerformance({ ch, money }: { ch: ReturnType<typeof useChannel>; money: number }) {
+function RunPerformance({ ch, money, weights }: { ch: ReturnType<typeof useChannel>; money: number; weights: string }) {
   const own = useMemo(() => ch.trades.filter((t) => t.setup !== "practice"), [ch.trades]);
   const open = ch.view ? ch.view.positions.filter((p) => p.setup !== "practice").reduce((s, p) => s + p.pnl, 0) : null;
-  return <Analytics trades={own} startMoney={money} open={open} tools={<span className="tag">Pretend money, all days so far</span>} />;
+  return <Analytics weights={weights} trades={own} startMoney={money} open={open} tools={<span className="tag">Pretend money, all days so far</span>} />;
 }
 
 type Tab = "overview" | "trades" | "skipped" | "expenses" | "setup";
@@ -107,7 +107,7 @@ function Finished({ run }: { run: Run }) {
       {two && <div className="cols"><Compare parts={parts} /><section className="panel"><h2>How the setups differ</h2>{run.differences.length ? <Changes list={run.differences} was={parts[0].label ?? "Setup A"} now={parts[1].label ?? "Setup B"} /> : <p className="muted">They do not differ.</p>}</section></div>}
       {two && <Seg label="Setup" value={String(variant)} onChange={(v) => setVariant(Number(v))} options={parts.map((x, i) => [String(i), x.label ?? `Setup ${i + 1}`])} />}
       <Tabs label="Part of the result" value={tab} onChange={setTab} options={[["overview", "Overview"], ["trades", `Trades (${p.trades.length})`], ["skipped", "Skipped signals"], ["expenses", "Expenses"], ["setup", "Checkboxes"]]} />
-      {tab === "overview" && <Overview key={variant} p={p} drills={run.result?.drills} />}
+      {tab === "overview" && <Overview key={variant} p={p} weights={run.config.weights_kind} drills={run.result?.drills} />}
       {tab === "trades" && <section className="panel"><h2>Trades</h2><TradeTable trades={p.trades} dates={p.days.length > 1} /></section>}
       {tab === "skipped" && <section className="panel"><div className="panel-head"><h2>Signals that were skipped, and why</h2><span className="muted">{num(p.skipped.reduce((n, s) => n + s.count, 0))} in total</span></div>
         {p.skipped.length ? <table><thead><tr><th>Reason</th><th className="n">Times</th></tr></thead><tbody>{p.skipped.map((s) => <tr key={s.why}><td>{s.why[0].toUpperCase() + s.why.slice(1)}</td><td className="n">{num(s.count)}</td></tr>)}</tbody></table> : <p className="muted">None were skipped.</p>}</section>}
@@ -125,10 +125,10 @@ function Used({ doc }: { doc: SettingsDoc }) {
   return <><p className="muted">What this test was allowed to do. To use it again, copy the settings.</p><CapabilityEditor doc={doc} onChange={() => {}} meta={data.meta} symbols={data.symbols} locked /></>;
 }
 
-function Overview({ p, drills }: { p: RunPart; drills?: DrillResult[] }) {
+function Overview({ p, weights, drills }: { p: RunPart; weights: string; drills?: DrillResult[] }) {
   return (
     <>
-      <Analytics trades={p.trades} startMoney={p.summary.start_money} empty="This test closed no trades. The Skipped signals tab shows why."
+      <Analytics weights={weights} trades={p.trades} startMoney={p.summary.start_money} empty="This test closed no trades. The Skipped signals tab shows why."
         tools={<span className="tag">{count(p.summary.trades, "trade")} in {count(p.summary.days, "day")}</span>}
         note={p.practice_trades > 0 ? `${count(p.practice_trades, "practice trade")} from the emergencies ${p.practice_trades === 1 ? "is" : "are"} not counted.` : undefined} />
       {drills && drills.length > 0 && <section className="panel"><h2>Practice emergencies</h2><ul className="check-list">{drills.map((d, i) => <li key={i}><Pass ok={d.ran ? d.passed : null} /><span><b>{d.label}.</b> {d.text}</span></li>)}</ul></section>}

@@ -46,7 +46,11 @@ Gate 2 also needs past Fed, inflation, jobs and earnings dates for the days it t
 
 Every limit used by the gates is in `engine/yaniv/thresholds.py`, with its reason.
 
-With Alpaca keys set, the engine loads the newest 25 trading days by itself and keeps them up to date, which is enough for replays. The gates need two years: use `yaniv download` for those.
+With Alpaca keys set, the engine loads the newest 85 trading days by itself, newest first, and keeps them up to date. Unfinished days are saved as they load, so a stop loses less than a minute of work. That is enough for replays and for the Saturday re-tuning, which needs 60 days.
+
+Without a tastytrade account, Mock runs on Alpaca's free prices, 17 minutes late. When the engine starts in the middle of a day, it catches up from the open or from where it stopped. The mock trial and live trading need real-time prices and refuse the late ones.
+
+The gates need two years: use `yaniv download` for those.
 
 That download is slow on Alpaca's free plan: expect several days for two full years. You can stop it and start it again; it continues with the days that are missing.
 
@@ -84,6 +88,10 @@ cd engine && fly deploy --ha=false
 **Interface, on Vercel.** Import the repository with `web` as the root directory. Set `NEXT_PUBLIC_ENGINE_URL` to the Fly address and `CRON_SECRET` to a long random text. Set the engine's `UI_ORIGIN` to the Vercel address. A daily job at 12:00 UTC wakes the engine before the market opens, Monday to Saturday.
 
 Open the app and create your passkey with the setup code. Add a second passkey on another device from the mode page. There you can also remove the passkey of a lost device, which signs out every other device, or sign out everywhere. Switching to live and changing passkeys ask for your passkey again.
+
+If every passkey is lost, set `RECOVERY_CODE` to a new text of 16 characters or more in the engine's secrets and deploy. "I lost my passkey" on the sign-in screen then creates one new passkey and signs out every other device. Each code works once. Remove it afterwards.
+
+With `AUTO_STOP=1`, the engine turns itself off after ten minutes in which nobody has the app open, no test runs, no prices are loading and no trading day is running or about to start. Settings, trades and prices are on the volume and stay.
 
 ## Tests
 

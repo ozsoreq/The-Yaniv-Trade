@@ -9,7 +9,7 @@ import { il, ny, usd, weekday } from "@/lib/format";
 import { useData } from "@/lib/hooks";
 import type { Mode, StockRow } from "@/lib/types";
 
-const OUTSIDE: [string, string, string][] = [["tastytrade", "tastytrade", "live prices and trading"], ["alpaca", "Alpaca", "past prices for testing"], ["telegram", "Telegram", "phone alerts"]];
+const OUTSIDE: [string, string, string][] = [["tastytrade", "tastytrade", "live prices and real trading"], ["alpaca", "Alpaca", "past prices, and Mock without tastytrade"], ["telegram", "Telegram", "phone alerts"]];
 const LIMITS = [
   "A loss of 1% in a day closes everything and stops trading until the next day.",
   "At most 25% of the account in one stock, 3 open positions and 10 trades a day.",
@@ -23,7 +23,8 @@ export function Session({ mode }: { mode: Mode }) {
   const live = useLive();
   const { data: stocks } = useData<StockRow[]>("/stocks");
   if (!status) return <Loading />;
-  const title = mode === "live" ? "Live" : "Mock", about = mode === "live" ? "Real money, on live prices." : "Pretend money, on live prices.";
+  const title = mode === "live" ? "Live" : "Mock", late = Math.round((status.delay_s ?? 0) / 60);
+  const about = mode === "live" ? "Real money, on live prices." : late ? `Pretend money, on real prices that are ${late} minutes late.` : "Pretend money, on live prices.";
   if (status.mode !== mode) return <Off mode={mode} title={title} about={about} />;
   const v = live.view;
   const symbols = v ? Object.keys(v.stocks) : stocks?.map((s) => s.symbol) ?? [];
@@ -35,12 +36,15 @@ export function Session({ mode }: { mode: Mode }) {
       {status.stop_loss_off.length > 0 && <Notice kind="warn">The stop loss is off for {status.stop_loss_off.join(", ")}.</Notice>}
       {v?.halted && !v.killed && <Notice kind="bad">Trading has stopped for today: {v.halted}.</Notice>}
       {v && v.feed_silent_s >= 2 && <Notice kind="bad">{status.feed.delayed ? "Prices are arriving late, so they are not used." : `No prices for ${v.feed_silent_s} seconds.`} No new trades until they return.</Notice>}
-      {status.running && status.speed.behind_s > 2 && <Notice kind="warn">The engine is {status.speed.behind_s} seconds behind the market.</Notice>}
+      {late > 0 && status.feed.error && <Notice kind="bad">{status.feed.error}</Notice>}
+      {late > 0 && status.running && status.speed.behind_s > 60 && <Notice>Mock is catching up with today: {Math.ceil(status.speed.behind_s / 60)} minutes to go. Every trade is still decided only on what was known at that moment.</Notice>}
+      {!late && status.running && status.speed.behind_s > 2 && <Notice kind="warn">The engine is {status.speed.behind_s} seconds behind the market.</Notice>}
       {!v && (
         <section className="panel hero"><span className="orb"><Icon name={status.running ? "live" : "moon"} size={20} /></span><div>
           <h2>{status.running ? "Waiting for the first prices" : "No trading session is running"}</h2>
           <p>{status.why_not}</p>
           <p>The market {status.now >= status.next_open ? "is open until" : "opens"} {status.now >= status.next_open ? "" : `${weekday(status.next_open)}, `}{ny(status.now >= status.next_open ? status.next_close : status.next_open, false)} New York, {il(status.now >= status.next_open ? status.next_close : status.next_open)} Israel{status.early_close ? ". It closes early that day" : ""}.</p>
+          {late > 0 && <p>Mock starts {late} minutes after the open, because free prices arrive that much later. It runs by itself; you do not have to keep this page open.</p>}
           {status.job && <p>The engine is busy: {status.job.toLowerCase()}.</p>}
           </div>
           <Link className="btn primary" href="/test"><Icon name="play" />Replay a past day</Link>

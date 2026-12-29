@@ -30,6 +30,7 @@ export function LivePerformance({ mode, status, live }: { mode: Mode; status: St
       {error && !r && <Failed text={error} />}
       <Analytics trades={r?.trades ?? NONE} startMoney={money} open={v ? v.positions.reduce((s, p) => s + p.pnl, 0) : null}
         tools={<div className="row between"><span className={`tag ${mode === "live" ? "bad" : ""}`}>{mode === "live" ? "Real money" : "Pretend money"}</span><Seg label="Period" value={period} onChange={pick} options={[["0", "Today"], ["30", "30 days"], ["90", "90 days"], ["all", "All"]]} /></div>}
+        weights={status.weights?.kind}
         note={r && r.count > r.trades.length ? `From the newest ${num(r.trades.length)} of ${count(r.count, "trade")}.` : undefined}
         empty={!r ? "Loading…" : period === "0" ? "No finished trades today. The numbers fill in with the first one." : `No ${modeName(mode)} trades in this period yet. To see numbers now, replay a past day on the Test screen.`} />
     </>

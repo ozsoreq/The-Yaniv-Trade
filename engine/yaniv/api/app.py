@@ -179,7 +179,7 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
     auth, hub = Auth(cfg, repo), Hub()
     engine = LiveEngine(cfg, repo, store, hub.publish, Alerts(cfg.telegram_token, cfg.telegram_chat), **engine_options)
     engine.viewers = lambda: len(hub)
-    engine.on_idle = lambda: os.kill(os.getpid(), signal.SIGTERM)
+    engine.on_idle = lambda: os.kill(os.getpid(), signal.SIGTERM)  # `yaniv serve` ends in a cleaner way
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -221,15 +221,20 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
 
     @app.post("/auth/register/options")
     def register_options(body: SetupCode, request: Request) -> dict:
-        if another := auth.may_register(body.code, _token(request)):
+        if (kind := auth.may_register(body.code, _token(request))) == "another":
             auth.fresh(body.passkey)
-        return auth.register_options(another)
+        return auth.register_options(kind)
 
     @app.post("/auth/register")
     def register(body: Passkey, request: Request) -> dict[str, str]:
         with changing:
-            another = auth.may_register(body.code, _token(request))
-            return {"token": auth.register(body.credential, body.name, another)}
+            kind = auth.may_register(body.code, _token(request))
+            token = auth.register(body.credential, body.name, kind)
+            if kind == "recovery":  # the lost device may still be signed in
+                end_sessions()
+                token = auth.issue()
+                engine.alerts.send("A new passkey was added with the recovery code, and every device was signed out. If this was not you, remove RECOVERY_CODE and the passkey.")
+            return {"token": token}
 
     @app.post("/auth/login/options")
     def login_options() -> dict:
@@ -347,6 +352,8 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
     def start_trial(who: Who = me) -> dict:
         if engine.mode != "paper":
             raise EngineError("The mock trial runs in Mock mode.")
+        if engine.delay_s:
+            raise EngineError("The mock trial needs live prices from a tastytrade account. Prices that arrive late cannot prove that live trading works.")
         with changing:
             return gates.start_trial(repo, engine.now(), who)
 

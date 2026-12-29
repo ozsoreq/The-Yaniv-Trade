@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import sys
+import time
 import uuid
 from collections import deque
 from collections.abc import Callable
@@ -21,6 +22,7 @@ from ..store.repo import Repo
 from ..universe import SYMBOLS
 
 log = logging.getLogger(__name__)
+FORGOTTEN_S = 3600
 MAX_RUNNING = 2
 MAX_DAYS = 60
 HISTORY = 1800  # seconds of graph kept for someone who opens the page mid-run
@@ -44,6 +46,7 @@ class Run:
         self.trades: list[dict] = []  # all of them, for the performance numbers; the log soon drops the first ones
         self.progress: dict | None = None
         self.day: dict | None = None
+        self.paused_at: float | None = None
         self.finished = asyncio.Event()
 
     def snapshot(self) -> dict[str, Any]:
@@ -56,6 +59,7 @@ class RunManager:
     def __init__(self, repo: Repo, store: BarStore, publish: Publish):
         self.repo, self.store, self.publish = repo, store, publish
         self.active: dict[str, Run] = {}
+        self.live_source = "tastytrade"  # where the prices of today come from
         self._starting = 0  # places taken by tests that are being prepared
         self._tasks: set[asyncio.Task] = set()
 
@@ -82,8 +86,8 @@ class RunManager:
             raise RunError(str(e)) from None
         if kind == "follow":
             if live_day is None:
-                raise RunError("Live prices are not arriving. This needs a funded tastytrade account and an open US market.")
-            days, source = [live_day], "tastytrade"
+                raise RunError("Prices of today are not arriving. This works while Mock runs, on a trading day.")
+            days, source = [live_day], self.live_source
         else:
             have = self.store.days()
             a, b = date.fromisoformat(req["from"]), date.fromisoformat(req.get("to") or req["from"])
@@ -174,6 +178,7 @@ class RunManager:
                 match m["t"]:
                     case "tick":
                         run.view = {k: v for k, v in m.items() if k != "px"}
+                        run.paused_at = (run.paused_at or time.monotonic()) if m.get("paused") else None
                         for s, xs in m["px"].items():
                             run.px.setdefault(s, deque(maxlen=HISTORY)).extend((m["t0"] + i, p) for i, p in enumerate(xs))
                     case "start_day":
@@ -210,6 +215,10 @@ class RunManager:
             for d in done:
                 saved[d["key"]] = {"passed": d["passed"], "text": d["text"], "run": run.id}
             self.repo.set("drills", saved)
+
+    def busy(self) -> bool:
+        """A test that somebody paused and forgot does not keep the server awake for ever."""
+        return any(r.paused_at is None or time.monotonic() - r.paused_at < FORGOTTEN_S for r in self.active.values())
 
     def frame(self, ts: int, secs: dict[str, Sec], warm: bool = False, only: str | None = None) -> None:
         """Pass one live second to every follow run, or to one of them."""

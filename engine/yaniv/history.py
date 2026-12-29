@@ -1,4 +1,4 @@
-"""Keeps the last weeks of past prices stored, so that a new engine can replay days without any command.
+"""Keeps the last months of past prices stored, so that a new engine can replay days without any command.
 
 It starts by itself once the Alpaca keys are set. The download runs in a process of its own, which cannot slow
 down or bring down trading, and is paused whenever the engine trades or does its evening work. Files are complete
@@ -26,7 +26,8 @@ from .store.files import R2, BarStore
 from .universe import ALL_SYMBOLS
 
 log = logging.getLogger(__name__)
-KEEP_DAYS = 25  # five to learn what is normal, and about a month to replay
+KEEP_DAYS = 85  # the weekly re-tuning needs 60; five more teach the engine what is normal
+ENOUGH_DAYS = 25  # a month to replay. With a small disk it stays at this
 RETRY_S = 900
 FREE_BYTES = 300 * 1024 * 1024  # leave this much of the disk alone
 
@@ -129,6 +130,8 @@ async def fetch(alpaca: AlpacaHistory, store: BarStore, today: date, days: list[
     try:
         for d in days:
             if shutil.disk_usage(store.root).free < FREE_BYTES:
+                if len(store.days()) >= ENOUGH_DAYS:
+                    break
                 return say(error="The engine's disk is almost full, so no more days were loaded.")
             before += await alpaca.download(store, [d], today=today, keep_raw=False, on_done=show)
         say(done=True)

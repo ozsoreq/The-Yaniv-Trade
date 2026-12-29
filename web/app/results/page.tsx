@@ -32,7 +32,7 @@ export default function ResultsPage() {
           <button className="btn" disabled={busy || !r?.count} onClick={() => void run(() => api.download(`/results/export.csv?mode=${mode}${start}`, `trades-${modeName(mode!)}.csv`))}>Export with shekels</button></>}>Everything here is after costs. Test runs never appear on this screen.</Head>
       <Failed text={exportError} />
       {!r ? <Loading error={error} /> : !r.days.length && !r.count ? (
-        <section className="panel"><div className="empty"><span className="orb"><Icon name="chart" size={20} /></span><h2>No {modeName(mode ?? "paper")} results yet</h2><p>{mode === "live" ? "Live results start once real money is unlocked. That takes gates 1 to 4." : "Mock results appear after the first trading day on live prices. To see trades now, replay a past day on the Test screen."}</p>
+        <section className="panel"><div className="empty"><span className="orb"><Icon name="chart" size={20} /></span><h2>No {modeName(mode ?? "paper")} results yet</h2><p>{mode === "live" ? "Live results start once real money is unlocked. That takes gates 1 to 4." : "Mock results appear after the first full day of Mock. To see trades now, replay a past day on the Test screen."}</p>
           <Link className="btn primary" href="/test"><Icon name="play" />Replay a past day</Link></div></section>
       ) : <>
         <section className="panel"><Figures main={{ label: "Profit after costs", value: signed(r.net), tone: tone(r.net), note: `${signed(r.gross)} before costs` }} rest={[

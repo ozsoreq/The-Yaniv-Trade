@@ -56,7 +56,7 @@ export default function TestPage() {
     router.push(`/test/${r.id}`);
   });
   const why = past && !o.days.length ? noPrices(o)
-    : past && !chosen.length ? "No stored prices on those days." : !past && !o.live_prices ? "Live prices are not arriving. This needs a funded tastytrade account and an open US market."
+    : past && !chosen.length ? "No stored prices on those days." : !past && !o.live_prices ? "Prices of today are not arriving. This works while Mock is running, on a US trading day."
     : !symbols.length ? "Choose at least one stock." : kind === "compare" && JSON.stringify(a) === JSON.stringify(b) ? "Both setups are the same. Change the checkboxes of one of them." : "";
   const setup = (n: number, which: "a" | "b", label: string) => <div className="setup"><span>{label}: <span className="muted">{n ? `${count(n, "difference")} from your saved settings` : "same as your saved settings"}</span></span><button className="btn small" type="button" onClick={() => setEditing(which)}>Change checkboxes</button></div>;
   const drilled = o.drills.filter((d) => o.drill_state[d.key]?.passed).length;

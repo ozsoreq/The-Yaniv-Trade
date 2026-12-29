@@ -32,6 +32,7 @@ from ..store.repo import Repo
 
 SESSION_S = 12 * 3600
 CHALLENGE_S = 300
+MIN_RECOVERY = 16  # characters
 MAX_FAILS = 10  # wrong setup codes in 15 minutes
 NOTE_EVERY_S = 600  # failed sign-ins reach the change log at most this often, with a count
 LOCAL = ("localhost", "127.0.0.1", "::1")
@@ -133,7 +134,12 @@ class Auth:
     # -- passkeys ----------------------------------------------------------------------------------------
 
     def status(self) -> dict[str, bool]:
-        return {"login_needed": not self.cfg.no_login, "has_passkey": bool(self.repo.passkeys())}
+        return {"login_needed": not self.cfg.no_login, "has_passkey": bool(self.repo.passkeys()), "recovery": self._recovery_open()}
+
+    def _recovery_open(self) -> bool:
+        """Whoever can set the server's secrets owns the server, so a code set there may add a passkey. Each code works once."""
+        code = self.cfg.recovery_code
+        return len(code) >= MIN_RECOVERY and self.repo.get("recovery_used") != self._sign(f"recovery:{code}")
 
     def _refuse(self, what: str) -> None:
         with self._lock:
@@ -144,33 +150,37 @@ class Auth:
             self._noted, self._refused = now, 0
         self.repo.audit("unknown", "sign-in refused", {"why": what, "times": n})
 
-    def may_register(self, code: str, token: str | None) -> bool:
-        """The setup code creates the first passkey. Later ones need an existing sign-in: then this returns True."""
+    def may_register(self, code: str, token: str | None) -> str:
+        """The setup code creates the first passkey ("first"). Later ones need an existing sign-in ("another"),
+        or, when every passkey is lost, the recovery code ("recovery")."""
+        right, kind = self.cfg.setup_code, "first"
         if self.repo.passkeys():
-            if self.cfg.no_login or not self.valid(token):
+            if not self.cfg.no_login and self.valid(token):
+                return "another"
+            if self.cfg.no_login or not code or not self._recovery_open():
                 raise HTTPException(403, "Sign in with an existing passkey before adding another.")
-            return True
+            right, kind = self.cfg.recovery_code, "recovery"
         now = time.time()
         self._fails = [t for t in self._fails if t > now - 900]
         if len(self._fails) >= MAX_FAILS:
-            raise HTTPException(429, "Too many wrong setup codes. Wait 15 minutes.")
-        if not self.cfg.setup_code or not _same(code, self.cfg.setup_code):
+            raise HTTPException(429, "Too many wrong codes. Wait 15 minutes.")
+        if not right or not _same(code, right):
             self._fails.append(now)
-            self._refuse("wrong setup code")
-            raise HTTPException(403, "That setup code is not right.")
-        return False
+            self._refuse(f"wrong {'setup' if kind == 'first' else kind} code")
+            raise HTTPException(403, f"That {'setup' if kind == 'first' else kind} code is not right.")
+        return kind
 
-    def register_options(self, another: bool) -> dict[str, Any]:
+    def register_options(self, kind: str) -> dict[str, Any]:
         o = webauthn.generate_registration_options(
-            rp_id=self.rp_id, rp_name="Yaniv Trade", user_name="owner", user_id=b"owner", challenge=self._new_challenge("another" if another else "first"),
+            rp_id=self.rp_id, rp_name="Yaniv Trade", user_name="owner", user_id=b"owner", challenge=self._new_challenge(kind),
             authenticator_selection=AuthenticatorSelectionCriteria(resident_key=ResidentKeyRequirement.PREFERRED,
                                                                    user_verification=UserVerificationRequirement.REQUIRED),
             exclude_credentials=[PublicKeyCredentialDescriptor(id=p["credential_id"]) for p in self.repo.passkeys()])
         return json.loads(webauthn.options_to_json(o))
 
-    def register(self, credential: dict[str, Any], name: str, another: bool) -> str:
+    def register(self, credential: dict[str, Any], name: str, kind: str) -> str:
         """The challenge for another passkey is only given out after a fresh check, so it proves that check."""
-        c = self._read_challenge(credential, "another" if another else "first")
+        c = self._read_challenge(credential, kind)
         try:
             v = webauthn.verify_registration_response(
                 credential=credential, expected_challenge=c, expected_rp_id=self.rp_id,
@@ -178,8 +188,10 @@ class Auth:
         except Exception:
             raise HTTPException(400, "The passkey could not be verified.") from None
         self._use_up(c)
+        if kind == "recovery":
+            self.repo.set("recovery_used", self._sign(f"recovery:{self.cfg.recovery_code}"))
         self.repo.add_passkey(credential_id=v.credential_id, public_key=v.credential_public_key, sign_count=v.sign_count, name=name[:60])
-        self.repo.audit("owner", "passkey added", {"name": name[:60]})
+        self.repo.audit("owner", "passkey added with the recovery code" if kind == "recovery" else "passkey added", {"name": name[:60]})
         return self.issue()
 
     def ask(self, purpose: str) -> dict[str, Any]:

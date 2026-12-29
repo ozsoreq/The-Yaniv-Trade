@@ -14,8 +14,8 @@ const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 const label = (dim: Dim, key: string) => (dim === "setup" ? SETUPS[key] ?? key : dim === "side" ? (key === "long" ? "Bought" : "Sold short") : cap(key));
 
 /** How a set of trades performed: the same panel for a running test, a finished one, and the mock or live session. */
-export function Analytics({ trades, startMoney, open = null, tools, note, empty = "The numbers fill in with the first finished trade." }: {
-  trades: Trade[]; startMoney: number | null; open?: number | null; tools?: ReactNode; note?: ReactNode; empty?: string;
+export function Analytics({ trades, startMoney, open = null, tools, note, weights, empty = "The numbers fill in with the first finished trade." }: {
+  trades: Trade[]; startMoney: number | null; open?: number | null; tools?: ReactNode; note?: ReactNode; empty?: string; weights?: string;
 }) {
   const a = useMemo(() => analyse(trades), [trades]);
   const [look, setLook] = useState<Look>("profit");
@@ -28,6 +28,7 @@ export function Analytics({ trades, startMoney, open = null, tools, note, empty 
     <section className="panel perf" aria-label="Performance">
       <div className="panel-head"><h2>Performance</h2>{tools}</div>
       <div className="perf-head"><Headline a={a} startMoney={startMoney} open={open} />{!a.count && <p className="perf-empty"><Icon name="chart" size={20} />{empty}</p>}</div>
+      {a.count > 0 && weights && <p className="verdict"><Icon name="info" size={15} /><span>{verdict(a, weights)}</span></p>}
       {a.count > 0 && (
         <div className="perf-body">
           <div className="perf-chart">
@@ -53,9 +54,17 @@ export function Analytics({ trades, startMoney, open = null, tools, note, empty 
           </div>
         </div>
       )}
-      {(note || (a.count > 0 && a.count < 100)) && <p className="tiny">{note}{note && a.count < 100 && " "}{a.count > 0 && a.count < 100 && "With fewer than 100 trades, good or bad numbers can easily be luck."}</p>}
+      {note && <p className="tiny">{note}</p>}
     </section>
   );
+}
+
+const PROOF_TRADES = 500; // what gate 2 asks for
+/** What these numbers prove, which is little for a long time. */
+function verdict(a: Analysis, weights: string) {
+  const guess = weights === "starting" ? "The strategy is still a guess: its signal weights were set by hand, not learned from real prices. " : "";
+  return a.count < PROOF_TRADES ? `${guess}${count(a.count, "trade")} in ${count(a.days.length, "day")} ${a.count === 1 ? "is" : "are"} too few to tell skill from luck, good or bad.`
+    : `${guess}Even ${num(a.count)} trades on days you have looked at prove little. Gate 2 tests on days nobody has seen.`;
 }
 
 const Fact = ({ k, v }: { k: string; v: string }) => <div><dt>{k}</dt><dd>{v}</dd></div>;

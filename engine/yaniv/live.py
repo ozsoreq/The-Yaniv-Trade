@@ -22,6 +22,8 @@ from .capabilities import resolve_all, stop_loss_off, validate
 from .clock import Session, is_trading_day, next_trading_day, ny_datetime, ny_today, session
 from .config import Config
 from .costs import FeeTable
+from .feed.alpaca import AlpacaHistory
+from .feed.delayed import DELAY_S, DelayedFeed
 from .feed.dxlink import DxLinkFeed
 from .history import History
 from .market.events import session_blocks
@@ -43,10 +45,12 @@ T = TypeVar("T")
 EARLY_S = 600  # connect ten minutes before the open
 CLOSE_DELAY_S = 0.15  # wait this long after a second ends for its last events
 CHECKPOINT_S = 60
+CATCH_UP_S = 20
 HISTORY = 1800
 IDLE_STOP_S = 600
 LOCK_CHECK_S = 5
 KILL_SAVE_S = 2  # the kill switch answers after this long, saved or not
+STUCK_S = 1800  # give up a mock day on late prices when nothing has come for this long after the close
 OTHER_ENGINE = "another copy of the engine may be trading this account"
 
 
@@ -76,7 +80,12 @@ class LiveEngine:
         self.runs = RunManager(repo, store, publish)
         self.history = History(cfg, store, self._refresh_profiles)
         self.tasty = TastyClient(cfg.tasty_secret, cfg.tasty_refresh) if cfg.has_broker else None
-        self._feed_factory = feed_factory or (self._dxlink if self.tasty else None)
+        # Without a broker, Mock runs on Alpaca's free prices, and then the engine's clock is as late as they are
+        self.delay_s = 0 if feed_factory or self.tasty or not cfg.has_alpaca else DELAY_S
+        if self.delay_s:
+            self.runs.live_source = "alpaca"
+            self.now = lambda: now() - DELAY_S
+        self._feed_factory = feed_factory or (self._dxlink if self.tasty else self._late if self.delay_s else None)
         self.mode: str = repo.get("mode", "paper")
         self.trader: Trader | None = None
         self.broker: SimBroker | TastyBroker | None = None
@@ -124,7 +133,7 @@ class LiveEngine:
                 today = ny_datetime(now).date()
                 if is_trading_day(today):
                     s = session(today)
-                    if s.open_ts - EARLY_S <= now < s.close_ts and self._feed_factory:
+                    if s.open_ts - EARLY_S <= now < s.close_ts and self._can_run():
                         self.problem = None
                         await self.history.pause()
                         await self._session(s)
@@ -144,6 +153,15 @@ class LiveEngine:
                     self._say("engine_error", self.problem, alert=True)
                 await asyncio.sleep(10)
             await asyncio.sleep(5)
+
+    def _can_run(self) -> bool:
+        if self.delay_s and self.trial_running():
+            self.problem = "The mock trial needs live prices from tastytrade. End the trial on the Control screen to go on with late prices."
+            return False
+        return self._feed_factory is not None
+
+    def _late(self) -> DelayedFeed:
+        return DelayedFeed(AlpacaHistory(self.cfg.alpaca_key, self.cfg.alpaca_secret), lambda: self.now() + self.delay_s)
 
     def _dxlink(self) -> DxLinkFeed:
         assert self.tasty is not None
@@ -168,6 +186,9 @@ class LiveEngine:
             trader = await asyncio.to_thread(self._make_trader, s, broker)
             await self._warm_up(trader, s)
             journal, killed, shown = await asyncio.to_thread(self._saved, s)
+            begin = max(int(self.now()), s.open_ts)
+            if isinstance(self.feed, DelayedFeed):
+                begin = await self._go_back(self.feed, trader, s, journal)
             self._show_again(s, shown)
             trader.recover(journal)
             # Whoever remembers the kill switch is believed: this process, the database or the saved day.
@@ -176,7 +197,7 @@ class LiveEngine:
             self.trader = trader
             self._told = None
             await asyncio.to_thread(self._start_peak, trader, await self._cash_moved(broker))
-            await self._seconds(trader, broker, s)
+            await self._seconds(trader, broker, s, begin)
             if self._reload:
                 self._keep_peak()
                 await asyncio.to_thread(self._checkpoint, s)
@@ -189,6 +210,8 @@ class LiveEngine:
                 await asyncio.to_thread(self.one_engine.release)
             if not self._reload:
                 self._feed_task.cancel()
+                if isinstance(self.feed, DelayedFeed):
+                    await self.feed.close()
                 self.feed = None
             self.trader = None
 
@@ -300,9 +323,34 @@ class LiveEngine:
             if n % 500 == 0:
                 await asyncio.sleep(0)
 
-    async def _seconds(self, trader: Trader, broker: SimBroker | TastyBroker, s: Session) -> None:
+    async def _go_back(self, feed: DelayedFeed, trader: Trader, s: Session, journal: dict | None) -> int:
+        """Late prices do not run away: go on where the last stop was, or start at the open, so the day has no hole."""
+        have = max((rows[-1][0] for rows in self.buffer.values() if rows), default=s.open_ts - 1)
+        done = journal["ts"] if journal and journal.get("day") == s.day.isoformat() else 0
+        feed.start(have + 1)
+        for sec in range(have + 1, done + 1):  # traded already, but its bars were not saved
+            if not await self._arrived(feed, sec, s):
+                break
+            secs = feed.take(sec)
+            for sym, x in secs.items():
+                self.buffer.setdefault(sym, []).append((sec, x))
+            trader.warm(sec, secs)
+        return max(have, done) + 1
+
+    async def _arrived(self, feed: Feed, sec: int, s: Session) -> bool:
+        """Wait for this second's late prices. False when the session has to end or go on without them."""
+        if not isinstance(feed, DelayedFeed):
+            return True
+        while not feed.ready(sec):
+            if self._reload or self.now() > s.close_ts + STUCK_S and not feed.connected:
+                return False
+            self.behind = max(0, int(self.now() - sec - 2))
+            await asyncio.sleep(0.2)
+        return True
+
+    async def _seconds(self, trader: Trader, broker: SimBroker | TastyBroker, s: Session, sec: int) -> None:
         """The once-a-second loop."""
-        sec = max(int(self.now()), s.open_ts)
+        shown = 0.0
         saved = time.monotonic()
         while sec < s.close_ts and not self._reload:
             wait = sec + 1 + CLOSE_DELAY_S - self.now()
@@ -310,10 +358,17 @@ class LiveEngine:
                 await asyncio.sleep(wait)
                 if self._reload:
                     return  # the mode changed during the wait, so nobody would look after a new trade
-            t0 = time.perf_counter()
             assert self.feed is not None
+            await self._arrived(self.feed, sec, s)
+            if self._reload:
+                return
+            t0 = time.perf_counter()
             secs = self.feed.take(sec)
-            self.step(trader, broker, sec, secs)
+            catching_up = self.behind > CATCH_UP_S and isinstance(self.feed, DelayedFeed)
+            self.step(trader, broker, sec, secs, quiet=catching_up)
+            if catching_up and time.monotonic() - shown > 2:  # the whole picture now and then, instead of every second of it
+                shown = time.monotonic()
+                self.publish("live", self.snapshot())
             self.slowest_ms = max(self.slowest_ms * 0.999, (time.perf_counter() - t0) * 1000)
             self.behind = max(0, int(self.now() - sec - 2))
             if time.monotonic() - saved > CHECKPOINT_S:
@@ -323,8 +378,10 @@ class LiveEngine:
             sec += 1
             if self.now() - sec > 5:
                 await asyncio.sleep(0)  # let the feed and the interface breathe while catching up
+            elif catching_up:
+                self.publish("live", self.snapshot())
 
-    def step(self, trader: Trader, broker: SimBroker | TastyBroker, sec: int, secs: dict[str, Sec]) -> None:
+    def step(self, trader: Trader, broker: SimBroker | TastyBroker, sec: int, secs: dict[str, Sec], quiet: bool = False) -> None:
         for sym, x in secs.items():
             self.buffer.setdefault(sym, []).append((sec, x))
             self.px.setdefault(sym, deque(maxlen=HISTORY)).append((sec, _mid(x)))
@@ -335,6 +392,8 @@ class LiveEngine:
         trader.on_second(sec, secs)
         self._watch(trader, sec)
         self.runs.frame(sec, secs)
+        if quiet:
+            return
         px = {k: [_mid(x)] for k, x in secs.items() if k in trader.symbols}
         self.publish("live", {"t": "tick", "view": trader.view(), "t0": sec, "px": px})
 
@@ -396,7 +455,8 @@ class LiveEngine:
     # End of the day
     # ------------------------------------------------------------------------------------------
 
-    def _checkpoint(self, s: Session, source: str = "tastytrade") -> None:
+    def _checkpoint(self, s: Session) -> None:
+        source = "alpaca" if self.delay_s else "tastytrade"
         for sym, rows in list(self.buffer.items()):
             self.live_store.write(s.day, sym, list(rows), source)
 
@@ -465,11 +525,11 @@ class LiveEngine:
 
     def _maybe_stop(self, now: float) -> None:
         """On a server that bills by the hour, stop when there is nothing to do."""
-        if self.viewers() or self.runs.active or self.job or self.history.active:
+        if self.viewers() or self.runs.busy() or self.job or self.history.active:
             self.last_used = time.monotonic()
         today = ny_datetime(now).date()
         s = session(today) if is_trading_day(today) else None
-        if s and s.open_ts - 3 * 3600 < now < s.close_ts + 1500:
+        if s and self._feed_factory and s.open_ts - 3 * 3600 < now < s.close_ts + 1500:
             return  # woken for today, or waiting for the after-close jobs
         if self.cfg.auto_stop and self.on_idle and time.monotonic() - self.last_used > IDLE_STOP_S:
             log.info("nothing to do; stopping")
@@ -647,7 +707,7 @@ class LiveEngine:
             if self.problem:
                 why = self.problem
             elif self._feed_factory is None:
-                why = "No live prices. Connect a tastytrade account to the engine to run Mock and Live."
+                why = "No prices of today. Mock needs Alpaca keys or a tastytrade account in the engine's secrets."
             elif now < s.open_ts:
                 why = "The market is closed."
         db_ok = self.recorder.ok
@@ -656,7 +716,7 @@ class LiveEngine:
         except SQLAlchemyError:
             db_ok = False  # show what was known last, so the page can say what is wrong
         return {
-            "mode": self.mode, "running": self.trader is not None, "why_not": why, "job": self.job,
+            "mode": self.mode, "delay_s": self.delay_s, "running": self.trader is not None, "why_not": why, "job": self.job,
             "next_open": s.open_ts, "next_close": s.close_ts, "early_close": s.is_early_close, "now": int(now),
             "killed": self.killed,
             "feed": {"connected": bool(self.feed and self.feed.connected), "delayed": bool(self.feed and self.feed.delayed),

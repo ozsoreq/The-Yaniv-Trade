@@ -285,6 +285,10 @@ td.wide { min-width: 260px; }
 .test-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto auto; gap: 14px 20px; }
 .setup { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; }
 .setups { gap: 12px 20px; }
+.verdict { display: flex; gap: 8px; align-items: flex-start; color: var(--ink-2); font-size: 14px; }
+.verdict svg { flex: none; margin-top: 3px; }
+.steps { list-style: decimal; margin: 0; padding-left: 20px; display: grid; gap: 8px; }
+.steps code { overflow-wrap: anywhere; }
 .quick { gap: 8px; }
 .quick .btn[aria-pressed="true"] { background: var(--accent-wash); border-color: var(--accent); }
 .day-picker { position: relative; }

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { CostSplit, HBars } from "@/components/charts";
 import { Failed, Loading, Notice, Seg, Stat } from "@/components/ui";
@@ -31,7 +32,7 @@ export function Expenses({ id, variant }: { id: string; variant?: number }) {
             <tr><td>Trading costs, for 21 trading days</td><td>{est}</td><td className="n">{usd(x.monthly.trading)}</td></tr><tr><td>Server</td><td>{est}</td><td className="n">{usd(x.monthly.server)}</td></tr><tr><td>Data</td><td>{known}</td><td className="n">{usd(x.monthly.data)}</td></tr>
             <tr><td>Storage and database</td><td>{known}</td><td className="n">{usd(x.monthly.storage + x.monthly.database)}</td></tr><tr><td className="strong">Total</td><td>{est}</td><td className="n strong">{usd(x.monthly.total)}</td></tr>
             <tr><td>Gain needed each month to break even</td><td /><td className="n strong">{pct(x.monthly.break_even_pct, 2)}</td></tr><tr><td>Tax on a month like this, at {num(x.tax.pct, 1)}%</td><td>{est}</td><td className="n">{usd(x.tax.amount)}</td></tr></tbody></table>
-          <p className="tiny">Your tax treatment is not settled. Change the rate with the other prices, by clicking the mode label at the top left.</p></section>
+          <p className="tiny">Your tax treatment is not settled. Change the rate, and every other price, on the <Link href="/control#fees">Control screen</Link>.</p></section>
         <section className="panel"><h2>Costs by type</h2><CostSplit labels costs={Object.fromEntries(x.by_type.map((t) => [t.type, t.amount]))} /></section>
         <section className="panel"><div className="panel-head"><h2>Where costs are worst</h2><Seg label="Group by" value={dim} onChange={setDim} options={[["stock", "Stock"], ["setup", "Setup"], ["hour", "Hour"]]} /></div>
           {x.where[dim].length ? <HBars diverging={false} format={(v) => usd(v, 3)} rows={x.where[dim].map((r) => ({ key: r.key, label: dim === "setup" ? SETUPS[r.key] ?? r.key : r.key, value: r.per_trade, tip: `${count(r.trades, "trade")}, cost for each one` }))} /> : <p className="muted">No trades.</p>}<p className="tiny">Cost for each trade</p></section>
