@@ -91,7 +91,7 @@ function Latest({ r, done }: { r: Report; done: () => Promise<void> }) {
       {(r.changes.length > 0 || r.new_weights) && <section className="panel"><h2>{r.better ? "What would change" : "What it tried last"}</h2>
         {r.new_weights && <p>New signal weights for each stock, learned from real price moves on those days.</p>}
         {r.changes.length > 0 && <div className="scroll"><table className="fold"><thead><tr><th>Setting</th><th>Stock</th><th className="n">Now</th><th className="n">Coach</th></tr></thead>
-          <tbody>{r.changes.map((c) => <tr key={`${c.capability}${c.setting}${c.stock}`}><td className="wide">{c.capability}: {c.setting.toLowerCase()}</td><td data-k="Stock">{c.stock ?? "All the others"}</td><td className="n" data-k="Now">{c.from}</td><td className="n" data-k="Coach"><b>{c.to}</b></td></tr>)}</tbody></table></div>}
+          <tbody>{r.changes.map((c) => <tr key={`${c.capability}${c.setting}${c.stock}`}><td className="wide">{c.capability}: {c.setting.toLowerCase()}</td><td data-k="Stock">{c.stock ?? (r.changes.some((x) => x.stock && x.capability === c.capability && x.setting === c.setting) ? "All the others" : "All stocks")}</td><td className="n" data-k="Now">{c.from}</td><td className="n" data-k="Coach"><b>{c.to}</b></td></tr>)}</tbody></table></div>}
       </section>}
       {r.checked && <section className="panel"><h2>Stock by stock, on the days it had not seen</h2>
         <div className="scroll"><table className="fold"><thead><tr><th>Stock</th><th className="n">Trades, yours</th><th className="n">Result, yours</th><th className="n">Trades, coach</th><th className="n">Result, coach</th><th>Settings of its own</th></tr></thead>
