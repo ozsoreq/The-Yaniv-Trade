@@ -4,7 +4,7 @@ import Link from "next/link";
 import { LivePerformance } from "./LivePerformance";
 import { RunView } from "./RunView";
 import { useLive, useStatus } from "./Shell";
-import { WhyNot } from "./WhyNot";
+import { LogButton, WhyNot } from "./WhyNot";
 import { Head, Icon, Loading, Notice } from "./ui";
 import { il, ny, usd, weekday } from "@/lib/format";
 import { useData } from "@/lib/hooks";
@@ -37,7 +37,7 @@ export function Session({ mode }: { mode: Mode }) {
   const limits = status.live_cap && mode === "live" ? [...always, `Positions are limited to ${usd(status.live_cap.usd, 0)} each for now.`] : always;
   return (
     <>
-      <Head title={title}>{about}</Head>
+      <Head title={title} actions={<LogButton ch={live} status={status} />}>{about}</Head>
       {status.running && !live.connected && <Notice kind="warn">The live connection dropped. Trading goes on without this page. Reconnecting…</Notice>}
       {status.stop_loss_off.length > 0 && <Notice kind="warn">The stop loss is off for {status.stop_loss_off.join(", ")}.</Notice>}
       {v?.halted && !v.killed && <Notice kind="bad">Trading has stopped for today: {v.halted}.</Notice>}
@@ -58,7 +58,7 @@ export function Session({ mode }: { mode: Mode }) {
         </section>
       )}
       <LivePerformance mode={mode} status={status} live={live} />
-      {v && <WhyNot ch={live} status={status} />}
+      {v && <WhyNot ch={live} />}
       {v && <RunView ch={live} symbols={symbols} />}
       {!status.running && <div className="cols">
         <section className="panel"><h2>Connections</h2><ul className="lines">{OUTSIDE.map(([k, name, use]) => <li key={k}><span><b>{name}</b><br /><span className="small muted">Used for {use}</span></span>
