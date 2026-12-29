@@ -14,7 +14,7 @@ class AlwaysOn:
     daily_loss_pct: float = 1.0
     max_position_pct: float = 25.0
     max_open_positions: int = 3
-    max_trades_per_day: int = 50
+    max_trades_per_day: int = 100
     max_price_age_s: int = 2
     max_orders_per_minute: int = 20
     max_risk_pct: float = 0.10

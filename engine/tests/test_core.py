@@ -106,7 +106,7 @@ def test_design_document_sizing_example():
 
 
 @pytest.mark.parametrize(("change", "why"), [
-    ({"day_pnl": -100.0}, "daily loss"), ({"open_positions": 3}, "3 positions"), ({"trades_today": 50}, "50 trades"),
+    ({"day_pnl": -100.0}, "daily loss"), ({"open_positions": 3}, "3 positions"), ({"trades_today": 100}, "100 trades"),
     ({"group_open": 2}, "similar"), ({"price_age": 3}, "seconds old"), ({"price": 3000.0, "stop_dist": 9.0}, "one share"),
     ({"stopped": "kill switch"}, "kill switch"),
 ])
