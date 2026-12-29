@@ -47,6 +47,11 @@ def _mids(bars: dict[str, dict[int, Sec]]) -> report.Mid:
     return mid
 
 
+def _weights(setup: dict[str, Any]) -> Weights:
+    w = setup["weights"]
+    return Weights(w["table"], w["version"], w["kind"])
+
+
 class Stop(Exception):
     pass
 
@@ -61,7 +66,7 @@ class Worker:
         self.symbols = tuple(cfg["symbols"])
         self.fees = FeeTable(cfg["fees"], stress=cfg.get("stress", 1.0))
         self.events = [CalendarEvent.from_dict(e) for e in cfg["events"]]
-        self.weights = Weights(cfg["weights"]["table"], cfg["weights"]["version"], cfg["weights"]["kind"])
+        self.weights = _weights(cfg)
         self.store = BarStore(cfg["data_root"])
         self.days: list[DayResult] = []
         self.drills: list[dict] = []
@@ -251,6 +256,7 @@ class Worker:
 
     def compare(self) -> list[dict[str, Any]]:
         variants = self.cfg["variants"]
+        weights = [_weights(v) for v in variants]
         days = [date.fromisoformat(d) for d in self.cfg["days"]]
         cash = [float(self.cfg["start_money"])] * len(variants)
         results: list[list[DayResult]] = [[] for _ in variants]
@@ -258,7 +264,7 @@ class Worker:
             for n, day in enumerate(days):
                 bars, profiles = self.store.load(day), self.store.profiles_before(day)
                 for i, v in enumerate(variants):
-                    r = run_day(day, bars, profiles, v["settings"], self.cfg["instructions"], self.weights, self.fees, self.events,
+                    r = run_day(day, bars, profiles, v["settings"], self.cfg["instructions"], weights[i], self.fees, self.events,
                                 cash[i], self.symbols, emit=self.remember)
                     self.write_log(_mids(bars), i)
                     cash[i] = r.end_equity

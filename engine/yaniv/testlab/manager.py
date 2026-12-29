@@ -61,6 +61,7 @@ class RunManager:
         self.repo, self.store, self.publish = repo, store, publish
         self.active: dict[str, Run] = {}
         self.live_source = "tastytrade"  # where the prices of today come from
+        self.trained: Callable[[], dict[str, Any] | None] = lambda: None  # the newest training behind the risk modes
         self._starting = 0  # places taken by tests that are being prepared
         self._tasks: set[asyncio.Task] = set()
 
@@ -78,11 +79,11 @@ class RunManager:
         stress = 2.0 if req.get("double_costs") else 1.0
         saved_version, saved = self.repo.settings()
         try:
-            settings = validate(req.get("settings") or saved, "test")
-            variants = [{"label": str(v.get("label") or f"Setup {'AB'[i]}")[:40], "settings": validate(v["settings"], "test")}
+            setup = self._setup(req, saved)
+            variants = [{"label": str(v.get("label") or f"Setup {'AB'[i]}")[:40], **self._setup(v, None)}
                         for i, v in enumerate((req.get("variants") or [])[:2])]
         except KeyError:
-            raise RunError("Each side of a comparison needs its checkboxes.") from None
+            raise RunError("These settings are incomplete.") from None
         except SettingsError as e:
             raise RunError(str(e)) from None
         if kind == "follow":
@@ -102,18 +103,30 @@ class RunManager:
             source = self.store.source(days[0])
         if kind == "compare" and len(variants) != 2:
             raise RunError("Comparing needs two sets of checkboxes.")
-        weights, info = self.repo.active_weights()
         _, instructions = self.repo.instructions()
-        learned_to = info["trained_to"]
         return {
             "kind": kind, "days": [d.isoformat() for d in days], "speed": max(0.0, min(60.0, float(req.get("speed", 1)))),
-            "symbols": symbols, "start_money": money, "stress": stress, "settings": settings, "variants": variants,
-            "instructions": instructions, "weights": {"table": weights.table, "version": weights.version, "kind": weights.kind},
+            "symbols": symbols, "start_money": money, "stress": stress, **setup, "variants": variants,
+            "instructions": instructions,
             "fees": self.repo.fees(), "events": [e.to_dict() for e in self.repo.events(days[0], days[-1])],
             "data_root": str(self.store.root), "source": source, "saved_settings_version": saved_version,
-            "settings_id": settings_hash(settings),
-            "seen_in_tuning": bool(learned_to and days[0] <= learned_to),
+            "settings_id": settings_hash(setup["settings"]),
+            "seen_in_tuning": any(x["learned_to"] and days[0].isoformat() <= x["learned_to"] for x in variants or [setup]),
         }
+
+    def _setup(self, x: dict[str, Any], saved: dict | None) -> dict[str, Any]:
+        """Settings with the model that trades them: those of a risk mode, or the given ones with the model in use."""
+        if mode := x.get("risk_mode"):
+            if (r := self.trained()) is None:
+                raise RunError("The model has not finished its first training. Low risk and High risk can be tested after that.")
+            doc = r["doc"]
+            return {"settings": validate(doc["modes"][mode]["settings"], "test"), "risk_mode": mode, "training": r["version"], "learned_to": doc["learn"]["to"],
+                    "weights": {"table": doc["table"], "version": r["version"], "kind": "fitted"}}
+        if (given := x.get("settings") or saved) is None:
+            raise RunError("Each side of a comparison needs its settings.")
+        w, info = self.repo.active_weights()
+        return {"settings": validate(given, "test"), "risk_mode": None, "training": None,
+                "learned_to": info["trained_to"].isoformat() if info["trained_to"] else None, "weights": {"table": w.table, "version": w.version, "kind": w.kind}}
 
     async def start(self, req: dict[str, Any], *, live_day: date | None = None, profiles: dict | None = None) -> str:
         # The place is taken before the first wait, so requests that arrive together cannot all pass
@@ -156,6 +169,7 @@ class RunManager:
         cfg = run.cfg
         self.repo.create_run(id=run.id, kind=cfg["kind"], status="running", label=label, source=cfg["source"],
                              config={k: v for k, v in cfg.items() if k not in ("instructions", "events", "data_root", "log_path", "profiles", "weights")}
+                             | {"variants": [{k: x for k, x in v.items() if k != "weights"} for v in cfg["variants"]]}
                              | {"weights_version": cfg["weights"]["version"], "weights_kind": cfg["weights"]["kind"]})
 
     async def _write(self, run: Run, msg: dict) -> None:

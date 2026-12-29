@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CapabilityEditor, Locked, changed, effective } from "@/components/CapabilityEditor";
 import { Changes } from "@/components/Changes";
 import { type RiskMode, type RiskModes, RiskPicker } from "@/components/RiskModes";
@@ -22,15 +22,17 @@ export default function CapabilitiesPage() {
   const action = useAction();
   const n = data && doc ? changed(data.doc, doc, data.meta, data.symbols) : 0;
   useUnsaved(n > 0);
+  const current = modes.data?.current;
+  useEffect(() => { if (current) void reload(); }, [current, reload]); // a mode can start by itself when the training is done
   if (!data || !doc || (!modes.data && !modes.error)) return <Loading error={error} />;
-  const shown = !modes.data ? "custom" : picked ?? (n > 0 ? "custom" : modes.data.current);
+  const shown = !modes.data ? "custom" : picked ?? (n > 0 ? "custom" : modes.data.next ?? modes.data.current);
   const noStop = data.symbols.filter((s) => !effective(doc, s, "stop_loss").enabled && effective(data.doc, s, "stop_loss").enabled);
   const save = (confirm = "") => action.run(async () => {
     setSaved(await api.put("/capabilities", { doc, base_version: data.version, confirm }));
     setDoc(null);
     await Promise.all([reload(), reloadStatus(), modes.reload()]);
   });
-  const used = async () => { setDoc(null); setSaved(null); await Promise.all([reload(), reloadStatus(), modes.reload()]); };
+  const used = async () => { pick(null); setDoc(null); setSaved(null); await Promise.all([reload(), reloadStatus(), modes.reload()]); };
   return (
     <>
       <Head title="Capabilities" actions={<span className="tag" title={data.versions[0]?.note}>Version {data.version}, {day(data.versions[0]?.created_at ?? "")}</span>}>Pick how much risk to take, or set everything yourself. Changes apply to new trades at once; open trades keep the rules they started with.</Head>

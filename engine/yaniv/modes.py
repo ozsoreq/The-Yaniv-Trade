@@ -2,7 +2,8 @@
 
 The settings of the first two come from the trained model (modes_search.py). Choosing one uses its settings and the
 model together, because they were found together. It is always the owner's choice: a newer training is offered, never
-switched on by itself. Custom means that the owner sets every value, so any saved change leaves the mode.
+switched on by itself. A mode can also be chosen before the first training is done, and then it starts right after it.
+Custom means that the owner sets every value, so any saved change leaves the mode.
 """
 
 from __future__ import annotations
@@ -19,6 +20,8 @@ from .market.profiles import MIN_DAYS
 from .modes_search import MODES
 from .risk import ALWAYS_ON
 from .store import db
+from .store.files import BarStore
+from .store.repo import Repo
 from .study import Study
 from .universe import SYMBOLS
 
@@ -32,6 +35,10 @@ KEPT = ("phone_alerts", "weekly_retune")  # no trading settings
 
 class Modes(Study):
     name, module = "modes", "yaniv.modes_search"
+
+    def __init__(self, repo: Repo, store: BarStore, tell: Callable[[dict[str, Any], int], Any], command: list[str] | None = None):
+        super().__init__(repo, store, tell, command)
+        self.next: str | None = repo.get("risk_next")  # chosen before there was a trained model
 
     def waits_for(self) -> dict[str, Any] | None:
         days = self.store.days()
@@ -85,19 +92,31 @@ class Modes(Study):
             doc = r["doc"]
             found = {"version": r["version"], "created_at": r["created_at"], **{k: doc[k] for k in ("learn", "check", "source", "goal", "examples", "quality")},
                      "modes": {m: {"facts": facts(x["settings"]), "learned": x["learned"], "checked": x["checked"]} for m, x in doc["modes"].items()}}
-        return {**super().view(), "current": mode, "used_set": used, "set": found}
+        return {**super().view(), "current": mode, "used_set": used, "next": self.next, "set": found}
 
-    def use(self, mode: str, version: int | None, who: str, check: Callable[[dict], dict]) -> None:
-        """Switch to a mode. Raises ValueError with a sentence."""
+    def choose(self, mode: str | None, who: str) -> None:
+        """Remember a mode until the model is trained, or forget it with None."""
+        if mode != self.next:
+            self.repo.set("risk_next", mode)
+            self.repo.audit(who, "risk mode chosen for after the training" if mode else "risk mode no longer waits for the training", {"mode": mode or self.next})
+            self.next = mode
+
+    def settings(self, mode: str, r: dict[str, Any]) -> dict:
+        """The settings of a mode, with the owner's own choices about messages and the coach."""
+        wanted, now = r["doc"]["modes"][mode]["settings"], self.repo.settings()[1]
+        return {**wanted, "all": {**wanted["all"], **{k: now["all"][k] for k in KEPT}}}
+
+    def use(self, mode: str, version: int | None, who: str, check: Callable[[dict], dict]) -> bool:
+        """Switch to a mode, or remember it until the model is trained. Raises ValueError with a sentence."""
         r = self.latest()
         if r is None:
-            raise ValueError("The model has not been trained yet, so it has not chosen what this mode means.")
+            self.choose(mode, who)
+            return False
         if r["version"] != version:
             raise ValueError("The model was trained again since you opened this page. Reload it and look at the new values.")
         doc = r["doc"]
-        _, now = self.repo.settings()
-        wanted = doc["modes"][mode]["settings"]
-        new = check({**wanted, "all": {**wanted["all"], **{k: now["all"][k] for k in KEPT}}})
+        now = self.repo.settings()[1]
+        new = check(self.settings(mode, r))
         model, _ = self.repo.active_weights()
         weights = model.version
         if model.table != doc["table"]:
@@ -111,6 +130,8 @@ class Modes(Study):
         # These settings were chosen on those days, so gate 2 can no longer count them as unseen
         self.repo.set("tuned_to", max(self.repo.get("tuned_to") or "", doc["learn"]["to"], doc["check"]["to"]))
         self.repo.audit(who, "risk mode changed", {"to": mode, "training": version})
+        self.choose(None, who)
+        return True
 
 
 def facts(doc: dict) -> list[dict[str, str]]:
@@ -133,7 +154,7 @@ def facts(doc: dict) -> list[dict[str, str]]:
     ]
 
 
-def in_words(result: dict[str, Any]) -> str:
+def in_words(result: dict[str, Any], chosen: bool = False) -> str:
     if result["why"]:
         return f"The first model could not be trained yet. {result['why']} It tries again with more days."
-    return f"The XGBoost model was trained on {result['learn']['days']} days and chose what low risk and high risk mean. Pick a mode on the Capabilities screen."
+    return f"The XGBoost model was trained on {result['learn']['days']} days and chose what low risk and high risk mean.{'' if chosen else ' Pick a mode on the Capabilities screen.'}"

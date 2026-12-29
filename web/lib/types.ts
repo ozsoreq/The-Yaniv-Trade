@@ -29,11 +29,11 @@ export type Summary = { days: number; trades: number; net: number; gross: number
 export type RunPart = { label?: string; summary: Summary; trades: Trade[]; practice_trades: number; skipped: { why: string; count: number }[]; days: { day: string; net: number; trades: number; halted: string | null }[] };
 export type Run = {
   id: string; kind: "replay" | "follow" | "compare"; status: string; label: string; source: string; running: boolean; created_at: string;
-  config: { days: string[]; symbols: string[]; start_money: number; stress: number; speed: number; settings: SettingsDoc; variants: { label: string; settings: SettingsDoc }[]; seen_in_tuning: boolean; weights_kind: string; weights_version: number };
+  config: { days: string[]; symbols: string[]; start_money: number; stress: number; speed: number; settings: SettingsDoc; risk_mode?: "low" | "high" | null; variants: { label: string; settings: SettingsDoc }[]; seen_in_tuning: boolean; weights_kind: string; weights_version: number };
   differences: Change[];
   result: (Partial<RunPart> & { variants?: RunPart[]; drills?: DrillResult[]; error?: string }) | null;
 };
-export type RunRow = { id: string; kind: string; status: string; label: string; source: string; created_at: string; days: string[]; error: string | null; summary: Summary | null; variants: { label: string; summary: Summary }[] };
+export type RunRow = { risk_mode?: "low" | "high" | null; id: string; kind: string; status: string; label: string; source: string; created_at: string; days: string[]; error: string | null; summary: Summary | null; variants: { label: string; summary: Summary }[] };
 export type DrillInfo = { key: string; label: string; expects: string };
 /** Past prices that the engine loads by itself. An engine from before this existed does not send it. */
 export type PriceHistory = { on: boolean; loading: boolean; error: string | null; stored: number; wanted: number; first_replay: number; minutes_left: number | null; held_by?: "alpaca" | "server" | null; older?: boolean; older_wanted?: number };

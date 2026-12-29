@@ -212,9 +212,8 @@ def test_a_newer_training_waits_for_a_click(app, web):
     assert web.get("/modes").json()["set"]["version"] == second, "a failed training does not hide the last good one"
 
 
-def test_a_mode_is_refused_before_training_in_live_and_in_a_trial(app, web):
+def test_a_mode_is_refused_in_live_and_in_a_trial(app, web):
     e = app.state.engine
-    assert "not been trained" in web.post("/modes/low", json={"version": 1}).json()["detail"]
     v = trained(e.modes)
     e.mode = "live"
     assert "Switch to mock first" in web.post("/modes/high", json={"version": v}).json()["detail"]
@@ -222,6 +221,64 @@ def test_a_mode_is_refused_before_training_in_live_and_in_a_trial(app, web):
     e.repo.set("trial", {"active": True})
     assert web.post("/modes/high", json={"version": v}).status_code == 409 and e.repo.settings()[0] == 1
     assert TestClient(app).post("/modes/low", json={"version": v}).status_code == 401 and TestClient(app).get("/modes").status_code == 401
+
+
+def test_a_mode_chosen_during_the_training_is_kept_and_starts_after_it(app, web):
+    e = app.state.engine
+    assert web.post("/modes/high", json={"version": None}).json() == {"in_use": False}
+    m = web.get("/modes").json()
+    assert m["next"] == "high" and m["current"] == "custom" and e.repo.settings()[0] == 1
+    assert Modes(e.repo, e.store, lambda *a: None).next == "high", "it survives a restart"
+    assert e._start_chosen() is None, "not before the training"
+    trained(e.modes)
+    e.repo.set("trial", {"active": True})
+    assert e._start_chosen() is None and e.modes.next == "high", "a trial keeps its settings"
+    e.repo.set("trial", None)
+    e.mode = "live"
+    assert e._start_chosen() is None and e.modes.next == "high", "never by itself with real money"
+    e.mode = "paper"
+    assert "High risk is now in use" in e._start_chosen()
+    m = web.get("/modes").json()
+    assert (m["current"], m["next"]) == ("high", None) and family(e.repo.active_weights()[0].table) == "trees"
+
+
+def test_the_choice_can_be_taken_back(app, web):
+    e = app.state.engine
+    web.post("/modes/low", json={"version": None})
+    assert web.delete("/modes/next").status_code == 200 and web.get("/modes").json()["next"] is None
+    web.post("/modes/low", json={"version": None})
+    c = web.get("/capabilities").json()
+    c["doc"]["all"]["cost_filter"]["multiple"] = 2
+    assert web.put("/capabilities", json={"doc": c["doc"], "base_version": c["version"]}).status_code == 200
+    trained(e.modes)
+    assert e._start_chosen() is None and web.get("/modes").json()["current"] == "custom", "settings that were saved later count"
+
+
+def test_a_test_can_use_a_mode_without_changing_mock(app, web, monkeypatch):
+    e = app.state.engine
+    monkeypatch.setattr(e.runs, "store", Days(e.store.root, 30))
+    ask = {"kind": "replay", "from": DAYS[10].isoformat(), "to": DAYS[12].isoformat(), "speed": 0}
+    with pytest.raises(ValueError, match="first training"):
+        e.runs.plan({**ask, "risk_mode": "high"})
+    v = trained(e.modes)
+    cfg = e.runs.plan({**ask, "risk_mode": "high"})
+    assert cfg["settings"]["all"]["breakout"]["min_flow"] == 0.5 and cfg["weights"]["table"]["trees"] and cfg["training"] == v
+    plain = e.runs.plan(ask)
+    assert plain["weights"]["kind"] == "starting" and plain["settings"] == e.repo.settings()[1] and plain["risk_mode"] is None
+    both = e.runs.plan({**ask, "kind": "compare", "variants": [{"label": "Low risk", "risk_mode": "low"}, {"label": "Custom", "settings": default_settings()}]})
+    assert "trees" in both["variants"][0]["weights"]["table"] and both["variants"][1]["weights"]["kind"] == "starting"
+    assert e.repo.settings()[0] == 1 and web.get("/modes").json()["current"] == "custom"
+
+
+def test_copying_a_test_of_a_mode_brings_its_model(app, web):
+    e = app.state.engine
+    v = trained(e.modes)
+    e.repo.create_run(id="r1", kind="replay", status="finished", label="x", source="alpaca",
+                      config={"days": ["2026-12-01"], "settings": e.modes.latest()["doc"]["modes"]["low"]["settings"], "risk_mode": "low", "training": v})
+    assert web.get("/tests/r1/copy").json()["changes"]
+    assert web.post("/tests/r1/copy", json={}).status_code == 200 and web.get("/modes").json()["current"] == "low"
+    trained(e.modes)
+    assert "trained again" in web.post("/tests/r1/copy", json={}).json()["detail"]
 
 
 # -- when it trains --------------------------------------------------------------------------------------------------
@@ -283,3 +340,14 @@ async def test_the_real_process_trains_from_start_to_finish(tmp_path, few, monke
     assert set(told[0]["modes"]) == {"low", "high"} and told[0]["modes"]["high"]["learned"]["trades"] > 20
     m.use("low", 1, "test", lambda doc: validate(doc, "paper"))
     assert m.current() == ("low", 1) and repo.active_weights()[0].has("NVDA", "breakout")
+
+
+def test_an_update_of_other_parts_does_not_throw_a_training_away():
+    """What counts as unused must really not be loaded by the search."""
+    import subprocess
+
+    from yaniv import study as st
+    code = "import sys, yaniv.modes_search, yaniv.strategy.trees, yaniv.market.bars; print(*(m.__file__ for n, m in sys.modules.items() if n.startswith('yaniv')))"
+    used = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
+    assert len(used) > 20 and not [f for f in used for u in st.UNUSED if st.Path(f).is_relative_to(st.HERE / u)]
+    assert all((st.HERE / u).exists() for u in st.UNUSED)

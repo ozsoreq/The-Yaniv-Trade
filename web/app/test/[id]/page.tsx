@@ -37,9 +37,9 @@ function Top({ run, actions }: { run: Run; actions?: ReactNode }) {
   return (
     <>
       <Head title={testName(run.kind, run.config.days, run.label)} back={["/test", "All tests"]} actions={actions}>
-        {usd(run.config.start_money, 0)} pretend money, {run.config.stress > 1 ? "doubled" : "normal"} costs, {run.config.symbols.length === 10 ? "all ten stocks" : run.config.symbols.join(", ")}</Head>
+        {usd(run.config.start_money, 0)} pretend money, {run.config.stress > 1 ? "doubled" : "normal"} costs, {run.config.risk_mode && run.kind !== "compare" ? `${run.config.risk_mode} risk, ` : ""}{run.config.symbols.length === 10 ? "all ten stocks" : run.config.symbols.join(", ")}</Head>
       <TestFacts madeUp={isMadeUp(run.source)} />
-      {run.config.seen_in_tuning && <Notice kind="warn">The signal weights were fitted on some of these days, so the result looks better than it should.</Notice>}
+      {run.config.seen_in_tuning && <Notice kind="warn">The model was trained on some of these days, so the result looks better than it should.</Notice>}
     </>
   );
 }

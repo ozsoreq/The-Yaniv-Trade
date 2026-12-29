@@ -281,6 +281,16 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
     await box.waitFor();
     same(await page.locator(".tag", { hasText: "Version" }).innerText(), version);
   });
+  await check("Risk modes: a test has the same three choices, and Custom still opens the checkboxes", async () => {
+    await page.goto(web + "/test");
+    const seg = page.getByRole("group", { name: "Settings for this test" }).or(page.getByRole("radiogroup", { name: "Settings for this test" }));
+    await seg.getByText("High risk").click();
+    await page.locator("text=Change checkboxes").waitFor({ state: "hidden" });
+    await seg.getByText("Custom").click();
+    await page.click("text=Change checkboxes");
+    await page.locator("dialog[open] .cap").first().waitFor();
+    await page.click("dialog[open] >> text=Close");
+  });
   await check("no script errors on any screen", async () => same(errors, []));
   await browser.close();
   console.log(`${passed} passed, ${failed} failed`);

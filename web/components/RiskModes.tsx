@@ -12,10 +12,11 @@ type Found = { facts: { label: string; value: string }[]; learned: Result; check
 type Span = { from: string; to: string; days: number };
 export type RiskModes = {
   running: boolean; error: string | null; waits_for: { stored?: number; needs?: number } | null; step?: string; done?: number; total?: number; minutes_left?: number;
-  current: RiskMode; used_set: number | null;
+  current: RiskMode; used_set: number | null; /** Chosen before the training is done. An engine from before this existed does not send it. */ next?: "low" | "high" | null;
   set: { version: number; learn: Span; check: Span; source: string; goal: number; examples: number; modes: Record<"low" | "high", Found> } | null;
 };
 
+export const MODE_NAME: Record<RiskMode, string> = { low: "Low risk", high: "High risk", custom: "Custom" };
 const ABOUT: Record<RiskMode, [string, string]> = {
   low: ["Low risk", "Half the money in each trade. The model picked the settings that avoid bad days."],
   high: ["High risk", "Full-size trades. The model picked the settings that made the most, with bigger swings."],
@@ -25,37 +26,45 @@ const ABOUT: Record<RiskMode, [string, string]> = {
 /** Three ways to set up the trader. The first two are filled in by the trained model. */
 export function RiskPicker({ m, shown, onShow, onUsed, locked, live, unsaved }: { m: RiskModes; shown: RiskMode; onShow: (r: RiskMode) => void; onUsed: () => Promise<void>; locked: boolean; live: boolean; unsaved: boolean }) {
   const act = useAction();
-  const [done, setDone] = useState(false);
   const found = shown !== "custom" ? m.set?.modes[shown] : null;
   const newer = !!m.set && m.used_set !== null && m.set.version !== m.used_set;
   const inUse = shown === m.current && !newer;
-  const show = (r: RiskMode) => { setDone(false); act.setError(""); onShow(r); };
-  const use = () => act.run(async () => { await api.post(`/modes/${shown}`, { version: m.set!.version }); setDone(true); await onUsed(); });
+  const name = ABOUT[shown][0].toLowerCase();
+  const waits = !m.set && m.next != null && shown === m.next;
+  const canChoose = shown !== "custom" && !inUse && !waits && (!!m.set || m.next !== undefined);
+  const show = (r: RiskMode) => { act.setError(""); onShow(r); };
+  const use = () => act.run(async () => { await api.post(`/modes/${shown}`, { version: m.set?.version ?? null }); await onUsed(); });
+  const forget = () => act.run(async () => { await api.del("/modes/next"); await onUsed(); });
   return (
     <>
       <div className="modes" role="group" aria-label="Risk">{(["low", "high", "custom"] as const).map((r) => (
         <button key={r} type="button" className="mode-card" aria-pressed={shown === r} onClick={() => show(r)}>
-          <span className="mode-top"><b>{ABOUT[r][0]}</b>{m.current === r && <span className="tag good"><Icon name="ok" size={12} />In use</span>}</span><span className="muted">{ABOUT[r][1]}</span></button>))}</div>
+          <span className="mode-top"><b>{ABOUT[r][0]}</b>{m.current === r && <span className="tag good"><Icon name="ok" size={12} />In use</span>}{m.current !== r && m.next === r && <span className="tag"><Icon name="wait" size={12} />Chosen</span>}</span><span className="muted">{ABOUT[r][1]}</span></button>))}</div>
       <Training m={m} />
       {shown !== "custom" && (found ? <section className="panel"><div className="panel-head"><h2>{ABOUT[shown][0]}, as the model chose it</h2><span className="tag">Training {m.set!.version}</span></div>
         {m.set!.source === "synthetic" && <Notice kind="warn">This was trained on made-up prices. It says nothing about real trading.</Notice>}
-        <dl className="facts">{found.facts.map((f) => <div key={f.label}><dt>{f.label}</dt><dd>{f.value}</dd></div>)}</dl>
+        <Facts found={found} />
         <h3 className="rule">What it did on past days, after costs, with $10,000</h3>
         <div className="scroll"><table className="fold"><thead><tr><th>Days</th><th className="n">Result</th><th className="n">Trades a day</th><th className="n">Worst day</th><th className="n">Days with a profit</th></tr></thead><tbody>
           <Row label={`${count(m.set!.learn.days, "day")} it was tuned on`} s={m.set!.learn} r={found.learned} /><Row label={<b>{count(m.set!.check.days, "newer day")} it had not seen</b>} s={m.set!.check} r={found.checked} /></tbody></table></div>
         {found.checked.net <= 0 && <Notice kind="warn">It lost money on the days it had not seen. Use it in Mock to learn more, not as a reason to expect a profit.</Notice>}
         {found.checked.per_day < m.set!.goal && <p className="small muted">The goal is {m.set!.goal} trades a day. On the newest days the model found {num(found.checked.per_day, 1)} a day, even though its settings were picked for that goal.</p>}
         <p className="tiny">Trained on {num(m.set!.examples, 0)} examples. {m.set!.learn.days < 30 && "That is only a few days, so treat this as a first draft. "}It is trained again as more days come in, and you decide when to use the newer version. It never borrows money, sells short, trades outside regular hours or turns off the stop loss.</p>
-        <Failed text={act.error} />
         {live && !inUse && <Notice kind="warn">Switch to mock first. New settings are tried with pretend money before real money.</Notice>}
-        {unsaved && !inUse && <p className="small">Your unsaved custom changes will be dropped.</p>}
-        <div className="row end">{inUse ? <span className="tag good"><Icon name="ok" size={12} />{done ? "Now in use, with its trained model" : "In use"}</span>
-          : <button className="btn primary" disabled={act.busy || locked || live} onClick={() => void use()}>{newer && shown === m.current ? "Use the newer training" : `Use ${ABOUT[shown][0].toLowerCase()}`}</button>}</div>
-      </section> : <Notice>The model chooses these values, and it has not finished its first training yet. Until then the settings under Custom are in use.</Notice>)}
+      </section> : waits ? <Notice>{ABOUT[shown][0]} is saved as your choice. It starts by itself in Mock when the training is done. Until then the settings under Custom are in use. <button type="button" className="link" disabled={act.busy} onClick={() => void forget()}>Stay on custom</button></Notice>
+        : <Notice>The model chooses these values, and it has not finished its first training yet. You can already choose this mode. Until the training is done, the settings under Custom are in use.</Notice>)}
       {shown === "custom" && m.current !== "custom" && <Notice>These are the {ABOUT[m.current][0].toLowerCase()} values. Change any of them and save, and you are on Custom. Until then nothing changes.</Notice>}
+      {(canChoose || act.error) && <div className="savebar">
+        <div className="stack tight" style={{ flex: 1 }}><b>{newer && shown === m.current ? "A newer training is ready" : `${ABOUT[shown][0]} is not ${m.set ? "in use" : "saved"} yet`}</b>
+          {act.error ? <Failed text={act.error} /> : <span className="small muted">{unsaved ? "Your unsaved custom changes will be dropped." : m.set ? "It starts at once, with its trained model." : "It starts when the training is done."}</span>}</div>
+        <div className="row"><button className="btn" onClick={() => show(m.next ?? m.current)}>Cancel</button>
+          <button className="btn primary" disabled={act.busy || locked || live || !canChoose} onClick={() => void use()}>{newer && shown === m.current ? "Use the newer training" : `Use ${name}`}</button></div>
+      </div>}
     </>
   );
 }
+
+export const Facts = ({ found }: { found: Found }) => <dl className="facts">{found.facts.map((f) => <div key={f.label}><dt>{f.label}</dt><dd>{f.value}</dd></div>)}</dl>;
 
 const Row = ({ label, s, r }: { label: ReactNode; s: Span; r: Result }) => (
   <tr><td className="wide">{label}<br /><span className="tiny">{day(s.from, false)} to {day(s.to)}</span></td><td className="n" data-k="Result"><b>{signed(r.net)}</b></td><td className="n" data-k="Trades a day">{num(r.per_day, 1)}</td>

@@ -107,6 +107,7 @@ def text(run: dict[str, Any], root: str | Path) -> str:
     facts = {"test": run["id"], "name": run["label"], "kind": run["kind"], "status": run["status"], "error": res.get("error"),
              "prices": {"synthetic": "MADE UP, they say nothing about real markets", "alpaca": "real, from Alpaca"}.get(run["source"], run["source"]),
              "days": c["days"], "stocks": c["symbols"], "start_money": c["start_money"], "cost_multiplier": c["stress"],
+             "setup": {v.get("label", "used"): f"{v['risk_mode']} risk, training {v['training']}" if v.get("risk_mode") else "custom" for v in c.get("variants") or [c]},
              "weights": f"version {c['weights_version']}, {'set by hand' if c['weights_kind'] == 'starting' else c['weights_kind']}",
              "weights_saw_these_days": c["seen_in_tuning"]}
     out = ["# Test log", ABOUT, "## Test\n" + json.dumps(facts, indent=1)]

@@ -18,7 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from . import gates
 from .broker.sim import SimBroker
 from .broker.tastytrade import TastyBroker, TastyClient
-from .capabilities import resolve_all, stop_loss_off, validate
+from .capabilities import SettingsError, resolve_all, stop_loss_off, validate
 from .clock import Session, is_trading_day, next_trading_day, ny_datetime, ny_today, session
 from .coach import Coach, in_words
 from .config import Config
@@ -30,7 +30,7 @@ from .history import History
 from .market.events import session_blocks
 from .market.profiles import Profile
 from .model import Sec
-from .modes import Modes
+from .modes import NAMES, Modes
 from .modes import in_words as modes_in_words
 from .recorder import Recorder
 from .risk import ALWAYS_ON
@@ -84,6 +84,7 @@ class LiveEngine:
         self.history = History(cfg, store, self._refresh_profiles)
         self.coach = Coach(repo, store, self._coach_done)
         self.modes = Modes(repo, store, self._modes_done)
+        self.runs.trained = self.modes.latest
         self.tasty = TastyClient(cfg.tasty_secret, cfg.tasty_refresh) if cfg.has_broker else None
         # Without a broker, Mock runs on Alpaca's free prices, and then the engine's clock is as late as they are
         self.delay_s = 0 if feed_factory or self.tasty or not cfg.has_alpaca else DELAY_S
@@ -521,6 +522,8 @@ class LiveEngine:
         the risk modes, then the last months of prices, then the coach, and with the time that is left the older days."""
         if self.modes.active:
             return
+        if self.modes.next and (said := await asyncio.to_thread(self._start_chosen)):
+            self._say("modes", said, alert=True)
         if self.coach.active:
             if await asyncio.to_thread(self.coach.outdated):
                 await self.coach.pause()
@@ -540,8 +543,22 @@ class LiveEngine:
         else:
             await self.history.keep_up(today, older=True)
 
+    def _start_chosen(self) -> str | None:
+        """Switch to the mode that was chosen before the model was trained."""
+        with self.changing:
+            mode = self.modes.next
+            if mode is None or self.mode == "live" or self.trial_running() or (r := self.modes.latest()) is None:
+                return None
+            try:
+                self.modes.use(mode, r["version"], "engine", self.check_settings)
+            except (ValueError, SettingsError) as e:
+                self.modes.choose(None, "engine")
+                return f"{NAMES[mode]} could not start: {e}"
+            self.apply_settings()
+            return f"{NAMES[mode]} is now in use in Mock, as you chose before the training."
+
     def _modes_done(self, result: dict[str, Any], version: int) -> None:
-        self._say("modes", modes_in_words(result), alert=not result["why"])
+        self._say("modes", modes_in_words(result, self.modes.next is not None), alert=not result["why"])
 
     def _coach_done(self, result: dict[str, Any], version: int) -> None:
         self._say("coach", in_words(result), alert=result["better"])

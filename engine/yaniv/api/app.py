@@ -53,7 +53,7 @@ class ModeIn(Confirm):
 
 
 class RiskModeIn(BaseModel):
-    version: int
+    version: int | None = None  # None before the first training
 
 
 class SettingsIn(Confirm):
@@ -127,6 +127,12 @@ class FeesIn(BaseModel):
     applies_from: date
 
 
+class SetupIn(BaseModel):
+    label: str = ""
+    settings: dict | None = None
+    risk_mode: Literal["low", "high"] | None = None
+
+
 class RunIn(BaseModel):
     kind: Literal["replay", "follow", "compare"]
     from_: str | None = Field(None, alias="from")
@@ -135,7 +141,8 @@ class RunIn(BaseModel):
     symbols: list[str] | None = None
     start_money: float = Field(10_000, allow_inf_nan=False)
     settings: dict | None = None
-    variants: list[dict] | None = None
+    risk_mode: Literal["low", "high"] | None = None  # instead of settings
+    variants: list[SetupIn] | None = Field(None, max_length=2)
     double_costs: bool = False
     label: str = ""
 
@@ -391,6 +398,7 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
             if body.base_version != v:
                 raise EngineError("The settings changed since you opened this page. Reload it and try again.")
             clean = engine.check_settings(body.doc, body.confirm)
+            engine.modes.choose(None, who)  # the newest choice counts
             changes = diff_settings(old, clean)
             if not changes and clean == old:  # a stock's own value may equal the one for all stocks, and is still a choice
                 return {"version": v, "changes": []}
@@ -584,10 +592,17 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
             if engine.mode == "live":
                 raise EngineError("Switch to mock first. A new model is tried with pretend money before it trades real money.")
             try:
-                engine.modes.use(mode, body.version, who, engine.check_settings)
+                now = engine.modes.use(mode, body.version, who, engine.check_settings)
             except ValueError as e:
                 raise EngineError(str(e)) from None
             engine.apply_settings()
+            return {"in_use": now}
+
+    @app.delete("/modes/next")
+    def forget_mode(who: Who = me) -> dict:
+        """Stay on the custom settings when the training is done."""
+        with changing:
+            engine.modes.choose(None, who)
             return {"ok": True}
 
     # -- the coach ---------------------------------------------------------------------------------------------------------
@@ -628,6 +643,7 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
             r["variants"] = [{"label": v["label"], "summary": v["summary"]} for v in res.get("variants", [])]
             r["error"] = res.get("error")
             r["days"] = [cfg_["days"][0], cfg_["days"][-1]]
+            r["risk_mode"] = cfg_.get("risk_mode") if r["kind"] != "compare" else None
             out.append(r)
         return out
 
@@ -690,22 +706,37 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
                         storage_gb=store.size_gb([date.fromisoformat(d) for d in c["days"]]), trade_share=min(max(trade_share, 0.05), 3),
                         size_mult=min(max(size_mult, 0.1), 10), slippage_mult=min(max(slippage_mult, 0), 10))
 
-    def _copy_doc(run_id: str, variant: int | None) -> dict:
+    def _used(run_id: str, variant: int | None) -> dict:
         c = _run(run_id)["config"]
-        doc = c["variants"][variant or 0]["settings"] if c.get("variants") else c["settings"]
-        return validate(doc, engine.mode)
+        return c["variants"][variant or 0] if c.get("variants") else c
+
+    def _copy_doc(used: dict) -> dict:
+        if not used.get("risk_mode"):
+            return validate(used["settings"], engine.mode)
+        r = engine.modes.latest()
+        if r is None or r["version"] != used["training"]:
+            raise EngineError("The model was trained again after this test. Choose the mode on the Capabilities screen instead.")
+        if engine.mode == "live":
+            raise EngineError("Switch to mock first. A new model is tried with pretend money before it trades real money.")
+        return validate(engine.modes.settings(used["risk_mode"], r), engine.mode)
 
     @app.get("/tests/{run_id}/copy")
     def preview_copy(run_id: str, variant: int | None = None, _: Who = me) -> dict:
         v, old = repo.settings()
-        return {"version": v, "changes": diff_settings(old, _copy_doc(run_id, variant))}
+        return {"version": v, "changes": diff_settings(old, _copy_doc(_used(run_id, variant)))}
 
     @app.post("/tests/{run_id}/copy")
     def copy_settings(run_id: str, body: CopyIn, who: Who = me) -> dict:
         with changing:
             v, old = repo.settings()
-            clean = engine.check_settings(_copy_doc(run_id, body.variant), body.confirm)
+            used = _used(run_id, body.variant)
+            clean = engine.check_settings(_copy_doc(used), body.confirm)
             changes = diff_settings(old, clean)
+            if mode := used.get("risk_mode"):  # its settings belong to its model
+                engine.modes.use(mode, used["training"], who, engine.check_settings)
+                engine.apply_settings()
+                return {"version": repo.settings()[0], "changes": changes}
+            engine.modes.choose(None, who)
             if changes:
                 v = repo.add_version(db.capabilities, clean, f"Copied from test {run_id}")
                 repo.audit(who, "settings copied from a test", {"test": run_id, "to": v, "changes": changes})

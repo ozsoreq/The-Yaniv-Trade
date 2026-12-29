@@ -27,8 +27,20 @@ from .testlab.manager import SAFE_ENV
 log = logging.getLogger(__name__)
 RETRY_S = 1800
 LOOK_S = 60  # how often it checks whether there is something to do
-# Results of an older version of the code are not mixed with new ones
-CODE = hashlib.sha256(b"".join(p.read_bytes() for p in sorted(Path(__file__).parent.rglob("*.py")))).hexdigest()[:16]
+HERE = Path(__file__).parent
+# What a search never uses. Everything else can change its results, and those of different code are not mixed.
+UNUSED = ("api", "broker/tastytrade.py", "feed", "sources", "testlab", "backtest/walkforward.py", "store/db.py", "store/repo.py", "store/seed.py", "cli.py", "coach.py", "config.py",
+          "gates.py", "history.py", "jobs.py", "live.py", "modes.py", "recorder.py", "results.py", "retune.py", "study.py")
+
+
+def _code() -> str:
+    used = [p for p in sorted(HERE.rglob("*.py")) if not any(p.is_relative_to(HERE / u) for u in UNUSED)]
+    return hashlib.sha256(b"".join(p.read_bytes() for p in used)).hexdigest()[:16]
+
+
+CODE = _code()
+# A training that began before only the files in use counted goes on, as long as those are still the same
+SAME = {("db9bdc9ffe4ec4d2", "579375a10dc85efc")}
 
 
 class Study:
@@ -67,7 +79,7 @@ class Study:
     def _unfinished(self) -> dict[str, Any] | None:
         with contextlib.suppress(OSError, ValueError, KeyError):
             old = json.loads((self.folder / "job.json").read_text())
-            if old["code"] == CODE:
+            if old["code"] == CODE or (CODE, old["code"]) in SAME:
                 return old
         return None
 
