@@ -4,7 +4,7 @@ import { type ReactNode, useState } from "react";
 import { api } from "@/lib/api";
 import { count, day, num, signed } from "@/lib/format";
 import { useAction } from "@/lib/hooks";
-import { Failed, Icon, Notice, Progress } from "./ui";
+import { Failed, Icon, Info, Notice, Progress } from "./ui";
 
 export type RiskMode = "low" | "high" | "custom";
 type Result = { trades: number; net: number; days: number; per_day: number; worst_day: number; winning_days: number };
@@ -41,7 +41,7 @@ export function RiskPicker({ m, shown, onShow, onUsed, locked, live, unsaved }: 
         <button key={r} type="button" className="mode-card" aria-pressed={shown === r} onClick={() => show(r)}>
           <span className="mode-top"><b>{ABOUT[r][0]}</b>{m.current === r && <span className="tag good"><Icon name="ok" size={12} />In use</span>}{m.current !== r && m.next === r && <span className="tag"><Icon name="wait" size={12} />Chosen</span>}</span><span className="muted">{ABOUT[r][1]}</span></button>))}</div>
       <Training m={m} />
-      {shown !== "custom" && (found ? <section className="panel"><div className="panel-head"><h2>{ABOUT[shown][0]}, as the model chose it</h2><span className="tag">Training {m.set!.version}</span></div>
+      {shown !== "custom" && (found ? <section className="panel"><div className="panel-head"><h2>{ABOUT[shown][0]}, as the model chose it <AboutModel /></h2><span className="tag">Training {m.set!.version}</span></div>
         {m.set!.source === "synthetic" && <Notice kind="warn">This was trained on made-up prices. It says nothing about real trading.</Notice>}
         <Facts found={found} />
         <h3 className="rule">What it did on past days, after costs, with $10,000</h3>
@@ -71,9 +71,23 @@ const Row = ({ label, s, r }: { label: ReactNode; s: Span; r: Result }) => (
     <td className="n" data-k="Worst day">{signed(r.worst_day)}</td><td className="n" data-k="Days with a profit">{r.winning_days} of {r.days}</td></tr>
 );
 
+const AboutModel = () => (
+  <Info label="What is this model?">
+    <b>What is this model?</b>
+    <p>It studies past prices of your ten stocks and learns to guess one thing: when a trade looks possible, how far is the price likely to move in the next few minutes?</p>
+    <ul>
+      <li><b>How it thinks.</b> It asks many small yes-or-no questions, such as “is there more buying than usual?”, and adds up the answers. This method is called XGBoost.</li>
+      <li><b>What it looks at.</b> Recent price moves, buying and selling pressure, trading volume, and how the stock moves compared with the whole market.</li>
+      <li><b>What it decides.</b> Whether a trade is worth its cost. It also tries many settings on past days and picks the ones for Low risk and High risk.</li>
+      <li><b>How it is checked.</b> The newest days are kept aside. It is tested on them only at the end, and you see that result.</li>
+      <li><b>What it can’t do.</b> It doesn’t read the news or know the future. Good results in the past don’t promise a profit.</li>
+    </ul>
+  </Info>
+);
+
 function Training({ m }: { m: RiskModes }) {
   if (m.running) return (
-    <section className="panel" role="status"><div className="panel-head"><h2>Training the model</h2>{!!m.total && <span className="tag">{Math.floor((m.done! / m.total) * 100)}%</span>}</div>
+    <section className="panel" role="status"><div className="panel-head"><h2>Training the model <AboutModel /></h2>{!!m.total && <span className="tag">{Math.floor((m.done! / m.total) * 100)}%</span>}</div>
       {!!m.total && <Progress label="Training" done={m.done! / m.total} />}
       <p className="muted">{m.step ?? "Getting ready"}.{m.minutes_left ? ` About ${m.minutes_left < 90 ? count(m.minutes_left, "minute") : `${num(m.minutes_left / 60, 1)} hours`} to go.` : ""} You can close this page. It pauses while Mock or Live is trading, and goes on where it stopped.</p></section>
   );

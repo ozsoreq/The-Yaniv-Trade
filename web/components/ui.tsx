@@ -32,6 +32,30 @@ const PATHS: Record<string, ReactNode> = {
 export const Icon = ({ name, color = "currentColor", size = 16 }: { name: string; color?: string; size?: number }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke={color} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>{PATHS[name]}</svg>
 );
+/** An icon that explains something in a floating box: on hover, with the keyboard, or with a tap. */
+export function Info({ label, children }: { label: string; children: ReactNode }) {
+  const [hover, setHover] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const id = useId();
+  const box = useRef<HTMLSpanElement>(null);
+  const open = hover || pinned;
+  const close = () => { setHover(false); setPinned(false); };
+  useEffect(() => {
+    if (!open) return;
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    const press = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) close(); };
+    document.addEventListener("keydown", key);
+    document.addEventListener("pointerdown", press);
+    return () => { document.removeEventListener("keydown", key); document.removeEventListener("pointerdown", press); };
+  }, [open]);
+  return (
+    <span ref={box} className="info" onPointerEnter={(e) => { if (e.pointerType === "mouse") setHover(true); }} onPointerLeave={(e) => { if (e.pointerType === "mouse") setHover(false); }}
+      onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setPinned(false); }}>
+      <button type="button" aria-label={label} aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setPinned(!pinned)}><Icon name="info" size={17} /></button>
+      {open && <div className="info-box" id={id} role="note">{children}</div>}
+    </span>
+  );
+}
 export const Pass = ({ ok }: { ok: boolean | null }) => (
   <><Icon name={ok === null ? "wait" : ok ? "ok" : "no"} color={ok === null ? "var(--ink-3)" : ok ? "var(--good-mark)" : "var(--bad-mark)"} />
     <span className="sr">{ok === null ? "Not done yet" : ok ? "Passed" : "Not passed"}</span></>
