@@ -45,11 +45,15 @@ export const api = {
   put: async <T = unknown,>(path: string, body: unknown): Promise<T> => (await send(path, { method: "PUT", body: JSON.stringify(body) })).json(),
   del: async <T = unknown,>(path: string): Promise<T> => (await send(path, { method: "DELETE" })).json(),
   async download(path: string, name: string) {
-    const url = URL.createObjectURL(await (await send(path)).blob());
-    const a = Object.assign(document.createElement("a"), { href: url, download: name });
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    save(await (await send(path)).blob(), name);
   },
 };
+
+/** Hand the browser a file. */
+export function save(what: Blob | string, name: string) {
+  const url = URL.createObjectURL(typeof what === "string" ? new Blob([what], { type: "text/plain" }) : what);
+  Object.assign(document.createElement("a"), { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 export const message = (e: unknown) => (e instanceof Error ? e.message : "Something went wrong.");

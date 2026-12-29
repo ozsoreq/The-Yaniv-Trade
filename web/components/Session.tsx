@@ -4,6 +4,7 @@ import Link from "next/link";
 import { LivePerformance } from "./LivePerformance";
 import { RunView } from "./RunView";
 import { useLive, useStatus } from "./Shell";
+import { WhyNot } from "./WhyNot";
 import { Head, Icon, Loading, Notice } from "./ui";
 import { il, ny, usd, weekday } from "@/lib/format";
 import { useData } from "@/lib/hooks";
@@ -57,6 +58,7 @@ export function Session({ mode }: { mode: Mode }) {
         </section>
       )}
       <LivePerformance mode={mode} status={status} live={live} />
+      {v && <WhyNot ch={live} status={status} />}
       {v && <RunView ch={live} symbols={symbols} />}
       {!status.running && <div className="cols">
         <section className="panel"><h2>Connections</h2><ul className="lines">{OUTSIDE.map(([k, name, use]) => <li key={k}><span><b>{name}</b><br /><span className="small muted">Used for {use}</span></span>
