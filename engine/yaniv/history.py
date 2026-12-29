@@ -12,11 +12,13 @@ import contextlib
 import gc
 import json
 import logging
+import os
 import shutil
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 from .clock import previous_trading_day
@@ -32,6 +34,7 @@ KEEP_DAYS = 85  # the weekly re-tuning needs 60; five more teach the engine what
 OLDER_DAYS = 500  # about two years, which the coach learns more from and gate 1 needs
 ENOUGH_DAYS = 25  # a month to replay. With a small disk it stays at this
 RETRY_S = 900
+MOST_MB = 700  # the download needs about half of this. The server has 2 GB for everything
 FREE_BYTES = 300 * 1024 * 1024  # leave this much of the disk alone
 FREE_BYTES_OLDER = 600 * 1024 * 1024  # and this much when it is only about older days
 
@@ -156,13 +159,52 @@ async def fetch(alpaca: AlpacaHistory, store: BarStore, today: date, days: list[
         say(error=f"The download stopped ({type(e.exceptions[0]).__name__}). It is tried again in a few minutes.")
 
 
+def used_mb() -> int:
+    try:
+        return int(Path("/proc/self/statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE") // 1024**2
+    except OSError:
+        return 0  # only Linux says
+
+
+async def tidy(most_mb: int = MOST_MB) -> None:
+    """Free the pages of prices that were used, and stop before the server runs out of memory.
+
+    Python looks for unused memory by the number of objects, but an answer from Alpaca is a few objects of megabytes.
+    Looking once a second costs less than Python's own way, and nothing can pile up in between.
+    """
+    while True:
+        await asyncio.sleep(1)
+        gc.collect()
+        if (mb := used_mb()) > most_mb:
+            raise MemoryError(f"the download uses {mb} MB")
+
+
+async def tidily(work: Coroutine[Any, Any, None], most_mb: int = MOST_MB) -> None:
+    jobs = [asyncio.create_task(work), asyncio.create_task(tidy(most_mb))]
+    try:
+        done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+        for t in done:
+            t.result()
+    finally:
+        for t in jobs:
+            t.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+
+
 def main() -> None:
-    gc.set_threshold(500_000, 20, 100)  # millions of small rows that never form cycles; looking for them wastes a sixth of the time
+    gc.set_threshold(100_000, 20, 100)  # `tidy` does it once a second
     cfg = Config()
     today, *days = map(date.fromisoformat, sys.argv[1:])
     remote = R2(cfg.r2_endpoint, cfg.r2_bucket, cfg.r2_key, cfg.r2_secret) if cfg.r2_endpoint and cfg.r2_bucket else None
-    asyncio.run(fetch(AlpacaHistory(cfg.alpaca_key, cfg.alpaca_secret), BarStore(cfg.data_dir, remote), today, days,
-                      lambda **m: print(json.dumps(m), flush=True)))
+
+    def say(**m: Any) -> None:
+        print(json.dumps(m), flush=True)
+
+    try:
+        asyncio.run(tidily(fetch(AlpacaHistory(cfg.alpaca_key, cfg.alpaca_secret), BarStore(cfg.data_dir, remote), today, days, say)))
+    except MemoryError as e:
+        logging.getLogger(__name__).error("%s", e)
+        say(error="The download needed too much memory, so it was stopped. It goes on in a few minutes.")
 
 
 if __name__ == "__main__":

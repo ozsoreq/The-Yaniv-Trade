@@ -114,3 +114,29 @@ async def test_the_real_process_starts(tmp_path, monkeypatch):
     h = History(keys(tmp_path), BarStore(tmp_path), lambda: None)
     await h._run(TODAY, [])
     assert h.error is None and h._finished == {KEEP_DAYS: TODAY}
+
+
+async def test_the_download_frees_used_pages_and_stops_before_memory_runs_out():
+    """Python's own clean-up counts objects, so a few large ones that point at each other stayed. That froze the server."""
+    import gc
+
+    from yaniv import history as h
+    if not h.used_mb():
+        pytest.skip("only Linux says how much memory is used")
+
+    async def work(keep):
+        for _ in range(12):
+            page = {"rows": bytearray(20 * 1024**2)}
+            page["self"] = page
+            kept.extend([page] * keep)
+            await asyncio.sleep(0.25)
+
+    before, gc_was = h.used_mb(), gc.get_threshold()
+    gc.set_threshold(100_000, 20, 100)
+    kept: list = []
+    try:
+        await h.tidily(work(0), before + 180)
+        with pytest.raises(MemoryError):
+            await h.tidily(work(1), before + 180)
+    finally:
+        gc.set_threshold(*gc_was)

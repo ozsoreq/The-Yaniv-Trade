@@ -8,8 +8,8 @@ primary_region = 'iad'
 kill_signal = 'SIGTERM'
 kill_timeout = '30s'
 
-# Spare memory on disk, so that a short peak slows the server down instead of stopping it
-swap_size_mb = 1024
+# No spare memory on disk: when memory ran out, it froze everything for minutes. Without it, Linux ends the download or
+# the training at once, and the engine goes on
 
 [build]
 [deploy]
