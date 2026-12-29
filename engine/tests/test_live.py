@@ -249,3 +249,19 @@ async def test_live_falls_back_to_paper_after_a_5_percent_drop(tmp_path, store, 
     assert e.mode == "paper" and e._reload
     await asyncio.to_thread(e.recorder.close)
     assert repo.get("mode") == "paper"
+
+
+async def test_mock_uses_every_stored_day_and_not_an_old_copy(tmp_path, store, bars, reference):
+    """The saved profiles came from the evening before, when four days were stored. Every stock stayed blocked, while tests traded."""
+    import shutil
+
+    cfg, repo, _ = build(tmp_path, store)
+    shutil.copytree(store.root, tmp_path / "all")
+    files = BarStore(tmp_path / "all")
+    few = [d for d in store.days() if d < DAY][:4]
+    repo.save_profiles(DAY, store.profiles_before(DAY, few), {})
+    why = set()
+    e = engine(cfg, repo, files, bars, Clock(session(DAY).open_ts), lambda e, ts: why.update(x["why"] for x in (e.trader.view()["stocks"].values() if ts % 900 == 0 and e.trader else ())))
+    await day(e)
+    assert key(repo.trades("paper")) == key(reference.trades), why
+    assert repo.profiles()[1]["NVDA"].days == len(store.days()), "the Stocks screen shows the same"

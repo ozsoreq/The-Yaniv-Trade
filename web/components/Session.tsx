@@ -17,6 +17,8 @@ const limitsOf = (trades?: number) => [
   "Every order is checked for size, price and age before it is sent.",
 ];
 
+const PROBLEM = /profile|stale|waiting for prices|database|weights/;
+
 /** The Mock screen (pretend money) or the Live screen (real money). The engine runs one of the two at a time. */
 export function Session({ mode }: { mode: Mode }) {
   const { status } = useStatus();
@@ -27,6 +29,8 @@ export function Session({ mode }: { mode: Mode }) {
   const about = mode === "live" ? "Real money, on live prices." : late ? `Pretend money, on real prices that are ${late} minutes late.` : "Pretend money, on live prices.";
   if (status.mode !== mode) return <Off mode={mode} title={title} about={about} />;
   const v = live.view;
+  const whys = v ? Object.values(v.stocks).map((t) => t.why) : [];
+  const stuck = v && !v.halted && !v.killed && whys.length > 1 && whys[0] && whys.every((w) => w === whys[0]) ? whys[0] : null;
   const symbols = v ? Object.keys(v.stocks) : stocks?.map((s) => s.symbol) ?? [];
   const always = limitsOf(status.trades_limit);
   const limits = status.live_cap && mode === "live" ? [...always, `Positions are limited to ${usd(status.live_cap.usd, 0)} each for now.`] : always;
@@ -39,6 +43,7 @@ export function Session({ mode }: { mode: Mode }) {
       {v && v.feed_silent_s >= 2 && <Notice kind="bad">{status.feed.delayed ? "Prices are arriving late, so they are not used." : `No prices for ${v.feed_silent_s} seconds.`} No new trades until they return.</Notice>}
       {late > 0 && status.feed.error && <Notice kind="bad">{status.feed.error}</Notice>}
       {late > 0 && status.running && status.speed.behind_s > 60 && <Notice>Mock is catching up with today: {Math.ceil(status.speed.behind_s / 60)} minutes to go. Every trade is still decided only on what was known at that moment.</Notice>}
+      {stuck && <Notice kind={PROBLEM.test(stuck) ? "bad" : undefined}>No stock can be bought right now: {stuck}.</Notice>}
       {!late && status.running && status.speed.behind_s > 2 && <Notice kind="warn">The engine is {status.speed.behind_s} seconds behind the market.</Notice>}
       {!v && (
         <section className="panel hero"><span className="orb"><Icon name={status.running ? "live" : "moon"} size={20} /></span><div>

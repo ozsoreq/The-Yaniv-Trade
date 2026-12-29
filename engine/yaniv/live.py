@@ -28,7 +28,7 @@ from .feed.delayed import DELAY_S, DelayedFeed
 from .feed.dxlink import DxLinkFeed
 from .history import History
 from .market.events import session_blocks
-from .market.profiles import Profile
+from .market.profiles import MIN_DAYS, Profile
 from .model import Sec
 from .modes import NAMES, Modes
 from .modes import in_words as modes_in_words
@@ -306,7 +306,7 @@ class LiveEngine:
         iv, instructions = self.repo.instructions()
         rules = resolve_all(settings, instructions)
         weights, _ = self.repo.active_weights()
-        _, profiles = self.repo.profiles()
+        profiles = self._profiles(s.day)
         cap = None
         if self.mode == "live":
             cap = (self.repo.get("live_cap") or {"usd": gates.SMALL_LIVE_USD})["usd"]
@@ -315,6 +315,23 @@ class LiveEngine:
         return Trader(session=s, broker=broker, rules=rules, profiles=profiles, weights=weights, fees=FeeTable(self.repo.fees()),
                       blocks=session_blocks(rules, self.repo.events(s.day, s.day), s.day), mode=self.mode, versions=(sv, iv),
                       position_cap_usd=cap, emit=self._emit)
+
+    def _profiles(self, day: date) -> dict[str, Profile]:
+        """What is normal for each stock, from all days that are stored now, as in a test. The saved ones can be from the
+        evening before, when fewer days were there. They are only used when the prices themselves are gone."""
+        _, saved = self.repo.profiles()
+        days = [d for d in self.store.days() if d < day]
+        if len(days) < MIN_DAYS and any(p.usable for p in saved.values()):
+            return saved
+        if not days:
+            return saved
+        fresh = self.store.profiles_before(day, days)
+        if any(s not in saved or saved[s].days != p.days for s, p in fresh.items()):
+            try:
+                self._refresh_profiles()  # for the Stocks screen
+            except Exception:
+                log.exception("the saved profiles could not be refreshed")
+        return fresh
 
     async def _warm_up(self, trader: Trader, s: Session) -> None:
         """After a restart during the day, read today's bars back so signals are ready at once."""
