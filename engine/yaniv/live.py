@@ -20,6 +20,7 @@ from .broker.sim import SimBroker
 from .broker.tastytrade import TastyBroker, TastyClient
 from .capabilities import resolve_all, stop_loss_off, validate
 from .clock import Session, is_trading_day, next_trading_day, ny_datetime, ny_today, session
+from .coach import Coach, in_words
 from .config import Config
 from .costs import FeeTable
 from .feed.alpaca import AlpacaHistory
@@ -79,6 +80,7 @@ class LiveEngine:
         self.recorder = Recorder(repo)
         self.runs = RunManager(repo, store, publish)
         self.history = History(cfg, store, self._refresh_profiles)
+        self.coach = Coach(repo, store, self._coach_done)
         self.tasty = TastyClient(cfg.tasty_secret, cfg.tasty_refresh) if cfg.has_broker else None
         # Without a broker, Mock runs on Alpaca's free prices, and then the engine's clock is as late as they are
         self.delay_s = 0 if feed_factory or self.tasty or not cfg.has_alpaca else DELAY_S
@@ -136,10 +138,11 @@ class LiveEngine:
                     if s.open_ts - EARLY_S <= now < s.close_ts and self._can_run():
                         self.problem = None
                         await self.history.pause()
+                        await self.coach.pause()
                         await self._session(s)
                         continue
                 await self._jobs(today, now)
-                await self.history.keep_up(today)
+                await self._background(today)
                 self._maybe_stop(now)
             except asyncio.CancelledError:
                 raise
@@ -486,8 +489,8 @@ class LiveEngine:
         self._say("day_end", f"The day is over: {sum(t['net'] for t in real):+,.2f} dollars after costs in {len(real)} trades.")
 
     async def _jobs(self, today: date, now: float) -> None:
-        """Run whatever has not been done yet: after each close, and on Saturdays."""
-        from .jobs import after_close, saturday
+        """Run whatever has not been done yet after each close."""
+        from .jobs import after_close
 
         last = today if is_trading_day(today) and now > session(today).close_ts + 1200 else None
         if last is None:
@@ -500,23 +503,34 @@ class LiveEngine:
             return
         if await asyncio.to_thread(self.repo.get, "jobs_after_close") != last.isoformat():
             await self.history.pause()
+            await self.coach.pause()
             self.job = "Daily refresh"
             try:
                 await after_close(self, last)
             finally:
                 await asyncio.to_thread(self.repo.set, "jobs_after_close", last.isoformat())
                 self.job = None
-        if today.weekday() != 5:
+
+    async def _background(self, today: date) -> None:
+        """Past prices and the coach share a small server, so only one of them works at a time: first the last
+        months of prices, then the coach, and with the time that is left the older days."""
+        if self.coach.active:
+            if await asyncio.to_thread(self.coach.outdated):
+                await self.coach.pause()
             return
-        (_, settings), done = await asyncio.to_thread(lambda: (self.repo.settings(), self.repo.get("jobs_saturday")))
-        if settings["all"]["weekly_retune"]["enabled"] and done != today.isoformat():
+        if self.history.active and not self.history.older:
+            return
+        await self.history.keep_up(today)
+        if self.history.active and not self.history.older:
+            return
+        if await self.coach.due():
             await self.history.pause()
-            self.job = "Weekly re-tuning"
-            try:
-                await saturday(self, int(settings["all"]["weekly_retune"]["train_days"]))
-            finally:
-                await asyncio.to_thread(self.repo.set, "jobs_saturday", today.isoformat())
-                self.job = None
+            self.coach.start()
+        else:
+            await self.history.keep_up(today, older=True)
+
+    def _coach_done(self, result: dict[str, Any], version: int) -> None:
+        self._say("coach", in_words(result), alert=result["better"])
 
     def _refresh_profiles(self) -> None:
         from .jobs import refresh_profiles
@@ -525,7 +539,7 @@ class LiveEngine:
 
     def _maybe_stop(self, now: float) -> None:
         """On a server that bills by the hour, stop when there is nothing to do."""
-        if self.viewers() or self.runs.busy() or self.job or self.history.active:
+        if self.viewers() or self.runs.busy() or self.job or self.history.active or self.coach.active:
             self.last_used = time.monotonic()
         today = ny_datetime(now).date()
         s = session(today) if is_trading_day(today) else None
@@ -722,7 +736,7 @@ class LiveEngine:
             "feed": {"connected": bool(self.feed and self.feed.connected), "delayed": bool(self.feed and self.feed.delayed),
                      "error": self.feed.error if self.feed else None},
             "connections": self.cfg.connections(), "db_ok": db_ok, "records_waiting": self.recorder.waiting,
-            "speed": {"slowest_ms": round(self.slowest_ms, 1), "behind_s": self.behind},
+            "speed": {"slowest_ms": round(self.slowest_ms, 1), "behind_s": self.behind}, "coach_waiting": self.coach.waiting,
             **self._known,
         }
 
@@ -760,6 +774,7 @@ class LiveEngine:
 
     async def close(self) -> None:
         await self.history.pause()
+        await self.coach.pause()
         await self.runs.stop_all()
         if self.day and self.buffer:
             await asyncio.to_thread(self._checkpoint, self.day)

@@ -26,6 +26,7 @@ const PATHS: Record<string, ReactNode> = {
   calendar: <path d="M2.5 4.5h11v9h-11zM2.5 7.5h11M5.5 2.5v3M10.5 2.5v3" />,
   back: <path d="M9.5 3.5L5 8l4.5 4.5" />,
   down: <path d="M4 6.5l4 4 4-4" />,
+  coach: <path d="M1.5 6L8 3l6.500 3L8 9zM4.500 7.500v3.500c1 1 2.200 1.500 3.500 1.500s2.500-.5 3.500-1.500V7.500M14.500 6v4" />,
   test: <path d="M6 2v4L2.8 12.2A1.2 1.2 0 003.9 14h8.2a1.2 1.2 0 001.1-1.8L10 6V2M5 2h6M4.6 10h6.8" />,
 };
 export const Icon = ({ name, color = "currentColor", size = 16 }: { name: string; color?: string; size?: number }) => (

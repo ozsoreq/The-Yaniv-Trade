@@ -130,8 +130,8 @@ CAPABILITIES: tuple[Capability, ...] = (
         "Trades with more than the account holds. Multiplies gains and losses.",
         (Param("multiple", "Total exposure up to", N, 1.0, "× the account", 1, 2, 0.1),),
         "The always-on limits allow three positions of 25% each, so total exposure never passes 75% of the account and this has no effect today."),
-    Capability("weekly_retune", SIZE, "Weekly re-tuning", True,
-        "Refits signal weights on fresh data and asks for approval before using them.",
+    Capability("weekly_retune", SIZE, "Automatic coach", True,
+        "Tests other settings and signal weights on past days every week, and asks for approval before using them.",
         (Param("train_days", "Learn from the last", N, 120, "trading days", 40, 500, 10),)),
     Capability("phone_alerts", SIZE, "Phone alerts", True,
         "Sends a message on trades, limits reached and failures.",
@@ -172,7 +172,7 @@ def settings_hash(*docs: Any) -> str:
 
 
 def trading_id(settings: dict, instructions: dict) -> str:
-    """Two setups with the same ID make the same decisions. Notes, alerts and re-tuning do not count."""
+    """Two setups with the same ID make the same decisions. Notes, alerts and the coach do not count."""
     rules = resolve_all(settings, instructions)
     return settings_hash({s: {"active": r.active, "rules": r.extra, **{k: v for k, v in r.caps.items() if k not in ("phone_alerts", "weekly_retune")}}
                           for s, r in rules.items()})

@@ -94,6 +94,8 @@ weights = _versioned(
     Column("trained_from", Date), Column("trained_to", Date), Column("metrics", JSON),
 )
 
+coach_reports = _versioned("coach_reports", Column("status", String(12), nullable=False))  # proposed | approved | rejected | replaced | nothing
+
 market_calendar = Table(
     "market_calendar", meta,
     Column("id", Integer, primary_key=True), Column("kind", String(24), nullable=False), Column("symbol", String(8)),

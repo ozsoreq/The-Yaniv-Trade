@@ -116,7 +116,7 @@ def differences(repo: Repo) -> list[str]:
         return ["the tested setup was not recorded"]
     old, new = repo.version(db.capabilities, tested["settings_version"]), repo.settings()[1]
     out = [f"{c['capability']}{' for ' + c['stock'] if c['stock'] else ''}, {c['setting'].lower()}: tested {c['from']}, now {c['to']}"
-           for c in diff_settings(old, new) if c["capability"] not in ("Phone alerts", "Weekly re-tuning")]
+           for c in diff_settings(old, new) if c["capability"] not in ("Phone alerts", "Automatic coach")]
     was, now = repo.version(db.stock_instructions, tested["instructions_version"]), repo.instructions()[1]
     out += [f"{s} is switched {'on' if now[s]['active'] else 'off'}" for s in now if now[s]["active"] != was[s]["active"]]
     out += [f"the trading rules of {s}" for s in now if now[s].get("rules") != was[s].get("rules")]

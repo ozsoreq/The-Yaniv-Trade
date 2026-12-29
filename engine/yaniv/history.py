@@ -28,9 +28,11 @@ from .universe import ALL_SYMBOLS
 
 log = logging.getLogger(__name__)
 KEEP_DAYS = 85  # the weekly re-tuning needs 60; five more teach the engine what is normal
+OLDER_DAYS = 500  # about two years, which the coach learns more from and gate 1 needs
 ENOUGH_DAYS = 25  # a month to replay. With a small disk it stays at this
 RETRY_S = 900
 FREE_BYTES = 300 * 1024 * 1024  # leave this much of the disk alone
+FREE_BYTES_OLDER = 600 * 1024 * 1024  # and this much when it is only about older days
 
 
 class History:
@@ -43,43 +45,46 @@ class History:
         self._task: asyncio.Task | None = None
         self._proc: asyncio.subprocess.Process | None = None
         self._not_before = 0.0
-        self._finished: date | None = None  # asked for everything up to this day; days that Alpaca lacks are not asked for again
+        self.older = False  # what is being loaded are the days before the last KEEP_DAYS
+        self._finished: dict[int, date] = {}  # how many days were asked for everything up to this day; days that Alpaca lacks are not asked for again
 
     @property
     def active(self) -> bool:
         return self._task is not None and not self._task.done()
 
-    def wanted(self, today: date) -> list[date]:
+    def wanted(self, today: date, n: int = KEEP_DAYS) -> list[date]:
         """The newest trading days, newest first."""
         out = [previous_trading_day(today)]
-        while len(out) < KEEP_DAYS:
+        while len(out) < n:
             out.append(previous_trading_day(out[-1]))
         return out
 
-    def missing(self, today: date) -> list[date]:
+    def missing(self, today: date, n: int = KEEP_DAYS) -> list[date]:
         have = set(self.store.days())
-        return [d for d in self.wanted(today) if d not in have]
+        return [d for d in self.wanted(today, n) if d not in have]
 
     def view(self) -> dict[str, Any]:
         """For the Test screen."""
         days = self.store.days()
-        return {"on": self.cfg.has_alpaca and not self._made_up(days), "loading": self.active, "error": self.error, "stored": len(days),
+        return {"on": self.cfg.has_alpaca and not self._made_up(days), "loading": self.active, "older": self.active and self.older, "older_wanted": OLDER_DAYS, "error": self.error, "stored": len(days),
                 "wanted": KEEP_DAYS, "first_replay": MIN_DAYS + 1, "minutes_left": self.minutes_left if self.active else None,
                 "held_by": self.held_by if self.active else None}
 
     def _made_up(self, days: list[date]) -> bool:
         return bool(days) and self.store.source(days[-1]) == "synthetic"
 
-    async def keep_up(self, today: date) -> None:
+    async def keep_up(self, today: date, older: bool = False) -> None:
         """Start the download if days are missing. Called again and again; it returns at once."""
-        if not self.cfg.has_alpaca or self.active or self._finished == today or time.monotonic() < self._not_before:
+        n = OLDER_DAYS if older else KEEP_DAYS
+        if not self.cfg.has_alpaca or self.active or self._finished.get(n) == today or time.monotonic() < self._not_before:
             return
         if self._made_up(await asyncio.to_thread(self.store.days)):
             return
-        if todo := await asyncio.to_thread(self.missing, today):
+        if todo := await asyncio.to_thread(self.missing, today, n):
+            self.older = older
             self._task = asyncio.create_task(self._run(today, todo))
         else:
-            self._finished = today
+            self._finished[n] = today
 
     async def pause(self) -> None:
         if self._task:
@@ -100,7 +105,8 @@ class History:
                     self.error, self.minutes_left, self.held_by = None, max(1, round(said["left"] / 60)), said.get("held_by")
             await p.wait()
             if said.get("done"):
-                self.error, self._finished = None, today
+                self.error = None
+                self._finished[OLDER_DAYS if self.older else KEEP_DAYS] = today
                 await asyncio.to_thread(self.on_done)
             else:
                 self._failed(said.get("error") or "The download stopped unexpectedly.")
@@ -134,8 +140,9 @@ async def fetch(alpaca: AlpacaHistory, store: BarStore, today: date, days: list[
 
     try:
         for d in days:
-            if shutil.disk_usage(store.root).free < FREE_BYTES:
-                if len(store.days()) >= ENOUGH_DAYS:
+            stored = len(store.days())
+            if shutil.disk_usage(store.root).free < (FREE_BYTES_OLDER if stored >= KEEP_DAYS else FREE_BYTES):
+                if stored >= ENOUGH_DAYS:
                     break
                 return say(error="The engine's disk is almost full, so no more days were loaded.")
             before += await alpaca.download(store, [d], today=today, keep_raw=False, on_done=show)

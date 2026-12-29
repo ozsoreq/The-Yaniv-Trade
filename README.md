@@ -46,7 +46,19 @@ Gate 2 also needs past Fed, inflation, jobs and earnings dates for the days it t
 
 Every limit used by the gates is in `engine/yaniv/thresholds.py`, with its reason.
 
-With Alpaca keys set, the engine loads the newest 85 trading days by itself, newest first, and keeps them up to date. Unfinished days are saved as they load, so a stop loses less than a minute of work. That is enough for replays and for the Saturday re-tuning, which needs 60 days.
+With Alpaca keys set, the engine loads the newest 85 trading days by itself, newest first, and keeps them up to date. Unfinished days are saved as they load, so a stop loses less than a minute of work. After that it goes on with older days in the background, up to about two years or until the disk is almost full.
+
+### The coach
+
+With 65 days stored, the coach starts by itself and repeats when 5 newer days are in. It runs while Mock and Live are not trading, saves after every day it replays, and keeps the server awake until it is done.
+
+1. **Learn.** It leaves the newest 20 days alone. On the older ones it fits signal weights, always judging a day with weights that were not fitted on it. Then it tries up to 16 other values for the stop loss, profit target, time limit and entry strictness. All stocks move together. A stock gets its own value only after 20 trades and with a score of 3 on its own days.
+2. **Check.** Exactly one candidate is replayed on the 20 newest days, next to your current setup.
+3. **Decide.** It proposes the candidate only if it made money there after costs, in at least 20 trades, and beat the current setup with a score of 2.
+4. **Ask.** The Coach screen shows the result either way. Nothing changes until you approve it, and never while live trading is on.
+
+It never touches position size, the daily loss limit, the kill switch or the gates. Approved settings were chosen with those newest days, so gate 2 does not accept them as unseen days any more. The thresholds are in `thresholds.py`. The "Automatic coach" checkbox under Capabilities turns it off.
+
 
 Without a tastytrade account, Mock runs on Alpaca's free prices, 17 minutes late. When the engine starts in the middle of a day, it catches up from the open or from where it stopped. The mock trial and live trading need real-time prices and refuse the late ones.
 
@@ -66,7 +78,7 @@ Run from `engine/` as `.venv/bin/yaniv <command>`.
 | `refresh` | Updates calendar, company results, exchange rates and stock profiles |
 | `backtest` | Long test that always learns on earlier days and trades later ones |
 | `gate 1\|2\|3\|5` | Checks a gate and records the answer |
-| `retune` | Refits the signal weights now instead of on Saturday |
+| `retune` | Refits the signal weights now, without the coach |
 | `broker-check --sandbox` | Signs in to tastytrade's practice system, and places and cancels one order |
 
 ## Put it online

@@ -29,6 +29,12 @@ MATCH_PROFIT_PCT = 0.25  # largest difference in profit on the matched trades, i
 SMALL_LIVE_USD = 750.0
 MAX_COST_RATIO = 1.25
 
-# -- Weekly re-tuning
+# -- Weekly re-tuning, from the command line and in the coach
 RETUNE_T = 1.5  # new weights must win day by day, not through one good day
 RETUNE_TRADES = 20
+
+# -- The coach
+COACH_T = 2.0  # on unseen days, like gate 2. The coach looks every week, so it needs more than one good week of luck
+COACH_SHARED_T = 1.0  # only decides what is tried next; the unseen days decide what is proposed
+COACH_OWN_T = 3.0  # about 160 comparisons of single stocks are made in one run. At 2, several would win by luck
+COACH_OWN_TRADES = 20

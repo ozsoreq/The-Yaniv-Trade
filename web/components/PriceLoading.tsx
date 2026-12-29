@@ -14,6 +14,7 @@ export function unlocks(h: PriceHistory) {
 export function PriceLoading({ h }: { h: PriceHistory }) {
   if (!h.on || (!h.loading && !h.error)) return null;
   if (!h.loading) return <Notice kind="warn">{h.error}</Notice>;
+  if (h.older) return <p className="small muted" role="status">Loading older days in the background, for the coach: {h.stored} are in. It goes on for up to two years of prices, or until the engine’s disk is almost full.</p>;
   const days = Math.min(h.stored, h.wanted);
   return (
     <section className="panel" role="status">

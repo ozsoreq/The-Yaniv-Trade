@@ -113,4 +113,4 @@ async def test_the_real_process_starts(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     h = History(keys(tmp_path), BarStore(tmp_path), lambda: None)
     await h._run(TODAY, [])
-    assert h.error is None and h._finished == TODAY
+    assert h.error is None and h._finished == {KEEP_DAYS: TODAY}

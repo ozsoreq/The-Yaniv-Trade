@@ -1,4 +1,4 @@
-"""Weekly re-tuning: refit the signal weights and propose them only if they win on unseen days."""
+"""`yaniv retune`: refit the signal weights and propose them only if they win on unseen days."""
 
 from __future__ import annotations
 

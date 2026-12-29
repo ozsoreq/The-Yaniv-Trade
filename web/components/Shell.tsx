@@ -28,7 +28,7 @@ export function useTestBar(b: TestBar | null) {
   useEffect(() => () => set(null), [set]);
 }
 
-const NAV = [["/test", "Test", "test"], ["/mock", "Mock", "live"], ["/live", "Live", "money"], ["/results", "Results", "chart"], ["/stocks", "Stocks", "stocks"], ["/capabilities", "Capabilities", "caps"], ["/control", "Control", "control"]] as const;
+const NAV = [["/test", "Test", "test"], ["/mock", "Mock", "live"], ["/live", "Live", "money"], ["/results", "Results", "chart"], ["/coach", "Coach", "coach"], ["/stocks", "Stocks", "stocks"], ["/capabilities", "Capabilities", "caps"], ["/control", "Control", "control"]] as const;
 
 const THEMES = [["", "auto", "Same as this device"], ["light", "sun", "Light"], ["dark", "moon", "Dark"]] as const;
 /** Dark unless another choice was made in this browser: light, or whatever the device uses. */
@@ -51,7 +51,7 @@ function Side({ theme, status }: { theme: Theme; status: Status | null }) {
     <aside className="side">
       <Link href="/" className="brand"><Logo /><span>Yaniv Trade</span></Link>
       <nav className="nav" aria-label="Screens">{NAV.map(([href, text, icon]) => (
-        <Link key={href} href={href} aria-current={path.startsWith(href) ? "page" : undefined}><Icon name={icon} size={18} /><span>{text}</span>{href === running && <i className="pulse" title="Running now" />}</Link>
+        <Link key={href} href={href} aria-current={path.startsWith(href) ? "page" : undefined}><Icon name={icon} size={18} />{text === "Capabilities" ? <><span className="wide-only">{text}</span><span className="phone-only">Settings</span></> : <span>{text}</span>}{href === "/coach" && status?.coach_waiting && <i className="pulse" title="A suggestion waits for you" />}{href === running && <i className="pulse" title="Running now" />}</Link>
       ))}</nav>
       <ThemeSwitch theme={theme} />
     </aside>

@@ -567,6 +567,25 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
             engine.apply_settings()
             return {"ok": True}
 
+    # -- the coach ---------------------------------------------------------------------------------------------------------
+
+    @app.get("/coach")
+    def get_coach(_: Who = me) -> dict:
+        return {**engine.coach.view(), "reports": engine.coach.reports()}
+
+    @app.post("/coach/{version}/{decision}")
+    def decide_coach(version: RowId, decision: Literal["approve", "reject"], who: Who = me) -> dict:
+        with changing:
+            engine.check_unlocked()
+            if decision == "approve" and engine.mode == "live":
+                raise EngineError("Switch to mock first. New settings are tried with pretend money before they trade real money.")
+            try:
+                engine.coach.decide(version, decision == "approve", who, engine.check_settings)
+            except ValueError as e:
+                raise EngineError(str(e)) from None
+            engine.apply_settings()
+            return {"ok": True}
+
     # -- test tab ----------------------------------------------------------------------------------------------------------
 
     @app.get("/tests/options")

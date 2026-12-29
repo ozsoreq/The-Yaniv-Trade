@@ -36,7 +36,7 @@ export type Run = {
 export type RunRow = { id: string; kind: string; status: string; label: string; source: string; created_at: string; days: string[]; error: string | null; summary: Summary | null; variants: { label: string; summary: Summary }[] };
 export type DrillInfo = { key: string; label: string; expects: string };
 /** Past prices that the engine loads by itself. An engine from before this existed does not send it. */
-export type PriceHistory = { on: boolean; loading: boolean; error: string | null; stored: number; wanted: number; first_replay: number; minutes_left: number | null; held_by?: "alpaca" | "server" | null };
+export type PriceHistory = { on: boolean; loading: boolean; error: string | null; stored: number; wanted: number; first_replay: number; minutes_left: number | null; held_by?: "alpaca" | "server" | null; older?: boolean; older_wanted?: number };
 export type TestOptions = { history?: PriceHistory; days: string[]; sources: Record<string, string>; drills: DrillInfo[]; live_prices: boolean; drill_state: Record<string, { passed: boolean; text: string }> };
 
 export type Slice = { key: string; trades: number; net: number; cost: number; win_rate: number };
@@ -47,7 +47,7 @@ export type Results = { days: Day[]; trades: Trade[]; count: number; net: number
 export type Status = {
   mode: Mode; /** How late the prices are, in seconds. 0 with a broker. */ delay_s?: number; running: boolean; why_not: string | null; job: string | null; next_open: number; next_close: number; early_close: boolean; now: number; killed: boolean;
   trial: { active?: boolean; start?: string } | null; feed: { connected: boolean; delayed: boolean; error: string | null }; connections: Record<string, boolean>;
-  db_ok: boolean; records_waiting: number; speed: { slowest_ms: number; behind_s: number }; weights: { version: number; kind: string } | null; live_cap: { usd: number; since: string } | null;
+  db_ok: boolean; coach_waiting?: boolean; records_waiting: number; speed: { slowest_ms: number; behind_s: number }; weights: { version: number; kind: string } | null; live_cap: { usd: number; since: string } | null;
   stop_loss_off: string[]; not_as_tested: string[]; today: Day | null; version: string;
 };
 export type Report = { id: number; symbol: string; day: string; end_day: string | null; time: string | null; confirmed: boolean; eps_expected: number | null; eps_actual: number | null; reaction_pct: number | null; source: string };

@@ -1,4 +1,4 @@
-"""Work done after the market closes, and on Saturdays. A failed step is reported and the rest go on."""
+"""Work done after the market closes. A failed step is reported and the rest go on."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ import numpy as np
 from .clock import next_trading_day, previous_trading_day
 from .feed.alpaca import AlpacaHistory, completeness, flow_strength
 from .market.profiles import MAX_DAYS
-from .retune import retune
 from .sources import calendars, fx
 from .sources.sec import SOURCE, Sec
 from .store.files import BarStore
@@ -25,7 +24,6 @@ if TYPE_CHECKING:
     from .live import LiveEngine
 
 log = logging.getLogger(__name__)
-RETUNE_DAYS = 60
 LOW_COVERAGE = 0.95
 FLOW_RANGE = (0.8, 1.25)  # outside this, live signals are clearly weaker or stronger than the tested ones
 
@@ -49,18 +47,6 @@ async def after_close(e: LiveEngine, day: date) -> None:
             log.warning("%s failed: %s", name, err)
             why = str(err) if isinstance(err, ValueError) else type(err).__name__
             e._say("job_failed", f"{name} did not finish: {why}. It is tried again tomorrow.")
-
-
-async def saturday(e: LiveEngine, train_days: int) -> None:
-    if len(e.store.days()) < RETUNE_DAYS:
-        return
-    try:
-        # One worker process, so the small server is not overloaded
-        r = await asyncio.to_thread(retune, e.repo, e.store, train_days=train_days, parallel=1)
-        e._say("retune", f"Weekly re-tuning: {r['note']} " + ("Waiting for your approval." if r["better"] else "The current weights stay."), alert=r["better"])
-    except Exception as err:
-        log.exception("re-tuning failed")
-        e._say("job_failed", f"Weekly re-tuning did not finish: {err}", alert=True)
 
 
 async def fetch_day(e: LiveEngine, day: date) -> None:

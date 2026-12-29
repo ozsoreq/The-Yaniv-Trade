@@ -1,0 +1,107 @@
+"use client";
+
+import Link from "next/link";
+import type { ReactNode } from "react";
+import { useStatus } from "@/components/Shell";
+import { Failed, Head, Loading, Notice, Progress } from "@/components/ui";
+import { api } from "@/lib/api";
+import { count, day, num, signed } from "@/lib/format";
+import { useAction, useData } from "@/lib/hooks";
+import type { Change } from "@/lib/types";
+
+type Tally = { trades: number; net: number; gross: number; cost: number; win_rate: number | null };
+type Pair = { current: Tally; new: Tally };
+type Span = { from: string; to: string; days: number };
+type Report = {
+  version: number; status: "proposed" | "approved" | "rejected" | "replaced" | "nothing"; created_at: string; learn: Span; check: Span; tried: number; source: string;
+  own: Record<string, string[]>; new_weights: boolean; changes: Change[]; learned: Pair; checked: Pair | null; score: number | null; better: boolean; why: string | null;
+  stocks: Record<string, { learned: Pair; checked: Pair }>;
+};
+type Waits = { off?: boolean; stored?: number; needs?: number; new_days?: number; needs_new?: number };
+type Coach = { running: boolean; error: string | null; waits_for: Waits | null; step?: string; done?: number; total?: number; minutes_left?: number; reports: Report[] };
+
+const STATUS = { proposed: "Waits for you", approved: "Approved", rejected: "Rejected", replaced: "Replaced by a newer run", nothing: "No change" };
+const time = (m: number) => (m < 90 ? count(m, "minute") : `${num(m / 60, 1)} hours`);
+
+export default function CoachScreen() {
+  const { data, error, reload } = useData<Coach>("/coach", 10_000);
+  const { reload: status } = useStatus();
+  if (!data && error === "Not Found") return <><Head title="Coach">It tests other settings on past days by itself.</Head><Notice kind="warn">The engine still runs an older version without the coach. In Fly, open the app and choose “Deploy now”.</Notice></>;
+  if (!data) return <Loading error={error} />;
+  const [last, ...older] = data.reports;
+  return (
+    <>
+      <Head title="Coach">It tests other settings on past days by itself, and suggests a change only when that clearly worked better. Nothing changes until you approve it.</Head>
+      <Now c={data} />
+      {last && <Latest key={last.version} r={last} done={async () => { await Promise.all([reload(), status()]); }} />}
+      {older.length > 0 && <section className="panel"><h2>Earlier runs</h2><div className="scroll"><table className="fold">
+        <thead><tr><th>Run</th><th>Result</th><th>Tested on</th><th className="n">Your settings</th><th className="n">Coach’s settings</th></tr></thead>
+        <tbody>{older.map((r) => <tr key={r.version}><td className="nowrap">{r.version}</td><td data-k="Result">{STATUS[r.status]}</td>
+          <td className="nowrap" data-k="Tested on">{day(r.check.from, false)} to {day(r.check.to)}</td>
+          <td className="n" data-k="Your settings">{r.checked ? signed(r.checked.current.net) : "–"}</td><td className="n" data-k="Coach’s settings">{r.checked ? signed(r.checked.new.net) : "–"}</td></tr>)}</tbody></table></div></section>}
+      <section className="panel"><h2>What it may change</h2>
+        <p>The stop loss, the profit target, the time limit, how strict it is about entering, and how strongly each signal counts for each stock.</p>
+        <p className="muted">It never touches how much money goes into a trade, the daily loss limit, the kill switch or the checks before real money.</p></section>
+    </>
+  );
+}
+
+function Now({ c }: { c: Coach }) {
+  if (c.running) {
+    const known = !!c.total;
+    return (
+      <section className="panel" role="status"><div className="panel-head"><h2>Working on it</h2>{known && <span className="tag">{Math.floor((c.done! / c.total!) * 100)}%</span>}</div>
+        {known && <Progress label="Coach progress" done={c.done! / c.total!} />}
+        <p className="muted">{c.step ?? "Getting ready"}.{c.minutes_left ? ` About ${time(c.minutes_left)} to go.` : ""} You can close this page. It pauses while Mock or Live is trading, and goes on where it stopped.</p>
+      </section>
+    );
+  }
+  if (c.error) return <Notice kind="warn">{c.error}</Notice>;
+  const w = c.waits_for;
+  if (w?.off) return <Notice>The coach is off. Turn on “Automatic coach” under <Link href="/capabilities">Capabilities</Link>.</Notice>;
+  if (w?.needs) return (
+    <section className="panel"><div className="panel-head"><h2>Waiting for past prices</h2><span className="tag">{w.stored} of {w.needs} days</span></div>
+      <Progress label="Days the coach needs" done={Math.min(1, w.stored! / w.needs)} />
+      <p className="muted">The coach starts by itself when {w.needs} days are in: 5 to learn what is normal, 40 or more to try settings on, and the newest 20 to check the result.</p></section>
+  );
+  if (w?.needs_new) return <Notice>The next run starts when {w.needs_new} newer trading days are in. There {w.new_days === 1 ? "is" : "are"} {w.new_days} now. Testing the same days again would only find luck.</Notice>;
+  return <Notice>The next run starts in a moment, when nothing else is busy.</Notice>;
+}
+
+function Latest({ r, done }: { r: Report; done: () => Promise<void> }) {
+  const { status } = useStatus();
+  const act = useAction();
+  const decide = (d: "approve" | "reject") => act.run(async () => { await api.post(`/coach/${r.version}/${d}`); await done(); });
+  const live = status?.mode === "live";
+  return (
+    <>
+      <section className="panel"><div className="panel-head"><h2>{r.better ? "The coach found something better" : "No change"}</h2><span className={`tag ${r.status === "proposed" || r.status === "approved" ? "good" : ""}`}>{STATUS[r.status]}</span></div>
+        {r.source === "synthetic" && <Notice kind="warn">This run used made-up prices. It says nothing about real trading.</Notice>}
+        <p>{r.better ? `It tried ${count(r.tried, "setup")}. The best one also made more on ${r.check.days} newer days it had not seen, by more than luck usually explains. Past days are still no promise.`
+          : `It tried ${count(r.tried, "setup")}. ${r.why}`}</p>
+        <div className="scroll"><table className="fold"><thead><tr><th>Result after costs, with $10,000</th><th className="n">Your settings</th><th className="n">Coach’s settings</th></tr></thead><tbody>
+          <Row label={`The ${r.learn.days} days it learned from`} note={`${day(r.learn.from, false)} to ${day(r.learn.to)}`} p={r.learned} />
+          {r.checked && <Row label={<b>The {r.check.days} days it had not seen</b>} note={`${day(r.check.from, false)} to ${day(r.check.to)}`} p={r.checked} />}
+        </tbody></table></div>
+        <Failed text={act.error} />
+        {r.status === "proposed" && <>{live && <Notice kind="warn">Switch to mock on the <Link href="/control">Control screen</Link> to approve this. New settings are tried with pretend money first.</Notice>}
+          <div className="row end"><button className="btn" disabled={act.busy} onClick={() => void decide("reject")}>Reject</button>
+            <button className="btn primary" disabled={act.busy || live} onClick={() => void decide("approve")}>Approve and use in Mock</button></div></>}
+      </section>
+      {(r.changes.length > 0 || r.new_weights) && <section className="panel"><h2>{r.better ? "What would change" : "What it tried last"}</h2>
+        {r.new_weights && <p>New signal weights for each stock, learned from real price moves on those days.</p>}
+        {r.changes.length > 0 && <div className="scroll"><table className="fold"><thead><tr><th>Setting</th><th>Stock</th><th className="n">Now</th><th className="n">Coach</th></tr></thead>
+          <tbody>{r.changes.map((c) => <tr key={`${c.capability}${c.setting}${c.stock}`}><td className="wide">{c.capability}: {c.setting.toLowerCase()}</td><td data-k="Stock">{c.stock ?? "All the others"}</td><td className="n" data-k="Now">{c.from}</td><td className="n" data-k="Coach"><b>{c.to}</b></td></tr>)}</tbody></table></div>}
+      </section>}
+      {r.checked && <section className="panel"><h2>Stock by stock, on the days it had not seen</h2>
+        <div className="scroll"><table className="fold"><thead><tr><th>Stock</th><th className="n">Trades, yours</th><th className="n">Result, yours</th><th className="n">Trades, coach</th><th className="n">Result, coach</th><th>Settings of its own</th></tr></thead>
+          <tbody>{Object.entries(r.stocks).map(([s, x]) => <tr key={s}><td><b>{s}</b></td><td className="n" data-k="Trades, yours">{x.checked.current.trades}</td><td className="n" data-k="Result, yours">{signed(x.checked.current.net)}</td>
+            <td className="n" data-k="Trades, coach">{x.checked.new.trades}</td><td className="n" data-k="Result, coach">{signed(x.checked.new.net)}</td><td className="muted" data-k="Settings of its own">{r.own[s]?.join(", ") ?? "Moves with the others"}</td></tr>)}</tbody></table></div>
+        <p className="tiny">A stock gets settings of its own only when its own trades clearly support it. With few trades, one stock’s result is mostly luck.</p></section>}
+    </>
+  );
+}
+
+const Row = ({ label, note, p }: { label: ReactNode; note: string; p: Pair }) => (
+  <tr><td className="wide">{label}<br /><span className="tiny">{note}</span></td>{(["current", "new"] as const).map((k) => <td key={k} className="n" data-k={k === "new" ? "Coach’s settings" : "Your settings"}><b>{signed(p[k].net)}</b><br /><span className="tiny">{count(p[k].trades, "trade")}</span></td>)}</tr>
+);

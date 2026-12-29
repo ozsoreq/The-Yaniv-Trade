@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useStatus } from "@/components/Shell";
 import { Confirm, Failed, Head, Icon, Loading, Notice, Progress, TypeToConfirm } from "@/components/ui";
@@ -7,7 +8,7 @@ import { CHANGED, api, setToken } from "@/lib/api";
 import { count, day, modeName, num, nyDay, pct, signed, usd } from "@/lib/format";
 import { useAction, useData } from "@/lib/hooks";
 import { checkPasskey, createPasskey, passkeyOptions } from "@/lib/passkey";
-import type { Change, Fees, Mode, Summary, TestOptions } from "@/lib/types";
+import type { Change, Fees, Mode, Summary } from "@/lib/types";
 
 type Gate = { gate: number; title: string; needs: string; passed: boolean; checks: { name: string; ok: boolean; detail: string }[]; at: string | null };
 type Look = { at: string; from: string; to: string; passed: boolean; net: number; trades: number };
@@ -88,15 +89,13 @@ function GateList({ gates, looks, reload }: { gates: Gate[]; looks: Look[]; relo
   );
 }
 
-const RETUNE_DAYS = 60;
 function WeightsPanel() {
   const { data, reload, error } = useData<Weights[]>("/weights");
-  const h = useData<TestOptions>("/tests/options").data?.history;
   const act = useAction();
   if (!data) return <Loading error={error} />;
   const decide = (v: number, d: "approve" | "reject") => void act.run(async () => { await api.post(`/weights/${v}/${d}`); await reload(); });
   return (
-    <section className="panel"><h2>Signal weights</h2><p className="muted">Refitted every Saturday{h && h.stored < RETUNE_DAYS ? <b>, once {RETUNE_DAYS} days of prices are stored. Now there are {h.stored}</b> : ""}. New weights are offered here only if they clearly beat the current ones on 20 days they have not seen, and they start only when you approve them.</p>
+    <section className="panel"><h2>Signal weights</h2><p className="muted">How strongly each signal counts for each stock. The <Link href="/coach">coach</Link> learns them from past prices together with your settings, and they start only when you approve its suggestion.</p>
       {data.find((w) => w.status === "active")?.metrics?.kind === "starting" && <Notice kind="warn">The active weights were set by hand as a starting point. They have not been fitted to real prices, so do not expect them to make money.</Notice>}
       <Failed text={act.error} />
       <div className="scroll"><table className="fold"><thead><tr><th>Version</th><th>Status</th><th>What we know</th><th className="n">Unseen days, current</th><th className="n">Unseen days, new</th><th /></tr></thead>
