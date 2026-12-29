@@ -33,11 +33,17 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
   const cap = (name) => page.locator(".cap", { has: page.locator("label", { hasText: new RegExp(`^${name}$`) }) }).first();
   const save = page.locator('.savebar button:text-is("Save")');
   const main = () => page.locator("main").innerText();
+  /** Choose a day in the first or the last day's calendar. */
+  const pick = async (p, n, day) => {
+    await p.locator(".day-button").nth(n).click();
+    for (let i = 0; i < 24 && !(await p.locator(`[data-day="${day}"]`).count()); i++) await p.click('[aria-label="Earlier month"]');
+    await p.click(`[data-day="${day}"]`);
+  };
   const start = async (day, speed) => {
     await page.goto(web + "/test");
     await page.waitForSelector("text=Start test");
-    await page.locator("input[type=date]").nth(0).fill(day);
-    await page.locator("input[type=date]").nth(1).fill(day);
+    await pick(page, 0, day);
+    await pick(page, 1, day);
     await page.locator(`button:text-is("${speed}")`).click();
     await page.click("text=Start test");
     await page.waitForURL(/test\/\w{12}$/);
@@ -49,10 +55,8 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
   await check("an unknown test explains itself", async () => { await page.goto(web + "/test/000000000000"); await page.waitForSelector(".notice, .empty"); });
 
   // -- a replay --
-  await page.goto(web + "/test");
-  await page.waitForSelector("text=Start test");
-  const last = await page.locator("input[type=date]").first().inputValue();
-  const day = await page.evaluate((d) => { const x = new Date(d + "T12:00Z"); do x.setUTCDate(x.getUTCDate() - 1); while ([0, 6].includes(x.getUTCDay())); return x.toISOString().slice(0, 10); }, last);
+  const options = async () => (await (await Promise.all([page.waitForResponse((r) => r.url().endsWith("/tests/options") && r.request().method() === "GET"), page.goto(web + "/test")]))[0].json());
+  const day = (await options()).days.at(-2);
   await check("a replay starts, pauses and holds still", async () => {
     await start(day, "60×");
     await page.waitForSelector(".tile");
@@ -167,6 +171,26 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
     const log = page.locator(".panel", { has: page.locator('h2:text-is("Change log")') });
     await log.locator("text=/Breakout setup, checkbox: (on → off|off → on)/").first().waitFor();
   });
+  await check("only days with stored prices can be chosen", async () => {
+    const { days } = await options();
+    await page.click('.quick button:has-text("Last 2 weeks")');
+    await page.waitForSelector("text=10 stored trading days chosen");
+    await page.locator(".day-button").nth(0).click();
+    const on = [];
+    for (;;) {
+      on.unshift(...(await page.locator(".days button:not(:disabled)").evaluateAll((x) => x.map((b) => b.dataset.day))));
+      if (await page.locator('[aria-label="Earlier month"]').isDisabled()) break;
+      await page.click('[aria-label="Earlier month"]');
+    }
+    same(on, days);
+    if (!on.length || on.some((d) => [0, 6].includes(new Date(d).getUTCDay()))) throw new Error("a weekend can be chosen");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".calendar", { state: "detached" });
+    await pick(page, 0, on.at(-3)); // the last day may then not come before it
+    await page.locator(".day-button").nth(1).click();
+    if (on.at(-4).slice(0, 7) === on.at(-1).slice(0, 7) && !(await page.locator(`[data-day="${on.at(-4)}"]`).isDisabled())) throw new Error("a last day before the first");
+    await page.keyboard.press("Escape");
+  });
   await check("G2 the list of tests keeps the kill switch and the profit", async () => {
     await page.goto(web + "/test");
     await page.waitForSelector('.bar button:has-text("Kill switch")');
@@ -175,8 +199,8 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
   await check("G3 a comparison shows how its setups differ, and a test can be deleted", async () => {
     await page.goto(web + "/test");
     await page.click("text=Compare two setups");
-    await page.locator("input[type=date]").nth(0).fill(day);
-    await page.locator("input[type=date]").nth(1).fill(day);
+    await pick(page, 0, day);
+    await pick(page, 1, day);
     await page.locator("text=Change checkboxes").nth(1).click();
     await page.locator("dialog[open] .cap", { hasText: "Trailing stop" }).first().locator("input[type=checkbox]").first().click();
     await page.click("dialog[open] >> text=Close");

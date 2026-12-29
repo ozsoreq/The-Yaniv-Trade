@@ -31,6 +31,8 @@ export const day = (d: string, year = true) =>
 const utc = (d: string, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", ...o }).format(new Date(`${d.slice(0, 10)}T00:00:00Z`));
 /** "15 Dec", for chart axes and table cells. */
 export const dayMonth = (d: string) => utc(d, { day: "numeric", month: "short" });
+/** "December 2026" */
+export const monthYear = (d: string) => utc(`${d.slice(0, 7)}-01`, { month: "long", year: "numeric" });
 /** "15 Dec 2026", or "15 to 23 Dec 2026" without repeating the month or the year. */
 export function dayRange(a: string, b: string) {
   const end = utc(b, { day: "numeric", month: "short", year: "numeric" });

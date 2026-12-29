@@ -285,6 +285,23 @@ td.wide { min-width: 260px; }
 .test-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto auto; gap: 14px 20px; }
 .setup { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; }
 .setups { gap: 12px 20px; }
+.quick { gap: 8px; }
+.quick .btn[aria-pressed="true"] { background: var(--accent-wash); border-color: var(--accent); }
+.day-picker { position: relative; }
+.day-button { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 38px; width: 100%; padding: 0 11px; border: 1px solid var(--line-strong); border-radius: var(--control); background: var(--surface); text-align: left; cursor: pointer; transition: border-color .15s; }
+.day-button:hover:not(:disabled) { border-color: var(--ink-3); }
+.day-button:disabled { background: var(--sunken); cursor: default; }
+.day-button svg { color: var(--ink-3); flex: none; }
+.calendar { position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; width: 296px; max-width: calc(100vw - 48px); display: grid; gap: 10px; padding: 14px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface); box-shadow: var(--float); }
+.calendar .icon-button { display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 8px; background: none; cursor: pointer; }
+.calendar .icon-button:hover:not(:disabled) { background: var(--sunken); }
+.calendar .icon-button:disabled { opacity: .25; cursor: default; }
+.days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; }
+.days button { min-height: 36px; padding: 0; border: 0; border-radius: 8px; background: none; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; }
+.days button:hover:not(:disabled) { background: var(--sunken); }
+.days button:disabled { color: var(--ink-3); opacity: .45; font-weight: 400; cursor: default; }
+.days button.in { background: var(--accent-wash); }
+.days button[aria-pressed="true"] { background: var(--ink); color: var(--page); }
 .setups .setup { justify-content: space-between; padding: 10px 14px; border-radius: 10px; background: var(--sunken); }
 .start { display: flex; align-items: center; gap: 12px 18px; }
 .start > div { display: grid; gap: 2px; }
@@ -425,6 +442,8 @@ dialog > div > .row.between { flex-wrap: nowrap; align-items: flex-start; }
   .test-facts { flex-direction: column; }
 }
 @media (max-width: 760px) {
+  .day-picker + .day-picker .calendar { left: auto; right: 0; }
+  .day-button { min-height: 42px; padding: 0 9px; font-size: 14px; white-space: nowrap; }
   :root { --pad: 16px; --bar: 56px; }
   .app { grid-template-columns: minmax(0, 1fr); }
   .page { border-left: 0; }

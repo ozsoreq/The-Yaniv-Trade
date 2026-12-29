@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { CapabilityEditor, changed } from "@/components/CapabilityEditor";
-import { PriceLoading } from "@/components/PriceLoading";
+import { DayPicker } from "@/components/DayPicker";
+import { PriceLoading, unlocks } from "@/components/PriceLoading";
 import { Confirm, Dialog, Failed, Head, Icon, Loading, Progress, Seg } from "@/components/ui";
 import { api } from "@/lib/api";
 import { count, dayRange, isMadeUp, signed, testName, tone } from "@/lib/format";
@@ -14,8 +15,11 @@ import type { Capabilities, RunRow, SettingsDoc, TestOptions } from "@/lib/types
 type Kind = "replay" | "follow" | "compare";
 const SPEEDS: [string, string][] = [["1", "1×"], ["5", "5×"], ["15", "15×"], ["60", "60×"], ["0", "Maximum"]];
 
+/** The newest trading days; five make a week. */
+const QUICK: [number, string][] = [[1, "Newest day"], [5, "Last week"], [10, "Last 2 weeks"], [20, "Last 4 weeks"]];
+
 const noPrices = ({ history: h }: TestOptions) =>
-  h?.loading ? `Real prices are loading. ${h.stored} of the ${h.first_replay} days needed for a first replay are in.`
+  h?.loading ? `Real prices are loading. ${unlocks(h)}`
     : h?.on ? "Not enough stored prices yet. The engine loads them by itself, and this page shows when it starts."
     : "No stored prices yet. Add your Alpaca keys to the engine’s secrets, and it loads real past prices by itself.";
 
@@ -43,6 +47,7 @@ export default function TestPage() {
   if (!o || !caps || !a || !b) return <Loading error={error} />;
   const nA = changed(caps.doc, a, caps.meta, caps.symbols), nB = changed(caps.doc, b, caps.meta, caps.symbols);
   const past = kind !== "follow";
+  const last = o.days.at(-1) ?? "";
   const go = () => start.run(async () => {
     const r = await api.post<{ id: string }>("/tests", {
       kind, ...(past ? { from, to: to || from } : {}), speed: Number(speed), symbols, start_money: Number(money), double_costs: doubled, settings: a,
@@ -61,9 +66,11 @@ export default function TestPage() {
       {o.history && <PriceLoading h={o.history} />}
       <form className="panel" onSubmit={(e) => { e.preventDefault(); if (!why) void go(); }}>
         <Seg label="Kind of test" value={kind} onChange={setKind} options={[["replay", "Replay past days"], ["follow", "Follow today’s market"], ["compare", "Compare two setups"]]} />
+        {past && o.days.length > 1 && <div className="row quick" role="group" aria-label="Quick choice of days">{QUICK.filter(([n]) => n < o.days.length).map(([n, text]) => <button key={n} type="button" className="btn small" aria-pressed={from === o.days.at(-n) && to === last} onClick={() => { setFrom(o.days.at(-n)!); setTo(last); }}>{text}</button>)}
+          <button type="button" className="btn small" aria-pressed={from === o.days[0] && to === last} onClick={() => { setFrom(o.days[0]); setTo(last); }}>All {o.days.length} days</button></div>}
         <div className="test-form">
-          {past && <label className="field"><span>First day</span><input type="date" min={o.days[0]} max={o.days.at(-1)} value={from} onChange={(e) => { setFrom(e.target.value); if (e.target.value > to) setTo(e.target.value); }} /></label>}
-          {past && <label className="field"><span>Last day</span><input type="date" min={from} max={o.days.at(-1)} value={to} onChange={(e) => setTo(e.target.value)} /></label>}
+          {past && <DayPicker label="First day" value={from} days={o.days} range={[from, to]} hint="Only days with stored prices can be chosen." onChange={(d) => { setFrom(d); if (d > to) setTo(d); }} />}
+          {past && <DayPicker label="Last day" value={to} days={o.days.filter((d) => d >= from)} range={[from, to]} hint="Only days with stored prices, from the first day on." onChange={setTo} />}
           <label className="field"><span>Pretend starting money, $</span><input type="number" min={500} max={1000000} step={500} required value={money} onChange={(e) => setMoney(e.target.value)} /></label>
           <div className="field"><span>Trading costs</span><Seg label="Trading costs" value={doubled ? "2" : "1"} onChange={(v) => setDoubled(v === "2")} options={[["1", "Normal"], ["2", "Doubled"]]} /></div>
           {kind === "replay" && <div className="field"><span>Speed</span><Seg label="Speed" value={speed} onChange={setSpeed} options={SPEEDS} /></div>}
