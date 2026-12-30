@@ -7,7 +7,7 @@ from typing import Any
 
 from sqlalchemy import Engine, Table, delete, desc, func, insert, select, update
 
-from ..capabilities import complete, default_settings
+from ..capabilities import complete, default_settings, trading_id
 from ..clock import ny_datetime, ny_today
 from ..costs import DEFAULT_FEES
 from ..market.events import CalendarEvent
@@ -49,11 +49,11 @@ class Repo:
     def seed(self) -> None:
         """Load the design's starting values into an empty database."""
         with self.engine.begin() as c:
-            if not c.execute(select(func.count()).select_from(t.stocks)).scalar():
-                c.execute(insert(t.stocks), [{"symbol": s.symbol, "name": s.name, "group_name": s.group, "cik": s.cik, "active": True}
-                                             for s in STOCKS.values()])
+            before = tuple(s for (s,) in c.execute(select(t.stocks.c.symbol)) if s in STOCKS)
+            if new := [s for s in STOCKS.values() if s.symbol not in before]:
+                c.execute(insert(t.stocks), [{"symbol": s.symbol, "name": s.name, "group_name": s.group, "cik": s.cik, "active": True} for s in new])
                 rows = []
-                for s in STOCKS.values():
+                for s in new:
                     last = int(s.year_ends.split()[1])
                     for k, rev in enumerate(s.revenue_bn):
                         year = last - len(s.revenue_bn) + 1 + k
@@ -62,7 +62,8 @@ class Repo:
                 c.execute(insert(t.stock_fundamentals), rows)
                 c.execute(insert(t.earnings_events), [
                     {"symbol": s.symbol, "day": date.fromisoformat(s.next_report[0]), "end_day": date.fromisoformat(s.next_report[1]),
-                     "confirmed": False, "source": "estimate from past schedules"} for s in STOCKS.values()])
+                     "time": s.report_time or None, "confirmed": bool(s.report_time), "source": s.report_source or "estimate from past schedules"} for s in new])
+            if not before:
                 c.execute(insert(t.market_calendar), CALENDAR)
             if not c.execute(select(func.count()).select_from(t.capabilities)).scalar():
                 c.execute(insert(t.capabilities).values(version=1, doc=default_settings(), note="Starting settings"))
@@ -74,6 +75,21 @@ class Repo:
             if not c.execute(select(func.count()).select_from(t.weights)).scalar():
                 c.execute(insert(t.weights).values(version=1, status="active", doc=Weights.starting(SYMBOLS).table,
                                                    note="Hand-set starting weights, not fitted on data", metrics={"kind": "starting"}))
+        if before and new:
+            self._join(before, tuple(s.symbol for s in new))
+
+    def _join(self, before: tuple[str, ...], new: tuple[str, ...]) -> None:
+        """Give stocks that were added to a running engine their starting settings. The others keep theirs, and so does the risk mode."""
+        old, ins = self.settings()[1], self.instructions()[1]
+        mode = self.get("risk_mode") or {}
+        same = mode.get("trading") == trading_id(old, ins, before)
+        own = default_settings()["stocks"]
+        doc = {**old, "stocks": {**old["stocks"], **{s: own[s] for s in new if s in own}}}
+        self.add_version(t.capabilities, doc, f"{len(new)} stocks added: {', '.join(new)}")
+        self.add_version(t.stock_instructions, ins, f"{len(new)} stocks added: {', '.join(new)}")
+        if same:
+            self.set("risk_mode", {**mode, "trading": trading_id(doc, ins)})
+        self.audit("engine", "stocks added", {"stocks": list(new)})
 
     # -- versioned documents -----------------------------------------------------------------------
 
@@ -102,7 +118,8 @@ class Repo:
         return self.latest(t.capabilities)
 
     def instructions(self) -> tuple[int, dict]:
-        return self.latest(t.stock_instructions)
+        v, doc = self.latest(t.stock_instructions)
+        return v, doc if all(s in doc for s in SYMBOLS) else {**default_instructions(), **doc}
 
     def fees(self) -> dict:
         """The price table that applies today. During a paper trial it is the trial's own."""

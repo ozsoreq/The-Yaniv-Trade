@@ -16,7 +16,7 @@ export default function Stocks() {
   const groups = [...new Set(data.map((s) => s.group))];
   return (
     <>
-      <Head title="Stocks">The ten stocks the system trades. Until you confirm an earnings date, a stock is not traded during its whole estimated window.</Head>
+      <Head title="Stocks">The {data.length} stocks the system trades. Until you confirm an earnings date, a stock is not traded during its whole estimated window.</Head>
       <section className="panel"><div className="scroll"><table className="fold">
         <thead><tr><th>Stock</th><th>Group</th><th>How we trade it</th><th>Next earnings report</th><th>Traded</th></tr></thead>
         <tbody>{groups.flatMap((g) => data.filter((s) => s.group === g).map((s) => <tr key={s.symbol}>

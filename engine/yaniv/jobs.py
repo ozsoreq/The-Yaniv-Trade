@@ -95,6 +95,9 @@ def behavior(repo: Repo, store: BarStore, days: list[date]) -> dict[str, dict[st
     for d in days:
         for s in ALL_SYMBOLS:
             c = store.columns(d, s)
+            if not len(c["ts"]):
+                minute[s].append(np.full(390, np.nan))
+                continue
             grid = np.arange(c["ts"][0], c["ts"][-1], 60)
             px = c["c"][np.searchsorted(c["ts"], grid, side="right") - 1]
             r = np.full(390, np.nan)
@@ -112,7 +115,7 @@ def behavior(repo: Repo, store: BarStore, days: list[date]) -> dict[str, dict[st
 
     out = {}
     for s in SYMBOLS:
-        guide = "KBE" if STOCKS[s].rules.get("guide") == "KBE" else "QQQ"
+        guide = STOCKS[s].rules.get("guide", "QQQ")
         peers = [p for p in SYMBOLS if p != s and STOCKS[p].group == STOCKS[s].group]
         out[s] = {
             "days": len(days), "guide": guide, "vs_guide": follow(rets[s], rets[guide]),
@@ -140,8 +143,9 @@ async def refresh_companies(repo: Repo, cfg: Any, day: date) -> None:
         bars = await a.bars(SYMBOLS, "1Day", (day - timedelta(days=2200)).isoformat(), day.isoformat())
         daily = {s: {date.fromisoformat(b["t"][:10]): b["c"] for b in rows} for s, rows in bars.items()}
     for s in STOCKS.values():
-        repo.save_fundamentals(s.symbol, await sec.fundamentals(s.cik))
-        reports = await sec.report_dates(s.cik, [{k: e[k] for k in ("day", "time", "confirmed", "source")} for e in repo.earnings(s.symbol) if e["source"] == SOURCE])
+        for cik in (*s.old_ciks, s.cik):
+            repo.save_fundamentals(s.symbol, await sec.fundamentals(cik))
+        reports = await sec.all_reports((s.cik, *s.old_ciks), [{k: e[k] for k in ("day", "time", "confirmed", "source")} for e in repo.earnings(s.symbol) if e["source"] == SOURCE])
         for r in reports:
             r["reaction_pct"] = reaction(daily.get(s.symbol, {}), r["day"], r["time"])
         repo.save_past_earnings(s.symbol, reports, SOURCE)

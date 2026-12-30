@@ -21,7 +21,7 @@ import pyarrow.parquet as pq
 from ..clock import session
 from ..market.profiles import FIELDS, MAX_DAYS, Profile, build_profile, summarize_day
 from ..model import SEC_FIELDS, Sec
-from ..universe import ALL_SYMBOLS
+from ..universe import ALL_SYMBOLS, NEEDED
 
 log = logging.getLogger(__name__)
 
@@ -90,12 +90,12 @@ class BarStore:
             self.remote.put(path, f"bars_1s/{day}/{symbol}.parquet")
         return path
 
-    def days(self) -> list[date]:
-        """Days on which every traded stock and both index funds have bars, oldest first."""
+    def days(self, whole: bool = False) -> list[date]:
+        """Days with bars of the first ten stocks and the index funds, oldest first. Later stocks may still be missing."""
         if not self.bars.exists():
             return []
         out = []
-        need = {f"{s}.parquet" for s in ALL_SYMBOLS}
+        need = {f"{s}.parquet" for s in (ALL_SYMBOLS if whole else NEEDED)}
         for d in sorted(self.bars.iterdir()):
             if d.is_dir() and need <= {f.name for f in d.iterdir()}:
                 out.append(date.fromisoformat(d.name))
@@ -104,18 +104,25 @@ class BarStore:
     def has(self, day: date, symbol: str) -> bool:
         return self.path(day, symbol).exists()
 
+    def _there(self, day: date, symbol: str) -> bool:
+        """False for a later stock that has no bars of this day yet."""
+        return symbol in NEEDED or self.has(day, symbol)
+
     def source(self, day: date) -> str:
         meta = pq.read_schema(self.path(day, "SPY")).metadata or {}
         return meta.get(b"source", b"unknown").decode()
 
     def columns(self, day: date, symbol: str) -> dict[str, np.ndarray]:
-        t = pq.read_table(self.path(day, symbol))
+        t = pq.read_table(self.path(day, symbol)) if self._there(day, symbol) else SCHEMA.empty_table()
         return {n: t.column(n).to_numpy() for n in t.column_names}
 
     def load(self, day: date, symbols: tuple[str, ...] = ALL_SYMBOLS) -> dict[str, dict[int, Sec]]:
         """{symbol: {ts: Sec}} for a whole day."""
         out = {}
         for sym in symbols:
+            if not self._there(day, sym):
+                out[sym] = {}
+                continue
             t = pq.read_table(self.path(day, sym))
             ts = t.column("ts").to_pylist()
             cols = [t.column(f).to_pylist() for f in SEC_FIELDS]
@@ -135,8 +142,11 @@ class BarStore:
         path = self._summary_path(day)
         if path.exists():
             with np.load(path) as z:
-                if set(ALL_SYMBOLS) <= set(z.files) and z[ALL_SYMBOLS[0]].shape[1] == len(FIELDS):
-                    return {k: z[k] for k in z.files}
+                got = {k: z[k] for k in z.files}
+            # A stock that joined after the summary was made is empty in it
+            if set(ALL_SYMBOLS) <= set(got) and got[ALL_SYMBOLS[0]].shape[1] == len(FIELDS) and not any(
+                    s not in NEEDED and np.isnan(got[s]).all() and self.has(day, s) for s in ALL_SYMBOLS):
+                return got
         s = session(day)
         out = {}
         for sym in ALL_SYMBOLS:

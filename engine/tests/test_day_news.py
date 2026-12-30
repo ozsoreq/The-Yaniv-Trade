@@ -165,7 +165,7 @@ async def test_news_is_collected_once_and_goes_on_from_there(tmp_path, monkeypat
     s = repo.get("news_state")
     assert s["article"]["from"] <= session(days[0]).open_ts - 45 * 86400 and s["article"]["to"] == now - 1000 and s["article"]["why"] is None
     first, counts = len(asked), repo.news_counts()
-    assert counts["article"] == first and counts["filing"] == len(STOCKS)
+    assert counts["article"] == first and counts["filing"] == len(STOCKS) + 1, "Exxon has filings of two companies"
     assert {r["symbol"] for r in repo.news(0) if r["kind"] == "article"} == {"NVDA", "AMD"}, "only our stocks"
     assert all("include_content=false" in str(q.url) for q in asked)
     asked.clear()

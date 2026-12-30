@@ -170,7 +170,10 @@ def table(job: dict[str, Any], say: Any = lambda **_: None) -> tuple[dict[str, n
             yesterday = {x: p[-1] for x, p in past.items()} if days[n - 1] == previous_trading_day(d) else {}
             market, usual_market = today[MARKET], Usual(past[MARKET])
             for k, sym in enumerate(SYMBOLS):
-                t, u = today[sym], Usual(past[sym])
+                t = today[sym]
+                if not t.first > 0 or sum(p.first > 0 for p in past[sym]) < min(n, MIN_DAYS):
+                    continue  # it was added later, and has no prices of this day or too few before it
+                u = Usual(past[sym])
                 usual_news = news.usual_night(k, d)
                 rows += _moments(n, k, d, t, u, yesterday.get(sym), market, usual_market, yesterday.get(MARKET), news, usual_news)
                 shut = session(previous_trading_day(d)).close_ts

@@ -9,7 +9,7 @@ Features are signed so that positive always means "supports this trade".
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from ..market.signals import Signals, SymbolState
@@ -45,11 +45,14 @@ def features(g: Signals, side: int, stretch_bps: float) -> tuple[float, ...]:
     )
 
 
-def inputs(states: Mapping[str, SymbolState], symbol: str, guide: str, side: int, stretch_bps: float) -> tuple[float, ...]:
-    """Everything the trees look at: the features, longer spans, the waiting orders, the market and similar stocks."""
+def inputs(states: Mapping[str, SymbolState], symbol: str, guide: str, side: int, stretch_bps: float,
+           known: Collection[str] | None = None) -> tuple[float, ...]:
+    """Everything the trees look at: the features, longer spans, the waiting orders, the market and similar stocks.
+
+    `known` are the stocks that the model was trained with. Others are not taken as similar ones, as in its training."""
     st, market = states[symbol], states[guide]
     g, s, vol = st.sig, st.sec, st.sig.vol_2min_bps
-    others = [p for x in PEERS[symbol] if (p := states.get(x)) and p.usable and p.i >= 0] or ([market] if market.usable and market.i >= 0 else [])
+    others = [p for x in PEERS[symbol] if (known is None or x in known) and (p := states.get(x)) and p.usable and p.i >= 0] or ([market] if market.usable and market.i >= 0 else [])
     market_move = market.sig.momentum_60s_bps / market.sig.vol_2min_bps if market.usable and market.i >= 0 else 0.0
     market_flow = market.flow(60) if market.usable and market.i >= 0 else 0.0
     n = len(others) or 1
@@ -97,6 +100,11 @@ class Weights:
     @classmethod
     def starting(cls, symbols: tuple[str, ...]) -> Weights:
         return cls({s: {k: dict(v) for k, v in STARTING_WEIGHTS.items()} for s in symbols}, 0, "starting")
+
+    @property
+    def symbols(self) -> Collection[str]:
+        """The stocks that this model was made for."""
+        return self.table["symbols"] if self._trees is not None else self.table
 
     def has(self, symbol: str, setup: str) -> bool:
         if self._trees is not None:

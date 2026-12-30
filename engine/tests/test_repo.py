@@ -44,7 +44,7 @@ def test_seed_is_repeatable(repo):
     assert repo.settings() == (v, default_settings())
     assert repo.active_weights()[1]["status"] == "active"
     assert repo.calendar_rows(date(2027, 1, 1), date(2027, 1, 31))
-    assert len({e["symbol"] for e in repo.earnings()}) == 10
+    assert len({e["symbol"] for e in repo.earnings()}) == 20
 
 
 def test_versions_are_kept(repo):

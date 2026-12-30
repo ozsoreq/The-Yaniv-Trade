@@ -487,6 +487,8 @@ class Trader:
             return why
         if not rules.active:
             return "switched off"
+        if sym not in self.weights.symbols:
+            return "new here: the model has not been trained on it yet"
         if sym in self.foreign:
             return self.foreign[sym]
         if not st.usable:
@@ -542,7 +544,7 @@ class Trader:
                 if not self.weights.has(sym, c.setup):
                     self._refuse(c, "no fitted weights for this setup", 0.0, 0.0)
                     continue
-                expected = self.weights.expected_bps(sym, c.setup, inputs(self.states, sym, rules.guide, c.side, c.stretch_bps), g.vol_2min_bps)
+                expected = self.weights.expected_bps(sym, c.setup, inputs(self.states, sym, rules.guide, c.side, c.stretch_bps, self.weights.symbols), g.vol_2min_bps)
                 spread = st.sec.ask - st.sec.bid
                 nominal = max(1, int(self.equity() * 0.25 * rules.get("volatility_sizing", "size_pct") / 100 // g.price))
                 cost = self.plan_fees.round_trip_bps(g.price, nominal, spread)

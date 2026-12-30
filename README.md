@@ -1,6 +1,6 @@
 # Yaniv Trade
 
-An automated trader for ten large US stocks, built from the "Micro-trading system" design document. It decides once a second, holds for seconds to minutes, and starts with pretend money. Real money stays locked until the gates in the document have passed on real prices.
+An automated trader for twenty large US stocks, built from the "Micro-trading system" design document. It decides once a second, holds for seconds to minutes, and starts with pretend money. Real money stays locked until the gates in the document have passed on real prices.
 
 > **It has not been shown to make money.** The starting signal weights were set by hand. The prices made by `yaniv demo` are invented, and any profit on them means nothing.
 
@@ -71,7 +71,11 @@ With 65 days stored, the coach starts by itself and repeats when 5 newer days ar
 3. **Decide.** It proposes the candidate only if it made money there after costs, in at least 20 trades, and beat the current setup with a score of 2.
 4. **Ask.** The Coach screen shows the result either way. Nothing changes until you approve it, and never while live trading is on.
 
+**When stocks are added** to `universe.py`, a running engine gives them their starting settings at its next start and loads their prices for the stored days. Those days stay usable meanwhile. The model in use goes on with the stocks it was trained on. The risk modes train again once nine of ten stored days have every stock.
+
 **Would news help?** On the same screen, a separate measurement (`day_news.py`, `day_search.py`) runs after each new day, from 11 stored days on. It collects Benzinga's articles through Alpaca, and 8-K filings from the SEC when `SEC_USER_AGENT` is set, starting 45 days before the first stored day. News is counted, not read. A small model of its own guesses each stock's next half hour, first with what the trading model sees, then also with the kind of day, then also with the counted news. An addition "helps" with a score of 3 on 40 or more days that the model was not fitted on. It never changes a trade, and it is not part of the code that decides when the risk modes are trained again.
+
+**Would new ways of trading do better?** Also only a measurement (`wide.py`, `wide_search.py`). It collects two years of five-minute prices of about 320 large US stocks through Alpaca, in `bars_5min/`, and compares twelve ways to choose trades in our twenty: holding for 30 minutes, one hour, two hours or until the close, each with one model that learned from our stocks only, one that learned from all of them, and two models that guess separately how far a price moves and which way. Every half hour each way buys the two stocks it likes best. Models only learn from earlier days than those they are judged on. A way "pays" when it made money after costs and beat buying at any time, both with a score of 3, on 40 or more days. The list holds stocks that are large today, which flatters every way of buying, so "bought at any time" is shown next to it. It starts by itself and repeats after five new days.
 
 XGBoost is only used to learn. Approved trees are stored as plain numbers, and the trading engine reads them without the library. Gate 2 and `retune` fit the kind of model that is in use, so what is tested is what trades.
 

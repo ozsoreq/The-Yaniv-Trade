@@ -11,7 +11,7 @@ type Result = { trades: number; net: number; days: number; per_day: number; wors
 type Found = { facts: { label: string; value: string }[]; learned: Result; checked: Result; /** Trades a day it aims for. Older engines have one goal for both modes. */ goal?: number };
 type Span = { from: string; to: string; days: number };
 export type RiskModes = {
-  running: boolean; error: string | null; waits_for: { stored?: number; needs?: number } | null; step?: string; done?: number; total?: number; minutes_left?: number;
+  running: boolean; error: string | null; waits_for: { stored?: number; needs?: number; /** Days that still lack prices of newly added stocks. */ joining?: number } | null; step?: string; done?: number; total?: number; minutes_left?: number;
   /** A test is running, and the training waits for it. */ test_first?: boolean;
   current: RiskMode; used_set: number | null; /** Chosen before the training is done. An engine from before this existed does not send it. */ next?: "low" | "high" | null;
   set: { /** Trained with older rules for making a trade. */ outdated?: boolean; version: number; learn: Span; check: Span; source: string; goal: number; examples: number; /** How many versions of the model were compared. */ versions?: number; modes: Record<"low" | "high", Found> } | null;
@@ -76,7 +76,7 @@ const Row = ({ label, s, r }: { label: ReactNode; s: Span; r: Result }) => (
 const AboutModel = () => (
   <Info label="What is this model?">
     <b>What is this model?</b>
-    <p>It studies past prices of your ten stocks and learns to guess one thing: when a trade looks possible, how far is the price likely to move in the next minutes, up to half an hour?</p>
+    <p>It studies past prices of your stocks and learns to guess one thing: when a trade looks possible, how far is the price likely to move in the next minutes, up to half an hour?</p>
     <ul>
       <li><b>How it thinks.</b> It asks many small yes-or-no questions, such as “is there more buying than usual?”, and adds up the answers. This method is called XGBoost.</li>
       <li><b>What it looks at.</b> Recent price moves, buying and selling pressure, trading volume, the orders that are waiting, and what similar stocks and the whole market are doing.</li>
@@ -95,6 +95,7 @@ function Training({ m }: { m: RiskModes }) {
       <p className="muted">{m.step ?? "Getting ready"}.{m.minutes_left ? ` About ${m.minutes_left < 90 ? count(m.minutes_left, "minute") : `${num(m.minutes_left / 60, 1)} hours`} to go.` : ""} You can close this page. It pauses while a test runs or Mock or Live is trading, and goes on where it stopped.</p></section>
   );
   if (m.error) return <Notice kind="warn">{m.error}</Notice>;
+  if (m.waits_for?.joining) return <Notice>New stocks were added, and their past prices are loading: {count(m.waits_for.joining, "day")} to go. After that the model learns them by itself. {m.set ? "Until you choose that training, Mock goes on with the stocks that the model already knows." : ""}</Notice>;
   if (m.set) return null;
   if (m.test_first && !m.waits_for) return <Notice>The training is paused while a test runs. It goes on by itself right after it, from where it stopped.</Notice>;
   return <Notice>{m.waits_for?.needs ? `The first training starts by itself when ${m.waits_for.needs} days of prices are stored. There are ${m.waits_for.stored} now.` : "The first training starts in a moment."}</Notice>;

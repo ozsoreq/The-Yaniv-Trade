@@ -4,7 +4,7 @@ Loosening one of these makes real money easier to reach on luck alone.
 """
 
 # -- Gate 1, prices
-GAP_S = 60  # the ten stocks are quoted many times a second, so a silent minute is missing data
+GAP_S = 60  # the stocks are quoted many times a second, so a silent minute is missing data
 
 # -- Gate 2, past prices
 GATE_TRADES = 500  # from the design document, over all days traded with weights fitted earlier

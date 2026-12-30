@@ -30,6 +30,7 @@ MOST_DAYS = 60
 NEW_DAYS = 5
 NEEDS = MIN_DAYS + FIRST_DAYS
 NAMES = {"low": "Low risk", "high": "High risk"}
+WHOLE = 0.9  # the share of the stored days that must have every stock before it trains
 KEPT = ("phone_alerts", "weekly_retune")  # no trading settings
 
 
@@ -45,6 +46,8 @@ class Modes(Study):
         if len(days) < NEEDS:
             return {"stored": len(days), "needs": NEEDS}
         last = self.repo.get("modes_run")
+        if (joined := len(self.store.days(whole=True))) < WHOLE * len(days):
+            return {"joining": len(days) - joined}  # otherwise it would learn the new stocks from a few days only
         if not last:
             return None
         if not self.repo.settings()[1]["all"]["weekly_retune"]["enabled"]:
@@ -94,7 +97,7 @@ class Modes(Study):
             doc = r["doc"]
             last = self.repo.get("modes_run") or {}
             found = {"outdated": last.get("code") != CODE, "version": r["version"], "created_at": r["created_at"], **{k: doc[k] for k in ("learn", "check", "source", "goal", "examples", "quality")},
-                     "versions": len(doc.get("versions") or ()), "modes": {m: {"facts": facts(x["settings"]), "learned": x["learned"], "checked": x["checked"], "goal": x.get("goal", doc["goal"])} for m, x in doc["modes"].items()}}
+                     "versions": len(doc.get("versions") or ()), "modes": {m: {"facts": facts(x["settings"], tuple(table_of(doc, m)["symbols"])), "learned": x["learned"], "checked": x["checked"], "goal": x.get("goal", doc["goal"])} for m, x in doc["modes"].items()}}
         return {**super().view(), "current": mode, "used_set": used, "next": self.next, "set": found}
 
     def choose(self, mode: str | None, who: str) -> None:
@@ -143,10 +146,10 @@ def table_of(doc: dict[str, Any], mode: str) -> dict[str, Any]:
     return doc["modes"][mode].get("table") or doc["table"]
 
 
-def facts(doc: dict) -> list[dict[str, str]]:
-    """The values that matter most, in the words of the interface."""
+def facts(doc: dict, symbols: tuple[str, ...] = SYMBOLS) -> list[dict[str, str]]:
+    """The values that matter most, in the words of the interface, for the stocks that the model knows."""
     def span(cap: str, param: str, factor: float = 1) -> str:
-        xs = sorted({effective(doc, s, cap)[param] * factor for s in SYMBOLS})
+        xs = sorted({effective(doc, s, cap)[param] * factor for s in symbols})
         return f"{xs[0]:g}" if xs[0] == xs[-1] else f"{xs[0]:g}–{xs[-1]:g}"
     a = doc["all"]
     entry = "Strict" if a["breakout"]["min_flow"] >= BY_KEY["breakout"].params[2].default else "Loose, the model decides"

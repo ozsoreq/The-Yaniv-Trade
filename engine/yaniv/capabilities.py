@@ -185,9 +185,9 @@ def settings_hash(*docs: Any) -> str:
     return hashlib.sha256(json.dumps(docs, sort_keys=True).encode()).hexdigest()[:16]
 
 
-def trading_id(settings: dict, instructions: dict) -> str:
+def trading_id(settings: dict, instructions: dict, symbols: tuple[str, ...] = SYMBOLS) -> str:
     """Two setups with the same ID make the same decisions. Notes, alerts and the coach do not count."""
-    rules = resolve_all(settings, instructions)
+    rules = {s: Rules(s, settings, instructions) for s in symbols}
     return settings_hash({s: {"active": r.active, "rules": r.extra, **{k: v for k, v in r.caps.items() if k not in ("phone_alerts", "weekly_retune")}}
                           for s, r in rules.items()})
 
@@ -233,7 +233,7 @@ def validate(doc: dict, mode: str = "test") -> dict:
         raise SettingsError("The settings for single stocks are not valid.")
     for sym, caps in stocks.items():
         if sym not in STOCKS:
-            raise SettingsError(f"{sym} is not one of the ten stocks.")
+            raise SettingsError(f"{sym} is not one of the stocks that are traded.")
         if not isinstance(caps, dict):
             raise SettingsError(f"The settings for {sym} are not valid.")
         out = {}

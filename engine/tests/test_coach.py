@@ -83,11 +83,16 @@ def test_a_real_advantage_is_found_and_only_allowed_settings_move(tmp_path, monk
     assert r["changes"] == diff_settings(base, r["settings"]) and set(r["stocks"]) == set(SYMBOLS)
 
 
-@pytest.mark.parametrize("seed", range(6))
-def test_luck_alone_is_almost_never_enough(tmp_path, monkeypatch, seed):
-    """Every setup makes the same on average. The best of the old days must not hold on the new ones."""
-    r = study(tmp_path, monkeypatch, lambda d, s, x, m, rng: random.Random(f"{seed}{rng.random()}{cs.settings_hash(x, m)}").gauss(0, 5))
-    assert not r["better"] and r["why"]
+def test_luck_alone_is_almost_never_enough(tmp_path, monkeypatch):
+    """Every setup makes the same on average. The best of the old days must not hold on the new ones. A score of 2 comes
+    up by luck in 2 or 3 of 100 runs: it was 6 in 144 runs of this test. So one run says little, and several are counted."""
+    lucky = 0
+    for seed in range(12):
+        (tmp_path / str(seed)).mkdir()
+        r = study(tmp_path / str(seed), monkeypatch, lambda d, s, x, m, rng, seed=seed: random.Random(f"{seed}{rng.random()}{cs.settings_hash(x, m)}").gauss(0, 5))
+        assert r["better"] is (r["why"] is None)
+        lucky += r["better"]
+    assert lucky <= 2
 
 
 def test_what_only_worked_on_the_old_days_is_refused(tmp_path, monkeypatch):
@@ -144,7 +149,7 @@ def test_a_stopped_search_goes_on_and_ends_the_same(tmp_path, monkeypatch):
 
     def breaks(*a):
         n[0] += 1
-        if n[0] > 9000:
+        if n[0] > 900 * len(SYMBOLS):
             raise KeyboardInterrupt
         return pays(*a)
     with pytest.raises(KeyboardInterrupt):
@@ -326,10 +331,10 @@ def test_a_newer_run_replaces_a_waiting_proposal(app):
 class Days(BarStore):
     def __init__(self, root, n):
         super().__init__(root)
-        self.n = n
+        self.n, self.behind = n, 0  # days that lack the stocks which were added later
 
-    def days(self):
-        return DAYS[:self.n]
+    def days(self, whole=False):
+        return DAYS[:self.n - self.behind if whole else self.n]
 
     def source(self, day):
         return "alpaca"

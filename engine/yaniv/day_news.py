@@ -1,4 +1,4 @@
-"""Collects news about the ten stocks, and measures whether news and the kind of day would help the model.
+"""Collects news about the stocks, and measures whether news and the kind of day would help the model.
 
 It only measures. Nothing here reaches the model that trades, so it can neither cause nor stop a trade.
 
@@ -76,6 +76,8 @@ class DayNews(Study):
             return  # real news says nothing about made-up prices
         first = int(session(days[0]).open_ts - BEFORE.total_seconds())
         state: dict[str, Any] = await asyncio.to_thread(self.repo.get, "news_state") or {}
+        if state.get("stocks") != list(SYMBOLS):
+            state = {"stocks": list(SYMBOLS)}  # stocks were added, whose news of before is not here
         for kind, there, load in (("article", self.alpaca, self._articles), ("filing", self.sec, self._filings)):
             if not there:
                 continue
@@ -110,7 +112,7 @@ class DayNews(Study):
         assert self.sec
         since = s["to"] - AGAIN_S if s["to"] and s["from"] <= first else first
         for stock in STOCKS.values():
-            got = await self.sec.filings(stock.cik, datetime.fromtimestamp(since, NY).date())
+            got = [x for cik in (stock.cik, *stock.old_ciks) for x in await self.sec.filings(cik, datetime.fromtimestamp(since, NY).date())]
             await self._save([{**x, "symbol": stock.symbol, "kind": "filing", "title": "", "items": x["items"][:80], "tagged": 1} for x in got])
             await asyncio.sleep(0.2)
         s["from"], s["to"] = min(first, s["from"] or first), now
@@ -128,7 +130,7 @@ class DayNews(Study):
         self.folder.mkdir(parents=True)
         job = {
             "root": str(self.store.root), "days": [d.isoformat() for d in days], "source": self.store.source(days[-1]), "filings_on": bool(self.sec),
-            "covered": {k: [s["from"], s["to"]] for k, s in state.items() if s.get("from") and s.get("to")},
+            "covered": {k: [s["from"], s["to"]] for k in ("article", "filing") if (s := state.get(k)) and s.get("from") and s.get("to")},
             "news": [[SYMBOLS.index(r["symbol"]), r["ts"], r["kind"], r["tagged"] or 1, r["items"] or ""] for r in self.repo.news(first) if r["symbol"] in SYMBOLS],
         }
         tmp = self.folder / "job.tmp"

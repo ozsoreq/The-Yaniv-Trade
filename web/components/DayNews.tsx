@@ -41,7 +41,7 @@ export function DayNews() {
         <p className="tiny">Measured on {count(r.days, "day")}, {day(r.from, false)} to {day(r.to)}, always with guesses for days the model had not learned from. A score of {num(r.needs_score, 0)} on at least {r.needs_days} days counts as help; around 0 is luck. The picked moments are the tenth that the model liked best, over the next 30 minutes and before costs.</p>
         {r.groups.length > 0 && <div className="scroll"><table className="fold"><thead><tr><th>Days on which a stock…</th><th className="n">How far it moved</th><th className="n">Days</th></tr></thead>
           <tbody>{r.groups.map((g) => <tr key={g.kind}><td className="wide">{GROUPS[g.kind] ?? g.kind}</td><td className="n" data-k="How far it moved"><b>{num(g.range, 2)}×</b> its normal day</td><td className="n" data-k="Days">{num(g.days)}</td></tr>)}</tbody></table></div>}
-        {r.groups.length > 0 && <p className="tiny">Each stock counts by itself, so one trading day can add up to ten. A few days in a row say little.</p>}
+        {r.groups.length > 0 && <p className="tiny">Each stock counts by itself, so one trading day adds many. A few days in a row say little.</p>}
       </>}
       <h3>Where the news comes from</h3>
       <ul className="lines">

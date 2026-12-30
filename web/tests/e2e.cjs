@@ -266,6 +266,17 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
     await p.waitFor();
     return /does not change any trade/.test(await p.innerText()) && /Company filings/.test(await p.innerText());
   });
+  await check("Coach: the measurement of new ways is there and says that it changes nothing", async () => {
+    await page.goto(`${web}/coach`);
+    const p = page.locator("section", { has: page.getByRole("heading", { name: "Would new ways of trading do better?" }) });
+    await p.waitFor();
+    return /does not change any trade/.test(await p.innerText());
+  });
+  await check("Stocks: all twenty are listed", async () => {
+    await page.goto(`${web}/stocks`);
+    await page.getByText("Exxon Mobil").waitFor();
+    return (await page.locator("a.stock-link").count()) === 20 && /The 20 stocks/.test(await page.locator("main").innerText());
+  });
   for (const path of ["/mock", "/live", "/capabilities", "/stocks", "/stocks/NVDA", "/results", "/test", "/coach", "/control", new URL(url || web).pathname])
     await check(`${path.startsWith("/stocks/") ? "Q15 " : ""}${path} fits a phone`, async () => {
       await small.goto(web + path);

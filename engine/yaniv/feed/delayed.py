@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 
 DELAY_S = 17 * 60
 OLD_ENOUGH_S = 15 * 60 + 20  # Alpaca refuses anything younger than 15 minutes; the rest is for clocks that differ
-WINDOW_S = 120  # ask for at most this much at once
+WINDOW_S = 60  # ask for at most this much at once. More would fill the memory when it catches up
 STEP_S = 10  # and for at least this much, to stay far from the limit of 200 requests a minute
 AHEAD_S = 1800  # while catching up, keep at most this much in memory
 RETRY_S = 20

@@ -21,6 +21,7 @@ from yaniv.costs import DEFAULT_FEES, FeeTable, expenses, monthly_estimate
 from yaniv.market.bars import BarBuilder, order_flow
 from yaniv.market.events import CalendarEvent, active_block, session_blocks
 from yaniv.risk import RiskGate
+from yaniv.universe import SYMBOLS
 
 # -- clock -------------------------------------------------------------------------------------------------
 
@@ -196,5 +197,5 @@ def test_expenses_add_up():
     assert expenses([t], 1, 10_000, DEFAULT_FEES, trade_share=.5)["cost"] == pytest.approx(.185)
 
 
-def test_resolve_all_covers_ten_stocks(settings, instructions):
-    assert len(resolve_all(settings, instructions)) == 10
+def test_resolve_all_covers_every_stock(settings, instructions):
+    assert set(resolve_all(settings, instructions)) == set(SYMBOLS) and len(SYMBOLS) == 20

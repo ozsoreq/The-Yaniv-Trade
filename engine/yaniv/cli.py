@@ -223,7 +223,7 @@ def broker_check(a, cfg: Config) -> None:
         c = TastyClient(cfg.tasty_secret, cfg.tasty_refresh, sandbox=a.sandbox)
         b = TastyBroker(c, cfg.tasty_account, lambda s: (0.0, 0.0))
         await b.load()
-        print(f"Signed in. Account value ${b.equity():,.2f}, {len(b.positions())} positions in the ten stocks.")
+        print(f"Signed in. Account value ${b.equity():,.2f}, {len(b.positions())} positions in the stocks.")
         d = await c.call("GET", "/api-quote-tokens")
         print(f"Price stream address received: {'yes' if d.get('dxlink-url') else 'no'}")
         order = EntryOrder(f"check{int(time.time())}", "AAPL", 1, 1, 1.00, 0.90, 1.50, int(time.time()))  # $1.00 cannot fill
@@ -248,7 +248,7 @@ def broker_check(a, cfg: Config) -> None:
 
 def main() -> None:
     load_dotenv(Path(".env"))
-    p = argparse.ArgumentParser(prog="yaniv", description="Trading engine for ten large US stocks")
+    p = argparse.ArgumentParser(prog="yaniv", description="Trading engine for twenty large US stocks")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("serve", help="run the engine and its API")

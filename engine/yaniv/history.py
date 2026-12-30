@@ -64,7 +64,7 @@ class History:
         return out
 
     def missing(self, today: date, n: int = KEEP_DAYS) -> list[date]:
-        have = set(self.store.days())
+        have = set(self.store.days(whole=True))
         return [d for d in self.wanted(today, n) if d not in have]
 
     def view(self) -> dict[str, Any]:

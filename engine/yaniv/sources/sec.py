@@ -14,7 +14,7 @@ from ..thresholds import MAX_DAYS_BETWEEN
 
 REVENUE = ("RevenueFromContractWithCustomerExcludingAssessedTax", "RevenuesNetOfInterestExpense", "Revenues", "SalesRevenueNet")
 SOURCE = "SEC 8-K"
-MIN_DAYS_BETWEEN = 78  # since 2021 the ten stocks' reports were 79 or more days apart, and other releases came at most 77 days after a report
+MIN_DAYS_BETWEEN = 78  # since 2021 the first ten stocks' reports were 79 or more days apart, and other releases came at most 77 days after a report
 
 
 class Sec:
@@ -64,6 +64,13 @@ class Sec:
             found |= {x["day"]: x for x in parse_releases(r.json())}
             since = page["filingFrom"]
         return real_reports(found.values())[:limit]
+
+    async def all_reports(self, ciks: tuple[int, ...], known: Iterable[dict[str, Any]] = (), limit: int = 24) -> list[dict[str, Any]]:
+        """The same for a stock whose company was replaced by another one."""
+        found = {x["day"]: x for x in known}
+        for cik in ciks:
+            found |= {x["day"]: x for x in await self.report_dates(cik, found.values(), limit)}
+        return sorted(found.values(), key=lambda x: x["day"], reverse=True)[:limit] if len(ciks) > 1 else list(found.values())[:limit]
 
 
 def parse_facts(doc: dict[str, Any]) -> list[dict[str, Any]]:

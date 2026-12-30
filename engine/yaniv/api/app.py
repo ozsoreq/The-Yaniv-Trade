@@ -483,7 +483,7 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
             if body.kind not in KINDS or body.kind == "earnings":
                 raise HTTPException(422, "Choose a kind of event. Earnings dates are set on the stock's page.")
             if body.symbol and body.symbol not in STOCKS:
-                raise HTTPException(422, "That is not one of the ten stocks.")
+                raise HTTPException(422, "That is not one of the stocks that are traded.")
             if body.end_day and body.end_day < body.day:
                 raise HTTPException(422, "The last day is before the first.")
             today, last = ny_today(), body.end_day or body.day
@@ -615,6 +615,11 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
     def get_day_news(_: Who = me) -> dict:
         """Whether news and the kind of day would help. It only measures."""
         return engine.day_news.view()
+
+    @app.get("/wide")
+    def get_wide(_: Who = me) -> dict:
+        """Whether holding longer, learning from many stocks and two models would choose better trades."""
+        return engine.wide.view()
 
     @app.post("/coach/{version}/{decision}")
     def decide_coach(version: RowId, decision: Literal["approve", "reject"], who: Who = me) -> dict:
@@ -757,7 +762,7 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
 
     def _stock(symbol: str):
         if symbol.upper() not in STOCKS:
-            raise HTTPException(404, "That is not one of the ten stocks.")
+            raise HTTPException(404, "That is not one of the stocks that are traded.")
         return STOCKS[symbol.upper()]
 
     return app
