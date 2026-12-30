@@ -171,6 +171,7 @@ def late(tmp_path, store, monkeypatch):
         cfg = Config(data_dir=tmp_path, no_login=True, alpaca_key="k", alpaca_secret="s", tasty_secret="", tasty_refresh="", tasty_account="", auto_stop=False)
         e = create_app(cfg, now=now).state.engine
         e.repo.set("jobs_after_close", "2999-01-01")
+        e.five_minutes, e.plays.alpaca, e.nightly.alpaca = True, None, None  # the five-minute trades alone
         feed = Stored(bars, now)
         e._late = e._feed_factory = lambda: feed
         return e, feed
@@ -221,12 +222,40 @@ async def test_the_trial_and_real_money_refuse_late_prices(late):
     await e.close()
 
 
+async def test_the_five_minute_trades_only_run_when_they_are_asked_for(late):
+    set_to, engine, _, s, _ = late
+    set_to(5)
+    e, feed = engine()
+    e.five_minutes = False
+    task = asyncio.create_task(e.run())
+    await asyncio.sleep(0.5)
+    assert e.trader is None and not feed.starts and e.status()["why_not"] == "The five-minute trades are off."
+    e.use_five_minutes(True, "owner")
+    assert e.five_minutes and e.repo.get("five_minutes") is True
+    for _ in range(600):
+        await asyncio.sleep(0.02)
+        if e.trader and e.trader.ts:
+            break
+    assert feed.starts, "it starts by itself"
+    await asyncio.to_thread(e.use_five_minutes, False, "owner")
+    for _ in range(600):
+        await asyncio.sleep(0.02)
+        if e.trader is None and e.feed is None:
+            break
+    assert e.trader is None and e.feed is None and feed.closed, "and nothing goes on loading prices"
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    await e.close()
+
+
 def test_a_broker_or_no_keys_means_no_late_prices(tmp_path):
     none = create_app(Config(data_dir=tmp_path / "a", no_login=True, alpaca_key="", alpaca_secret="", tasty_secret="", tasty_refresh="", tasty_account="")).state.engine
     assert none.delay_s == 0 and none._feed_factory is None
     cfg = Config(data_dir=tmp_path / "b", session_secret="x" * 32, alpaca_key="k", alpaca_secret="s", tasty_secret="a", tasty_refresh="b", tasty_account="c")
     broker = create_app(cfg).state.engine
-    assert broker.delay_s == 0 and broker._feed_factory == broker._dxlink
+    assert broker.delay_s == 0 and broker._feed_factory == broker._dxlink and broker.five_minutes and broker.plays.alpaca is None
+    with pytest.raises(live.EngineError):
+        broker.use_five_minutes(False, "owner")
 
 
 # -- sleeping --------------------------------------------------------------------------------------------------

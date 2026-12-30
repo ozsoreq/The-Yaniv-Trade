@@ -40,12 +40,12 @@ async function send(path: string, init: RequestInit = {}): Promise<Response> {
 }
 
 export const api = {
-  get: async <T,>(path: string): Promise<T> => (await send(path, { signal: AbortSignal.timeout(PATIENCE_MS) })).json(),
+  get: async <T,>(path: string, patience = PATIENCE_MS): Promise<T> => (await send(path, { signal: AbortSignal.timeout(patience) })).json(),
   post: async <T = unknown,>(path: string, body: unknown = {}): Promise<T> => (await send(path, { method: "POST", body: JSON.stringify(body) })).json(),
   put: async <T = unknown,>(path: string, body: unknown): Promise<T> => (await send(path, { method: "PUT", body: JSON.stringify(body) })).json(),
   del: async <T = unknown,>(path: string): Promise<T> => (await send(path, { method: "DELETE" })).json(),
-  async download(path: string, name: string) {
-    save(await (await send(path)).blob(), name);
+  async download(path: string, name: string, patience?: number) {
+    save(await (await send(path, patience ? { signal: AbortSignal.timeout(patience) } : {})).blob(), name);
   },
 };
 

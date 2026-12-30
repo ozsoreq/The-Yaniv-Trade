@@ -4,6 +4,7 @@ import Link from "next/link";
 import { LivePerformance } from "./LivePerformance";
 import { RunView } from "./RunView";
 import { useLive, useStatus } from "./Shell";
+import { FiveMinutes, PlaysLog, Strategies, TestLink } from "./Strategies";
 import { LogButton, WhyNot } from "./WhyNot";
 import { Head, Icon, Loading, Notice } from "./ui";
 import { il, ny, usd, weekday } from "@/lib/format";
@@ -29,6 +30,13 @@ export function Session({ mode }: { mode: Mode }) {
   const title = mode === "live" ? "Live" : "Mock", late = Math.round((status.delay_s ?? 0) / 60);
   const about = mode === "live" ? "Real money, on live prices." : late ? `Pretend money, on real prices that are ${late} minutes late.` : "Pretend money, on live prices.";
   if (status.mode !== mode) return <Off mode={mode} title={title} about={about} />;
+  const both = mode === "paper" && status.five_minutes !== undefined && late > 0;
+  if (both && !status.five_minutes) return (
+    <>
+      <Head title={title} actions={<><PlaysLog /><TestLink /></>}>{about} Two strategies run by themselves; you do not have to keep this page open.</Head>
+      <Strategies><FiveMinutes on={false} /></Strategies>
+    </>
+  );
   const v = live.view;
   const whys = v ? Object.values(v.stocks).map((t) => t.why) : [];
   const stuck = v && !v.halted && !v.killed && whys.length > 1 && whys[0] && whys.every((w) => w === whys[0]) ? whys[0] : null;
@@ -37,7 +45,8 @@ export function Session({ mode }: { mode: Mode }) {
   const limits = status.live_cap && mode === "live" ? [...always, `Positions are limited to ${usd(status.live_cap.usd, 0)} each for now.`] : always;
   return (
     <>
-      <Head title={title} actions={<LogButton ch={live} status={status} />}>{about}</Head>
+      <Head title={title} actions={both ? <><PlaysLog /><TestLink /></> : <LogButton ch={live} status={status} />}>{about}</Head>
+      {both && <><Strategies /><FiveMinutes on /><div className="row end"><LogButton ch={live} status={status} /></div></>}
       {status.running && !live.connected && <Notice kind="warn">The live connection dropped. Trading goes on without this page. Reconnecting…</Notice>}
       {status.stop_loss_off.length > 0 && <Notice kind="warn">The stop loss is off for {status.stop_loss_off.join(", ")}.</Notice>}
       {v?.halted && !v.killed && <Notice kind="bad">Trading has stopped for today: {v.halted}.</Notice>}

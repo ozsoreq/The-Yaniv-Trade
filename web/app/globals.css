@@ -565,3 +565,8 @@ dialog > div > .row.between { flex-wrap: nowrap; align-items: flex-start; }
   .fold td[data-k]::before { content: attr(data-k); display: block; font: 12px/1.5 var(--font-geist-sans), sans-serif; letter-spacing: 0; color: var(--ink-3); }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* Day and night strategies */
+.play-money { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+.names { display: flex; flex-wrap: wrap; gap: 6px; }
+.names li { padding: 2px 8px; border-radius: 6px; background: var(--sunken); font-size: 12px; font-weight: 500; }

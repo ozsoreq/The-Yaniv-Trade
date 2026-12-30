@@ -72,7 +72,7 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability("close_eod", PROTECT, "Close before end of day", True,
         "Holds nothing overnight, when prices can jump.",
         (Param("time", "Close everything at", T, "15:50", "New York"),),
-        "Days that close early use the same distance from the close. The engine never holds overnight: with this off it still closes one minute before the close."),
+        "Days that close early use the same distance from the close. The five-minute trades never hold overnight: with this off it still closes one minute before the close."),
     Capability("losing_streak", PROTECT, "Losing-streak pause", True,
         "Pauses a stock after several losses in a row.",
         (Param("losses", "Losses in a row", N, 4, "losses", 2, 10, 1),

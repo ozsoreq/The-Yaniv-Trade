@@ -34,6 +34,7 @@ from ..universe import SETUP_LABELS, STOCKS, SYMBOLS
 from .auth import Auth
 from .hub import Hub
 from .limit import BodyLimit
+from .plays import add_plays
 
 log = logging.getLogger(__name__)
 Who = Any  # the signed-in user, from Depends
@@ -638,6 +639,8 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
                 raise EngineError(str(e)) from None
             engine.apply_settings()
             return {"ok": True}
+
+    add_plays(app, engine, repo, me)
 
     # -- test tab ----------------------------------------------------------------------------------------------------------
 

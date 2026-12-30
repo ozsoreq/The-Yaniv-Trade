@@ -35,6 +35,9 @@ from .model import Sec
 from .modes import NAMES, Modes
 from .modes import in_words as modes_in_words
 from .pace import limits
+from .plays.nightly import READY_S, Nightly
+from .plays.nightly import in_words as plays_in_words
+from .plays.runner import Plays
 from .recorder import Recorder
 from .risk import ALWAYS_ON
 from .slow import Slow
@@ -104,6 +107,12 @@ class LiveEngine:
             self.now = lambda: now() - DELAY_S
         self._feed_factory = feed_factory or (self._dxlink if self.tasty else self._late if self.delay_s else None)
         self.mode: str = repo.get("mode", "paper")
+        # Mock on late prices trades the day and the night strategy. The five-minute trades lost money, so they only run when they are asked for
+        self.five_minutes = not self.delay_s or bool(repo.get("five_minutes"))
+        self.nightly = Nightly(repo, store, cfg, self._nightly_done, now=self.now)
+        self.plays = Plays(repo, self.nightly.folder, self.nightly.alpaca if self.delay_s else None, self.now, self._plays_say, lambda: self.killed)
+        self.plays.on = lambda: self.mode == "paper"
+        self._report_before: dict[str, Any] | None = None
         self.trader: Trader | None = None
         self.broker: SimBroker | TastyBroker | None = None
         self.feed: Feed | None = None
@@ -116,6 +125,7 @@ class LiveEngine:
         self.slowest_ms = 0.0
         self.behind = 0
         self._reload = False
+        self._plays_task: asyncio.Task | None = None
         self.killed = bool(repo.get("killed"))  # known here first, so that no database is needed to stay stopped
         self._kills = 0
         self._known: dict[str, Any] = {"trial": {}, "weights": None, "live_cap": None, "stop_loss_off": [], "not_as_tested": [], "today": None}
@@ -144,6 +154,7 @@ class LiveEngine:
     async def run(self) -> None:
         self._loop, self._loop_thread = asyncio.get_running_loop(), threading.get_ident()
         await asyncio.to_thread(self.repo.close_stale_runs)
+        self._plays_task = asyncio.create_task(self.plays.run())
         while True:
             try:
                 now = self.now()
@@ -155,6 +166,7 @@ class LiveEngine:
                         await self._rest()
                         await self._session(s)
                         continue
+                await self._drop_feed()  # kept when only the mode changed, and not needed when nothing trades on it now
                 await self._jobs(today, now)
                 await self._background(today)
                 self._maybe_stop(now)
@@ -175,7 +187,7 @@ class LiveEngine:
         if self.delay_s and self.trial_running():
             self.problem = "The mock trial needs live prices from tastytrade. End the trial on the Control screen to go on with late prices."
             return False
-        return self._feed_factory is not None
+        return self._feed_factory is not None and (self.five_minutes or self.mode == "live")
 
     def _late(self) -> DelayedFeed:
         return DelayedFeed(AlpacaHistory(self.cfg.alpaca_key, self.cfg.alpaca_secret), lambda: self.now() + self.delay_s)
@@ -226,11 +238,16 @@ class LiveEngine:
             if self.mode != "live":
                 await asyncio.to_thread(self.one_engine.release)
             if not self._reload:
-                self._feed_task.cancel()
-                if isinstance(self.feed, DelayedFeed):
-                    await self.feed.close()
-                self.feed = None
+                await self._drop_feed()
             self.trader = None
+
+    async def _drop_feed(self) -> None:
+        if self.feed is None:
+            return
+        self._feed_task.cancel()
+        if isinstance(self.feed, DelayedFeed):
+            await self.feed.close()
+        self.feed = None
 
     async def _open_broker(self, tasks: list[asyncio.Task]) -> SimBroker | TastyBroker:
         self._hold = None
@@ -549,12 +566,27 @@ class LiveEngine:
         await self.day_news.pause()
         await self.wide.pause()
         await self.slow.pause()
+        await self.nightly.pause()
 
     async def _background(self, today: date) -> None:
-        """Learning and past prices share a small server, so only one of them works at a time: first the model behind
-        the risk modes, then the last months of prices, then the coach, and with the time that is left the older days.
+        """Learning and past prices share a small server, so only one of them works at a time: first the two strategies,
+        and then, only while the five-minute trades are on, the model behind the risk modes, the last months of prices,
+        the coach, and with the time that is left the older days.
         None of it runs next to a test: together they can fill the memory of the server and stop the engine."""
         if self.runs.busy():
+            return
+        if self.nightly.active:
+            if self.nightly.busy_time():  # the choice of the evening needs the memory
+                await self.nightly.pause()
+            return
+        if self.delay_s and await self.nightly.due() and not self.runs.busy():
+            await self._rest()
+            self._report_before = self.nightly.report()
+            self.nightly.start()
+            return
+        if not self.five_minutes:
+            if self.history.active or self.coach.active or self.modes.active or self.day_news.active or self.wide.active or self.slow.active:
+                await self._rest()
             return
         if self.modes.active or self.day_news.active or self.wide.active or self.slow.active:
             return
@@ -615,6 +647,13 @@ class LiveEngine:
     def _slow_done(self, result: dict[str, Any], _runs: int) -> None:
         self._say("slow", slow_in_words(result))
 
+    def _nightly_done(self, _result: dict[str, Any], _runs: int) -> None:
+        if said := plays_in_words(self._report_before, self.nightly.report()):
+            self._say("plays", said, alert=True)
+
+    def _plays_say(self, play: str, text: str, alert: bool) -> None:
+        self._say(play, text, alert=alert)
+
     def _day_news_done(self, result: dict[str, Any], _runs: int) -> None:
         if said := news_in_words(result):
             self._say("day_news", said)
@@ -629,12 +668,12 @@ class LiveEngine:
 
     def _maybe_stop(self, now: float) -> None:
         """On a server that bills by the hour, stop when there is nothing to do."""
-        if self.viewers() or self.runs.busy() or self.job or self.history.active or self.coach.active or self.modes.active or self.day_news.active or self.wide.active or self.slow.active:
+        if self.viewers() or self.runs.busy() or self.job or self.history.active or self.coach.active or self.modes.active or self.day_news.active or self.wide.active or self.slow.active or self.nightly.active:
             self.last_used = time.monotonic()
         today = ny_datetime(now).date()
         s = session(today) if is_trading_day(today) else None
-        if s and self._feed_factory and s.open_ts - 3 * 3600 < now < s.close_ts + 1500:
-            return  # woken for today, or waiting for the after-close jobs
+        if s and self._feed_factory and s.open_ts - 3 * 3600 < now < s.close_ts + 1500 + (READY_S if self.delay_s else 0):
+            return  # woken for today, or waiting for the after-close jobs and the learning
         if self.cfg.auto_stop and self.on_idle and time.monotonic() - self.last_used > IDLE_STOP_S:
             log.info("nothing to do; stopping")
             self.on_idle()
@@ -721,6 +760,22 @@ class LiveEngine:
             if newly and confirm.strip().upper() != "NO STOP LOSS":
                 raise EngineError(f"This turns off the stop loss for {', '.join(newly)}. Type NO STOP LOSS to confirm. The position limit is then halved.")
         return clean
+
+    def use_five_minutes(self, on: bool, who: str) -> None:
+        """Turn the five-minute trades of Mock on or off. Only while Mock runs on late prices; a broker's prices are for them alone."""
+        if not self.delay_s:
+            raise EngineError("With live prices from tastytrade the five-minute trades are always on.")
+        if not on and self.trader and self.mode == "paper" and self.trader.trades:
+            raise EngineError("There are open trades. Close them with the kill switch, or wait until they end.")
+        self.repo.set("five_minutes", on)
+        self.repo.audit(who, f"five-minute trades switched {'on' if on else 'off'}")
+
+        def switch() -> None:
+            self.five_minutes = on
+            if not on and self.trader and self.mode == "paper":
+                self._reload = True
+
+        self._on_loop(switch)
 
     def apply_settings(self) -> None:
         """New trades use the new version at once; open trades keep theirs."""
@@ -813,6 +868,8 @@ class LiveEngine:
                 why = self.problem
             elif self._feed_factory is None:
                 why = "No prices of today. Mock needs Alpaca keys or a tastytrade account in the engine's secrets."
+            elif not self.five_minutes and self.mode == "paper":
+                why = "The five-minute trades are off."
             elif now < s.open_ts:
                 why = "The market is closed."
         db_ok = self.recorder.ok
@@ -823,7 +880,7 @@ class LiveEngine:
         return {
             "mode": self.mode, "delay_s": self.delay_s, "running": self.trader is not None, "why_not": why, "job": self.job,
             "next_open": s.open_ts, "next_close": s.close_ts, "early_close": s.is_early_close, "now": int(now),
-            "killed": self.killed,
+            "killed": self.killed, "five_minutes": self.five_minutes, "plays_today": self.plays.today() if self.plays.alpaca and self.mode == "paper" else None,
             "feed": {"connected": bool(self.feed and self.feed.connected), "delayed": bool(self.feed and self.feed.delayed),
                      "error": self.feed.error if self.feed else None},
             "connections": self.cfg.connections(), "db_ok": db_ok, "records_waiting": self.recorder.waiting,
@@ -870,6 +927,10 @@ class LiveEngine:
         await self.day_news.pause()
         await self.wide.pause()
         await self.slow.pause()
+        await self.nightly.pause()
+        if self._plays_task:
+            self._plays_task.cancel()
+            await asyncio.gather(self._plays_task, return_exceptions=True)
         await self.runs.stop_all()
         if self.day and self.buffer:
             await asyncio.to_thread(self._checkpoint, self.day)

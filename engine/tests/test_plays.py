@@ -1,0 +1,524 @@
+"""The day and the night strategy: nothing from the future, the same trades in Mock as in a replay, and money that adds up."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+import time
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+import pytest
+from plays_market import LEARNED, learn, ready, small
+
+from yaniv.clock import NY, next_trading_day, session
+from yaniv.costs import FeeTable
+from yaniv.plays import features, ideas, lab, nightly, ranker, replay, runner, show, tonight, trend
+from yaniv.plays.account import shares
+from yaniv.plays.minutes import KEPT, MARKETS, Inside, Minutes, day_values
+from yaniv.plays.night import Past
+from yaniv.plays.prices import Prices
+from yaniv.store import db
+from yaniv.store.repo import Repo
+
+MONDAY, TUESDAY = date(2026, 12, 14), date(2026, 12, 15)
+
+
+@pytest.fixture(scope="module")
+def learned() -> Path:
+    """A folder in which everything up to a Friday was learned."""
+    return ready(small(), LEARNED)
+
+
+@pytest.fixture
+def folder(learned, tmp_path) -> Path:
+    return Path(shutil.copytree(learned, tmp_path / "plays"))
+
+
+@pytest.fixture
+def repo(tmp_path) -> Repo:
+    r = Repo(db.connect(f"sqlite:///{tmp_path}/t.db"))
+    r.seed()
+    return r
+
+
+def at(d: date, clock: str) -> float:
+    return datetime.combine(d, datetime.strptime(clock, "%H:%M").time(), tzinfo=NY).timestamp()
+
+
+class Bench:
+    """The strategies with a clock that the test sets."""
+
+    def __init__(self, repo, folder, m):
+        self.t, self.said, self.killed, self.m, self.repo, self.folder = 0.0, [], False, m, repo, folder
+        self.start()
+
+    def start(self):
+        """Also what a restart does."""
+        self.plays = runner.Plays(self.repo, self.folder, self.m.alpaca(lambda: self.t), lambda: self.t, lambda play, text, alert: self.said.append((play, text)), lambda: self.killed)
+
+    def go(self, *moments: float):
+        async def all_():
+            for t in moments:
+                self.t = t
+                self.plays._read_at = -1e9
+                await self.plays.step()
+
+        asyncio.run(all_())
+
+
+# -- features and rules ------------------------------------------------------------------------------------------------
+
+
+def test_the_features_know_nothing_of_the_future():
+    m = small()
+    n = 400
+    x = [a[:n].astype(np.float32) for a in (m.o, np.maximum(m.o, m.c), np.minimum(m.o, m.c), m.c, m.c, m.v)]
+    p = features.Panel(np.array(m.days[:n], "datetime64[D]"), np.array(m.names), *x)
+    whole = features.build(p)
+    short = features.build(p.tail(n)) if n > 400 else features.build(features.Panel(p.days[:350], p.names, *(a[:350] for a in x)))
+    a = whole.of(349, 350)
+    b = short.of(349, 350)
+    assert b.stop - b.start > 30 and np.array_equal(whole.x[a], short.x[b]), "the same with and without the fifty days after"
+    wild = [a.copy() for a in x]
+    for k, a_ in enumerate(wild[1:3] + wild[4:], 1):
+        a_[349] *= 3 + k  # the high, the low, the traded price and the volume of today are not known before the close
+    again = features.build(features.Panel(p.days[:350], p.names, *(a[:350] for a in wild)))
+    assert np.array_equal(again.x[again.of(349, 350)], short.x[b])
+
+
+def test_bars_of_one_and_of_five_minutes_give_the_same_marks():
+    m = small()
+    s = session(MONDAY)
+    one, five = (day_values(m.bars("QQQ", f"{k}Min", s.open_ts, s.close_ts, True, MONDAY), s.open_ts, True, k) for k in (1, 5))
+    for k in ("open", "close", *KEPT):
+        np.testing.assert_allclose(one[k], five[k], rtol=1e-6, err_msg=k)
+    assert np.isfinite(one["price"]).sum() == trend.MARKS
+
+
+def flat(days=20):
+    """Days that move 1% from the open to every mark, so that the band is 1% wide."""
+    side = np.where(np.arange(days) % 2, 1.01, 0.99)
+    price = np.repeat(100 * side[:, None], trend.MARKS, 1)
+    m = trend.Minutes(np.full(days, 100.0), np.full(days, 100.0), np.full(days, 100.0), price, price.copy(), np.full(price.shape, 100.0))
+    m.price[-1], m.fill[-1] = 100.0, 100.0
+    return m
+
+
+def test_the_day_strategy_follows_a_strong_move_and_leaves_when_it_fades():
+    m = flat()
+    rules = trend.START
+    assert not [x for x in trend.moves(m, rules) if x.day == 19], "nothing moved"
+    m.price[-1, 11:] = 102  # an hour after the open it is above the band of 1%
+    m.fill[-1, 11:] = 102.1
+    m.close[-1] = 103
+    x, = (x for x in trend.moves(m, rules) if x.day == 19)
+    assert (x.side, x.enter, x.leave, x.entry, x.exit, x.open) == (1, 11, trend.MARKS - 1, 102.1, 103, False)
+    m.price[-1, 20:] = 100.5  # back inside: it leaves at the next look, which is at the end of the second hour
+    m.fill[-1, 20:] = 100.4
+    x, = (x for x in trend.moves(m, rules) if x.day == 19)
+    assert (x.leave, x.exit) == (23, 100.4)
+    m.price[-1, 11:], m.fill[-1, 11:] = 98, 97.9
+    assert [x.side for x in trend.moves(m, rules) if x.day == 19] == [-1]
+    assert not [x for x in trend.moves(m, {**rules, "shorts": False}) if x.day == 19]
+    assert not [x for x in trend.moves(m, rules, stop=5) if x.day == 19], "the kill switch was pressed before"
+
+
+def test_what_the_day_strategy_trades_is_chosen_from_the_years_before(learned):
+    inside = Inside(Minutes(learned / "minutes", markets=MARKETS[:3]))
+    rules = trend.START
+    before = inside.chosen(rules, 2024)
+    assert before
+    for x in inside.markets.values():
+        for k in ("price", "fill", "close"):
+            getattr(x, k)[-600:] *= 0.5  # whatever happens later
+    inside._each = ("", np.zeros(0))
+    assert inside.chosen(rules, 2024) == before
+
+
+# -- prices ------------------------------------------------------------------------------------------------------------
+
+
+def test_all_prices_are_loaded_once_and_then_day_by_day(tmp_path, monkeypatch):
+    from yaniv.plays import prices as pr
+
+    monkeypatch.setattr(pr, "SINCE", 2025)
+    (tmp_path / "known.txt").write_text("ZAA ZAB SPY QQQ")
+    monkeypatch.setattr(pr, "KNOWN", tmp_path / "known.txt")
+    monkeypatch.setattr(pr, "every_name", lambda: [f"Z{a}{b}" for a in "AB" for b in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"])
+    m = small()
+    now = [at(LEARNED, "20:00")]
+    p = Prices(tmp_path / "days", m.alpaca(lambda: now[0]))
+    split, gone = "ZAE", "ZAF"
+
+    async def go():
+        await p.load_all(LEARNED)
+        assert p.waiting() and p.newest() is None
+        p.gather()
+        assert not p.waiting() and p.newest() == LEARNED and not (p.folder / "parts").exists()
+        whole = p.panel(companies=False)
+        i = [m.at[d.item()] for d in whole.days]
+        np.testing.assert_allclose(whole.c, m.c[i][:, [m.names.index(n) for n in whole.names]], rtol=1e-6)
+        # On Monday one stock is split. All its older prices change at Alpaca, and here the new ones are moved instead
+        assert {"ZAA", "ZAB", split, gone} <= set(whole.names.tolist()) and len(whole.names) > 30
+        m.split[split] = (MONDAY, 4.0)
+        m.gone[gone] = LEARNED
+        now[0] = at(MONDAY, "20:00")
+        await p.add_days(MONDAY, look_for_new=True)
+        await p.add_days(MONDAY, look_for_new=False)
+
+    asyncio.run(go())
+    grown = p.panel(companies=False)
+    assert p.newest() == MONDAY and len(set(grown.days.tolist())) == len(grown.days)
+    b, c = (grown.names.tolist().index(n) for n in (split, gone))
+    np.testing.assert_allclose(grown.c[-1, b], m.c[m.at[MONDAY], m.names.index(split)], rtol=1e-6)
+    np.testing.assert_allclose(grown.raw_c[-1, b] * 4, grown.c[-1, b], rtol=1e-6)
+    assert np.isnan(grown.c[-1, c]) and np.isfinite(grown.c[-2, c])
+
+
+def test_minutes_are_collected_and_go_on_where_they_stopped(tmp_path, monkeypatch):
+    from yaniv.plays import minutes as mi
+
+    monkeypatch.setattr(mi, "FIRST", date(2026, 6, 1))
+    m = small()
+    now = [at(LEARNED, "20:00")]
+    x = Minutes(tmp_path / "minutes", m.alpaca(lambda: now[0]), markets=MARKETS[:3])
+    asyncio.run(x.collect(LEARNED))
+    first = x.read("QQQ", 2026)
+    assert x.newest() == LEARNED and first["days"][-1] == np.datetime64(LEARNED) and np.datetime64("2026-11-27") not in first["days"], "no short days"
+    n = len(m.asked)
+    asyncio.run(x.collect(LEARNED))
+    assert len(m.asked) == n, "nothing is asked for twice"
+    now[0] = at(TUESDAY, "20:00")
+    asyncio.run(x.collect(TUESDAY))
+    assert len(m.asked) == n + 1 and x.read("SPY", 2026)["days"].tolist()[-2:] == [MONDAY, TUESDAY]
+
+
+# -- learning ----------------------------------------------------------------------------------------------------------
+
+
+class FakeLab(lab.Lab):
+    """Recipes whose results are made up: each has an edge over the first one."""
+
+    start = {"edge": 0.0}
+
+    def __init__(self, folder, n):
+        self.n = n
+        super().__init__(folder)
+
+    def days(self):
+        return np.datetime64("2024-01-01") + np.arange(self.n)
+
+    def words(self, recipe, before):
+        return f"edge {recipe['edge']}"
+
+    def series(self, recipe):
+        r = np.random.default_rng(int(recipe["edge"] * 1e7) + 1)
+        out = 0.001 + recipe["edge"] + 0.002 * r.normal(size=5000)
+        if recipe.get("fades"):
+            out[1000:] -= 0.002
+        return out[:self.n]
+
+    def change(self, recipe, rng):
+        return self.next
+
+    def attempt(self, recipe, mine):
+        return self.series(recipe), True
+
+
+def test_a_change_must_beat_luck_then_new_days_and_can_be_taken_back(tmp_path):
+    x = FakeLab(tmp_path, 1000)
+    x.next = {"edge": 0.00001}
+    assert not x.experiment()["good"] and not x.doc["watched"], "no better than luck"
+    x.next = {"edge": 0.0009, "fades": True}
+    assert x.experiment()["good"]
+    assert x.recipe == {"edge": 0.0}, "it does not take over yet"
+    assert x.experiment() is None, "nothing is tried twice"
+    x = FakeLab(tmp_path, 1000 + lab.WATCH - 1)
+    x.update()
+    assert x.recipe == {"edge": 0.0} and x.doc["watched"][0]["days"] == lab.WATCH - 1
+    x.doc["watched"][0]["recipe"] = {"edge": 0.0009}  # it goes on being good
+    x.n += 1
+    x.update()
+    assert x.recipe == {"edge": 0.0009} and x.doc["changes"][-1]["what"] == "new" and [w["role"] for w in x.doc["watched"]] == ["before"]
+    x.doc["use"]["recipe"] = {"edge": 0.0009, "fades": True}  # and now it stops
+    x.n += lab.GIVE_UP
+    x.update()
+    assert x.recipe == {"edge": 0.0} and x.doc["changes"][-1]["what"] == "back"
+    assert json.loads(x.file.read_text())["use"] == x.doc["use"]
+
+
+def test_the_mark_rises_with_everything_that_was_tried():
+    assert ideas.bar(1) < ideas.bar(10) < ideas.bar(1000)
+    r = np.random.default_rng(0)
+    luck = [ideas.passes(0.001 * r.normal(size=2000), 300) for _ in range(300)]
+    assert sum(luck) <= 1
+
+
+def test_every_change_can_be_said_in_words():
+    rng = np.random.default_rng(1)
+    night, day = object.__new__(lab.NightLab), object.__new__(lab.DayLab)
+    a, b = ranker.START, trend.START
+    for _ in range(300):
+        n, d = night.change(a, rng), day.change(b, rng)
+        assert ranker.in_words(n, a) != "the same" and trend.in_words(d, b) != "the same"
+        a, b = n, d
+
+
+def test_the_learning_leaves_what_is_needed_and_goes_on_the_next_day(folder):
+    report = json.loads((folder / "report.json").read_text())
+    assert report["newest"] == "2026-12-11" and report["night"]["lab"]["tried"] == 1
+    assert report["night"]["year_pct"] > 20 and report["night"]["days"] > 1900, "the made-up market has an edge that can be learned"
+    assert replay.span(folder) == (date(2019, 1, 2), LEARNED)
+    name = json.loads((folder / "model" / "model.json").read_text())["name"]
+    m = small()
+    shutil.rmtree(folder / "days")
+    shutil.rmtree(folder / "minutes")
+    m.fill(folder, MONDAY)
+    said = learn(folder, 0, 0)
+    assert said[-1]["result"]["newest"] == "2026-12-14"
+    assert replay.span(folder) == (date(2019, 1, 2), MONDAY)
+    assert json.loads((folder / "model" / "model.json").read_text())["name"] == name, "one more day is no reason for a new model"
+
+
+# -- trading -----------------------------------------------------------------------------------------------------------
+
+
+def test_the_evening_ranks_as_the_replay_does(folder, repo):
+    """The choice before the close is the one that the same model makes in the study with all prices of the day."""
+    m = small()
+    m.split["ZAD"] = (TUESDAY, 2.0)  # known at Alpaca, not in the files
+    b = Bench(repo, folder, m)
+    b.go(at(MONDAY, "15:45"))
+    assert b.plays.night["picked"] is None, "too early"
+    b.go(at(MONDAY, "15:50") + 5)
+    picked = b.plays.night["picked"]
+    assert picked["ranked"] >= 40 and len(picked["best"]) >= 30 and picked["day"] == "2026-12-14"
+
+    shutil.rmtree(folder / "days")
+    m.fill(folder, MONDAY)
+    past = Past(Prices(folder / "days").panel, lambda days: Prices(folder / "days").one("SPY", days))
+    doc = json.loads((folder / "model" / "model.json").read_text())
+    models = ranker.load(folder / "model", doc["name"], doc["recipe"])
+    part = past.rows.of(len(past.days) - 1, len(past.days))
+    s = ranker.score(models, past.rows.x[part], doc["recipe"])
+    order = [str(past.names[past.rows.stock[part][i]]) for i in np.argsort(-s, kind="stable") if past.price[part][i] <= 1000]  # a tenth of the money must buy one
+    assert [x["symbol"] for x in picked["best"][:10]] == order[:10]
+    assert picked["share"] == past.brake[-1]
+
+
+def test_a_night_from_the_choice_to_the_money(folder, repo):
+    m = small()
+    b = Bench(repo, folder, m)
+    b.go(at(MONDAY, "15:50") + 5, at(MONDAY, "15:58"))
+    picked = b.plays.night["picked"]
+    b.start()  # a restart in between changes nothing
+    b.go(at(MONDAY, "16:02"))
+    held = b.plays.night["holding"]
+    assert len(held["stocks"]) == 10 and held["day"] == "2026-12-14" and [x["symbol"] for x in held["stocks"]] == [x["symbol"] for x in picked["best"][:10]]
+    spent = sum(x["qty"] * x["price"] for x in held["stocks"])
+    assert 0.9 * held["share"] * 10_000 < spent <= held["share"] * 10_000
+    for x in held["stocks"]:
+        assert x["price"] == pytest.approx(m.c[m.at[MONDAY], m.names.index(x["symbol"])], abs=1e-3)
+    first, second = held["stocks"][0], held["stocks"][1]
+    m.split[first["symbol"]] = (TUESDAY, 3.0)
+    m.gone[second["symbol"]] = MONDAY
+    b.start()
+    b.go(at(TUESDAY, "09:20"))
+    assert b.plays.night["holding"], "the market is not open yet"
+    with pytest.raises(ConnectionError):
+        b.go(at(TUESDAY, "09:32"))  # one has no price yet, so it waits
+    b.go(at(TUESDAY, "11:00"))
+    assert b.plays.night["holding"]
+    b.go(at(TUESDAY, "15:59") + 30)
+    assert b.plays.night["holding"] is None and b.plays.night["picked"], "sold late, and the next choice is made at once"
+    trades = repo.trades("night")
+    assert len(trades) == 10
+    by = {t["symbol"]: t for t in trades}
+    assert by[second["symbol"]]["gross"] == 0 and by[second["symbol"]]["exit_reason"] == "no opening price"
+    for t in trades:
+        if t["symbol"] != second["symbol"]:
+            j = m.names.index(t["symbol"])
+            assert t["exit_price"] / t["entry_price"] == pytest.approx(m.o[m.at[TUESDAY], j] / m.c[m.at[MONDAY], j], rel=1e-4), "a split changes nothing"
+        assert t["net"] == pytest.approx(t["gross"] - t["cost"], abs=1e-3) and t["cost"] > 0 and t["entry_ts"] == session(MONDAY).close_ts and t["exit_ts"] == session(TUESDAY).open_ts
+    line, = repo.daily("night")
+    assert line["day"] == TUESDAY and line["trades"] == 10 and line["net"] == pytest.approx(sum(t["net"] for t in trades), abs=0.02)
+    assert b.plays.night["money"] == line["end_equity"] == pytest.approx(10_000 + line["net"])
+
+
+def test_after_a_long_stop_the_night_is_caught_up_with_the_prices_of_then(folder, repo):
+    m = small()
+    b = Bench(repo, folder, m)
+    b.go(at(MONDAY, "22:00"))
+    late = b.plays.night["holding"]
+    second = Repo(db.connect(f"sqlite:///{folder}/other.db"))
+    second.seed()
+    other = Bench(second, folder, m)
+    other.go(at(MONDAY, "15:51"), at(MONDAY, "16:03"))
+    assert late == other.plays.night["holding"], "late or on time, the same choice for the same prices"
+    b.go(at(date(2026, 12, 17), "12:00"))
+    assert len(repo.trades("night")) == 10 and repo.daily("night")[0]["day"] == TUESDAY and b.plays.night["holding"] is None, "what was missed since is not made up"
+
+
+def test_the_kill_switch_keeps_both_out(folder, repo):
+    b = Bench(repo, folder, small())
+    b.killed = True
+    b.go(at(MONDAY, "15:51"), at(MONDAY, "16:02"))
+    assert b.plays.night["holding"] is None and b.plays.night["last"] == "2026-12-14" and not repo.trades("day")
+    b.killed = False
+    b.go(at(MONDAY, "18:00"))
+    assert b.plays.night["holding"] is None, "the evening is over"
+
+
+def test_the_day_strategy_trades_in_mock_as_in_a_replay(folder, repo):
+    """Step by step with the prices of each moment, and in one go from the stored prices: the same trades."""
+    m = small()
+    b = Bench(repo, folder, m)
+    days = [MONDAY, TUESDAY, date(2026, 12, 16), date(2026, 12, 17)]
+    for d in days:
+        s = session(d)
+        seen_open = 0
+        for t in range(s.open_ts + 60, s.close_ts, 420):
+            b.go(t)
+            seen_open += bool(b.plays.now_open)
+            if t == s.open_ts + 60 + 420 * 20:
+                b.start()
+        b.go(s.close_ts + 90, s.close_ts + 200)
+        assert b.plays.now_open == [] and b.plays.day["last"] == d.isoformat()
+    done = repo.trades("day")
+    shutil.rmtree(folder / "minutes")
+    m.fill(folder, days[-1])
+    rules = json.loads((folder / "day.json").read_text())
+    inside = Inside(Minutes(folder / "minutes", markets=MARKETS[:3]))
+    want = [(d.item(), who, x) for d, who, x in inside.moves(rules["rules"], 2026) if d >= np.datetime64(MONDAY) and who in rules["chosen"]["2026"]]
+    assert len(want) >= 4, "a test without trades proves nothing"
+    s = lambda d, k: session(d).open_ts + (k + 1) * 300  # noqa: E731
+    assert sorted((t["symbol"], t["side"], t["entry_ts"], t["exit_ts"]) for t in done) == sorted((w, "long" if x.side > 0 else "short", s(d, x.enter), s(d, x.leave)) for d, w, x in want)
+    for t in done:
+        d, w, x = next(z for z in want if z[1] == t["symbol"] and s(z[0], z[2].enter) == t["entry_ts"])
+        assert t["entry_price"] == pytest.approx(x.entry, abs=0.01) and t["exit_price"] == pytest.approx(x.exit, abs=0.01)
+    lines = repo.daily("day")
+    assert [x["day"] for x in lines] == days and lines[-1]["end_equity"] == pytest.approx(10_000 + sum(t["net"] for t in done), abs=0.05) == b.plays.day["money"]
+
+
+def test_money_can_be_changed_and_starts_a_new_count(folder, repo):
+    b = Bench(repo, folder, small())
+    b.go(at(MONDAY, "16:05"))
+    b.plays.set_money("night", 25_000)
+    assert b.plays.view()["night"] | {"since": None} == {"money": 25_000, "began": 25_000, "since": None, "holding": None, "picked": None}
+    b.t = at(TUESDAY, "11:00")
+    b.plays.set_money("day", 5_000)
+    assert b.plays.day["counts"] == "2026-12-16" and b.plays.night["counts"] == "2026-12-15", "the old trades no longer count"
+    b.go(at(TUESDAY, "12:00"))
+    assert b.plays.day["day"] is None, "it starts with a whole day"
+
+
+def test_whole_shares_for_the_same_money_in_each():
+    assert shares([100.0, 50.0, 300.0], 900) == [3, 6, 1]
+    n = shares([333.0, 7.0, 95.0], 1000)
+    assert sum(a * b for a, b in zip(n, [333.0, 7.0, 95.0], strict=True)) <= 1000 and n[0] == 1
+    assert shares([500.0, 10.0], 600) == [0, 30 + 0] or shares([500.0, 10.0], 600)[0] == 0, "one share too expensive for its part is left out"
+    assert shares([], 100) == [] and shares([5.0], 0) == [0]
+
+
+# -- replays and numbers -----------------------------------------------------------------------------------------------
+
+
+def test_a_replay_adds_up_and_knows_its_limits(folder):
+    fees = FeeTable().table
+    parts = replay.run(folder, date(2025, 3, 3), date(2025, 6, 30), 10_000, fees)
+    for days, trades, money in parts.values():
+        assert days and trades and days[0]["start_equity"] == money
+        assert days[-1]["end_equity"] == pytest.approx(money + sum(t["net"] for t in trades), abs=0.5)
+        assert all(date(2025, 3, 3) <= datetime.fromtimestamp(t["exit_ts"], NY).date() <= date(2025, 6, 30) for t in trades)
+    panel = show.panel({p: ([{**d, "day": d["day"].isoformat()} for d in ds], ts, m) for p, (ds, ts, m) in parts.items()}, replay.fund(folder))
+    json.dumps(panel, allow_nan=False)
+    last = panel["curve"][-1]
+    assert panel["both"]["end_money"] == pytest.approx(last["night"] + last["day"], abs=0.05) and panel["both"]["count"] == panel["night"]["count"] + panel["day"]["count"]
+    assert panel["curve"][0]["fund"] == 20_000
+    dear = replay.run(folder, date(2025, 3, 3), date(2025, 6, 30), 10_000, fees, doubled=True)
+    assert sum(t["cost"] for t in dear["night"][1]) > 1.8 * sum(t["cost"] for t in parts["night"][1])
+    text = show.log_text("Test", {"from": "x"}, parts, [{"ts": 0, "text": "hello"}], None)
+    assert "## The night strategy" in text and text.count("\n") > len(parts["night"][1])
+
+
+def test_a_replay_agrees_with_what_the_learning_measured(folder):
+    """The returns that decide about recipes, and the trades with whole shares and real fees, tell the same story."""
+    recipe, r = replay.night_records(folder)
+    days, _ = replay.night(folder, date(2024, 1, 2), date(2024, 12, 31), 1_000_000, FeeTable())
+    ok = (r["days"] >= np.datetime64("2024-01-02")) & (r["days"] < np.datetime64("2024-12-31"))
+    want = np.nancumsum(np.log1p(r["returns"][ok] * r["brake"][ok]))[-1]
+    assert np.log(days[-1]["end_equity"] / 1_000_000) == pytest.approx(want, abs=0.02)
+    assert next_trading_day(r["days"][ok][0].item()) == days[0]["day"]
+
+
+# -- the nightly study -------------------------------------------------------------------------------------------------
+
+
+def test_the_study_runs_once_an_evening_and_not_around_the_close(repo, tmp_path):
+    from yaniv.config import Config
+    from yaniv.store.files import BarStore
+
+    t = [at(MONDAY, "16:10")]
+    n = nightly.Nightly(repo, BarStore(tmp_path), Config(data_dir=tmp_path), lambda *_: None, alpaca=small().alpaca(lambda: t[0]), now=lambda: t[0])
+    assert n.evening() == LEARNED and n.waits_for() is None, "the prices of Monday are not final yet"
+    t[0] = at(MONDAY, "15:50")
+    assert n.waits_for() == {"close": True}
+    t[0] = at(MONDAY, "17:00")
+    assert n.evening() == MONDAY
+    n.job()
+    n.save({"newest": "2026-12-14", "tried": 3})
+    assert n.waits_for() == {"next": True}
+    t[0] += 86400
+    assert n.waits_for() is None
+    t[0] = at(date(2026, 12, 19), "12:00")
+    assert n.night() == "2026-12-19" and n.evening() == date(2026, 12, 18), "it also learns on a Saturday"
+    assert tonight.SAY >= max(ranker.KNOBS["stocks"]) + 10 and timedelta(seconds=nightly.SECONDS) < timedelta(hours=8)
+
+
+# -- the interface -----------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def client(learned, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from yaniv.api.app import create_app
+    from yaniv.config import Config
+
+    shutil.copytree(learned, tmp_path / "plays")
+    now = at(MONDAY, "16:10") + 17 * 60
+    app = create_app(Config(data_dir=tmp_path, no_login=True, alpaca_key="k", alpaca_secret="s", tasty_secret="", tasty_refresh="", tasty_account="", auto_stop=False), now=lambda: now)
+    e = app.state.engine
+    e.plays.alpaca = small().alpaca(e.now)
+    e.nightly.alpaca = None  # no learning in this test
+    app.state.repo.set("jobs_after_close", "2999-01-01")
+    with TestClient(app) as c:
+        yield c, e, app.state.repo
+
+
+def test_the_screens_get_what_they_show(client):
+    c, e, repo = client
+    end = time.time() + 40
+    while not e.plays.night["holding"] or e.plays.day["last"] != "2026-12-14":
+        assert time.time() < end, e.plays.error
+        time.sleep(0.1)
+    v = c.get("/plays").json()
+    assert v["on"] and v["ready"] and not v["five_minutes"] and v["error"] is None and len(v["night"]["holding"]["stocks"]) == 10 and v["report"]["night"]["year_pct"]
+    r = c.get("/plays/results?start=2026-12-01").json()
+    assert r["both"]["count"] == len(repo.trades("day")) == r["day"]["count"] and r["night"]["count"] == 0 and r["curve"][-1]["date"] == "2026-12-14"
+    assert "What the engine said" in c.get("/plays/log").text
+    assert c.get("/results").json()["count"] == 0, "the five-minute trades have results of their own"
+
+    o = c.get("/plays/test/options").json()
+    assert (o["from"], o["to"]) == ("2019-01-02", "2026-12-11")
+    r = c.get("/plays/test?start=2026-01-01&end=2026-06-30&money=20000").json()
+    assert r["night"]["start_money"] == 20000 and r["both"]["count"] == r["night"]["count"] + r["day"]["count"] > 500 and len(r["trades"]) == 200 and "fund" in r["curve"][0]
+    assert c.get("/plays/test/log?start=2026-05-01&end=2026-05-31").text.count("night") > 3
+    assert c.get("/plays/test?start=2016-01-01&end=2016-06-30").status_code == 409
+    assert c.get("/plays/test?start=2026-01-01&end=2026-06-30&money=nan").status_code == 422
+    assert c.post("/plays/night/money", json={"money": 50}).status_code == 422
+    assert c.post("/plays/night/money", json={"money": 5000}).json() == {"ok": True} and c.get("/plays").json()["night"]["money"] == 5000
+    assert c.post("/five-minutes", json={"on": True}).json() == {"ok": True} and c.get("/status").json()["five_minutes"]

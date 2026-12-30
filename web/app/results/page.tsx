@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { TradeTable } from "@/components/Trades";
 import { CostSplit, DayBars, HBars } from "@/components/charts";
+import { PlayResultsPanel } from "@/components/Strategies";
 import { useStatus } from "@/components/Shell";
 import { Failed, Figures, Head, Icon, Loading, Seg } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -20,10 +21,17 @@ export default function ResultsPage() {
   const [dim, setDim] = useState<"stock" | "setup" | "hour">("stock");
   const [table, setTable] = useState(false);
   const mode = picked ?? status?.mode ?? null;
+  const plays = mode === "paper" && status?.five_minutes === false;
   const start = range === "all" ? "" : `&start=${back(Number(range))}`;
-  const { data: r, error } = useData<Results>(mode && `/results?mode=${mode}${start}`, 60_000);
+  const { data: r, error } = useData<Results>(mode && !plays ? `/results?mode=${mode}${start}` : null, 60_000);
   const { run, error: exportError, busy } = useAction();
   const days = r?.days.length ? r.days.map((d) => d.day) : [nyDay(Date.now() / 1000)];
+  if (plays) return (
+    <>
+      <Head title="Results" actions={<Seg label="Mode" value={mode} onChange={pick} options={[["paper", "Mock"], ["live", "Live"]]} />}>Both strategies in Mock, after costs. Tests never appear on this screen.</Head>
+      <PlayResultsPanel p={null} />
+    </>
+  );
   const name = (s: Slice) => (dim === "setup" ? SETUPS[s.key] ?? s.key : s.key);
   return (
     <>

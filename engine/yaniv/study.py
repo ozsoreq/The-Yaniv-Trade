@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import hashlib
 import json
 import logging
@@ -35,7 +36,7 @@ HERE = Path(__file__).parent
 # What a search never uses. Everything else can change its results, and those of different code are not mixed.
 UNUSED = ("api", "broker/tastytrade.py", "feed", "sources", "testlab", "backtest/walkforward.py", "store/db.py", "store/repo.py", "store/seed.py", "cli.py", "coach.py", "config.py",
           "day_news.py", "day_search.py", "gates.py", "history.py", "jobs.py", "live.py", "modes.py", "recorder.py", "results.py", "retune.py", "study.py", "wide.py", "wide_search.py",
-          "micro_search.py", "slow.py", "slow_search.py")
+          "micro_search.py", "slow.py", "slow_search.py", "plays")
 
 
 def _code() -> str:
@@ -186,9 +187,9 @@ class PriceStudy(Study):
             await self.collect()
         except PermissionError:
             self.why = "Alpaca did not accept the keys."
-        except (httpx.HTTPError, ConnectionError, OSError) as e:
+        except (httpx.HTTPError, OSError) as e:
             log.warning("%s: collecting prices: %s: %s", self.name, type(e).__name__, e)
-            self.why = "Alpaca did not answer as expected."
+            self.why = "The engine's disk is full. In Fly, open Volumes and choose “Expand volume”." if getattr(e, "errno", None) == errno.ENOSPC else "Alpaca did not answer as expected."
         if not await asyncio.to_thread(self.enough):
             self.error = f"{self.why or 'Too few days of prices could be collected.'} It is tried again in half an hour."
             self._not_before = time.monotonic() + RETRY_S

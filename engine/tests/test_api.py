@@ -62,7 +62,7 @@ def test_everything_needs_a_sign_in(tmp_path):
             if route.path in public or method in ("HEAD", "OPTIONS"):
                 continue
             path = route.path
-            for name, v in (("{symbol}", "NVDA"), ("{n}", "1"), ("{version}", "1"), ("{decision}", "approve"), ("{run_id}", "x"), ("{row_id}", "1")):
+            for name, v in (("{symbol}", "NVDA"), ("{n}", "1"), ("{version}", "1"), ("{decision}", "approve"), ("{run_id}", "x"), ("{row_id}", "1"), ("{play}", "night")):
                 path = path.replace(name, v)
             assert c.request(method, path, json={}).status_code == 401, (method, path)
             checked += 1

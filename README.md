@@ -1,8 +1,13 @@
 # Yaniv Trade
 
-An automated trader for twenty large US stocks, built from the "Micro-trading system" design document. It decides once a second, holds for seconds to minutes, and starts with pretend money. Real money stays locked until the gates in the document have passed on real prices.
+An automated trader for US stocks, built from the "Micro-trading system" design document. It starts with pretend money, and real money stays locked until the gates in the document have passed on real prices.
 
-> **It has not been shown to make money.** The starting signal weights were set by hand. The prices made by `yaniv demo` are invented, and any profit on them means nothing.
+It trades in two ways:
+
+- **The day and the night strategy**, the main part of Mock. They hold from half an hour to one night, learned from ten years of prices, and try to improve themselves every evening.
+- **The five-minute trades** of the design document, in twenty large stocks, decided once a second. They lost money in Test and in Mock even before costs, so in Mock they are off unless you turn them on.
+
+> **Neither has been shown to make money with real orders.** Good past years are no promise. The prices made by `yaniv demo` are invented, and any profit on them means nothing.
 
 - `engine/`: Python. Strategy, risk limits, pretend broker, tastytrade adapter, tests, API and command line.
 - `web/`: Next.js. The screens: Test (past days), Mock (live prices, pretend money), Live (real money), Results, Stocks, Capabilities, and Control (modes and gates). In the code and the records, Mock is called `paper`.
@@ -27,7 +32,41 @@ cd web && npm install && npm run build && npm start
 
 Open http://localhost:3000 and start a replay on the Test screen.
 
+## The day and the night strategy
+
+Both run in Mock on Alpaca's free prices, each with pretend money of its own ($10,000 to start with). They start by themselves once `ALPACA_KEY_ID` and `ALPACA_SECRET_KEY` are set and the first learning is done. The code is in `engine/yaniv/plays/`.
+
+**Night** (`night.py`, `ranker.py`, `features.py`). Ten minutes before the close it ranks the thousand most traded stocks and buys the 30 best at the closing price. It sells them at the next opening price. Both trades happen while the market is open. The ranking comes from XGBoost models that learned, from every night since 2016, which stocks did better than the others until the next open. While the S&P 500 is below its average of 200 days, only half of the money is used.
+
+**Day** (`trend.py`, `minutes.py`). It knows how far each market usually is from its opening price at each time of day. When one is clearly further away, it joins the move, up or down. It looks every half hour, leaves when the move fades, and ends every day with nothing. It trades up to 8 of 27 markets: seven index funds and the twenty stocks. Each year's markets are chosen from the years before.
+
+**What both did in the past**, in the replay of the Test screen: $10,000 each, whole shares, after costs, with each year decided only by what was known before it (January 2019 to December 2026):
+
+| | A year | Largest fall | Trades a day |
+| --- | --- | --- | --- |
+| Night | 37% | 25% | 30 |
+| Day | 7% | 10% | 6 |
+| Both together | 28% | 17% | 36 |
+| S&P 500 fund, bought once and kept | 16% | 34% | |
+
+Expect clearly less from now on. The recipes were chosen by people who had seen these years, and an edge that is known gets smaller. The night strategy made most of its money in four of the eight years and lost in one. It assumes 0.025% lost per order at the open and at the close besides the fees, and that short sales of the day strategy find shares to borrow.
+
+**Every evening** (`nightly.py`, `learn.py`, `lab.py`), 45 minutes after the close, the engine adds the newest prices, and a process of its own does the rest:
+
+1. It works out what both strategies did that day, and makes a new model once a month.
+2. For up to four hours it makes up changes to its own recipes: other settings, or new signals that it combines from prices and volume (`ideas.py`). Each is replayed on all years. The score that a change needs rises with the number of changes tried, because many tries always find something that looks good by luck.
+3. A change that passes is watched on at least 21 new trading days. It takes over only if it stays ahead on them, and is dropped after 63 days otherwise.
+4. The recipe before is watched too. If it does clearly better from then on, the strategy goes back to it.
+
+The first time takes longer: about half an hour or more to load ten years of prices, and then roughly an hour of learning on a small server. It needs about 400 MB of free disk for a while, 220 MB afterwards, and 1 GB of memory. The prices include companies that are gone (`names.txt`), because without them any past looks too good.
+
+**Test** replays both on any days since 2019 in some seconds. **Coach** shows what was learned, tried and changed. A restart loses nothing: the engine catches up with the prices of the right moment. The kill switch keeps both out of the market.
+
+They never trade real money. They run only while Mock uses Alpaca's late prices, not with a tastytrade account.
+
 ## From here to real money
+
+The gates are about the five-minute trades.
 
 | Gate | What it needs | How |
 | --- | --- | --- |
@@ -98,6 +137,8 @@ XGBoost is only used to learn. Approved trees are stored as plain numbers, and t
 It never touches position size, the daily loss limit, the kill switch or the gates. Approved settings were chosen with those newest days, so gate 2 does not accept them as unseen days any more. The thresholds are in `thresholds.py`. The "Automatic coach" checkbox under Capabilities turns it off.
 
 
+The training, the coach and the measurements above only run while the five-minute trades are on.
+
 Without a tastytrade account, Mock runs on Alpaca's free prices, 17 minutes late. When the engine starts in the middle of a day, it catches up from the open or from where it stopped. The mock trial and live trading need real-time prices and refuse the late ones.
 
 The gates need two years: use `yaniv download` for those.
@@ -151,12 +192,12 @@ cd engine && .venv/bin/pytest && .venv/bin/ruff check .
 
 Set `TEST_DATABASE_URL` to run the database tests on Postgres. That test **erases** the database it is given.
 
-`web/tests/e2e.cjs` and `web/tests/sign-in.cjs` check the screens in a browser. They need Playwright, which is not installed with the app; the first lines of each file say how to start them.
+`web/tests/e2e.cjs` and `web/tests/sign-in.cjs` check the screens in a browser. `web/tests/plays.cjs` does the same for the day and the night strategy, with `engine/tests/plays_server.py`: an engine on a made-up market whose clock can be moved. They need Playwright, which is not installed with the app; the first lines of each file say how to start them.
 
 ## Not proven yet
 
-- **tastytrade, Alpaca, SEC, BLS and the Bank of Israel were never called for real.** Their message formats come from the official libraries and public documentation, and are tested only against copies of those messages. Start with `yaniv broker-check --sandbox`.
-- **The Fly, Neon, R2, Telegram and Vercel setup has not been deployed.** The database layer was tested on a local Postgres.
+- **tastytrade, SEC, BLS and the Bank of Israel were never called for real.** Their message formats come from the official libraries and public documentation, and are tested only against copies of those messages. Start with `yaniv broker-check --sandbox`.
+- **Neon, R2 and Telegram have not been used with a deployed engine.** The database layer was tested on a local Postgres.
 - **Live prices may be thinned out.** tastytrade can combine quotes that arrive close together, which weakens the order-flow signal. Past quotes are therefore combined in the same way, ten a second at most, but that rate is an assumption. Every evening the engine compares the live volume and order flow with Alpaca's record and alerts you when they differ.
 - **Earnings dates are estimates** until you confirm them on each stock's page. A stock is not traded in its estimated window. The January 2027 jobs report date is also a guess.
 - **Past Tesla delivery dates and bank earnings days are not in the calendar**, so past tests trade on those days where live trading would pause.

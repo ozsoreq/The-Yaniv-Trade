@@ -32,7 +32,7 @@ export function scale(low: number, top: number) {
 }
 
 /** Profit by day: gains above the line, losses below it. */
-export function DayBars({ days }: { days: { day: string; net: number; trades: number; cost?: number }[] }) {
+export function DayBars({ days }: { days: { day: string; net: number; trades?: number; cost?: number }[] }) {
   const [box, w, H] = useSize(260);
   const [at, setAt] = useState<number | null>(null);
   const L = 64, T = 12, B = 26;
@@ -55,7 +55,7 @@ export function DayBars({ days }: { days: { day: string; net: number; trades: nu
         })}
         {days.map((x, i) => i % every === 0 && <text key={x.day} x={L + i * slot + slot / 2} y={H - 6} textAnchor="middle" fontSize="12" fill="var(--ink-3)">{dayMonth(x.day)}</text>)}
       </svg>
-      {d && at !== null && <div className="tip" style={{ top: 4, ...(L + at * slot > w / 2 ? { right: w - L - at * slot + 6 } : { left: L + (at + 1) * slot + 6 }) }}><b>{signed(d.net)}</b><br />{fmtDay(d.day)}<br />{count(d.trades, "trade")}{d.cost !== undefined && `, ${usd(d.cost)} in costs`}</div>}
+      {d && at !== null && <div className="tip" style={{ top: 4, ...(L + at * slot > w / 2 ? { right: w - L - at * slot + 6 } : { left: L + (at + 1) * slot + 6 }) }}><b>{signed(d.net)}</b><br />{fmtDay(d.day)}{d.trades !== undefined && <><br />{count(d.trades, "trade")}</>}{d.cost !== undefined && `, ${usd(d.cost)} in costs`}</div>}
     </div>
   );
 }

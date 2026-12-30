@@ -1,0 +1,371 @@
+"""Runs both strategies in Mock, on the engine's clock, which is as late as the prices.
+
+Night: ten minutes before the close it ranks the stocks, buys the best at the closing price, and sells them at the next
+opening price. Both trades happen while the market is open. Day: it follows strong moves of a few funds and ends every
+day with nothing.
+
+Nothing is lost when the engine stops: what has to be done follows from the saved state and from past prices, so it is
+caught up on later with the prices of the right moment. Never used for real money.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import sys
+import threading
+import time
+from collections.abc import Callable
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+import numpy as np
+
+from ..clock import Session, is_trading_day, next_trading_day, ny_datetime, previous_trading_day, session
+from ..costs import FeeTable
+from ..feed.alpaca import AlpacaHistory
+from ..store.repo import Repo
+from ..testlab.manager import SAFE_ENV, give_way
+from . import tonight, trend
+from .account import NIGHT_LOSS, finished, shares, summary
+from .minutes import BAR_MIN, KEPT, as_minutes, day_values, iso, split
+from .prices import Prices, tie
+from .replay import day_rules, of_move
+from .version import CODE
+
+log = logging.getLogger(__name__)
+MONEY = 10_000.0
+PICK_S = 600  # before the close
+SETTLED_S = 60  # after the open or the close, for its official price
+LOOK_S = 5
+RETRY_S = 30
+FRESH_S = 60  # how often the prices of the day strategy are read
+RANK_S = 600  # the ranking takes seconds; after this long something is wrong
+NIGHT, DAY = "play:night", "play:day"
+
+
+def fresh(**more: Any) -> dict[str, Any]:
+    return {"money": MONEY, "began": MONEY, "since": None, **more}
+
+
+class Plays:
+    def __init__(self, repo: Repo, folder: Path, alpaca: AlpacaHistory | None, now: Callable[[], float], tell: Callable[[str, str, bool], None], killed: Callable[[], bool] = lambda: False,
+                 command: list[str] | None = None):
+        self.repo, self.folder, self.alpaca, self.now, self.tell, self.killed = repo, folder, alpaca, now, tell, killed
+        self.command = command or [sys.executable, "-m", "yaniv.plays.tonight"]
+        self.prices = Prices(folder / "days", alpaca)
+        self.on: Callable[[], bool] = lambda: True  # only in Mock
+        self.error: str | None = None
+        self.night: dict[str, Any] = repo.get(NIGHT) or fresh(holding=None, picked=None, last=None)
+        self.day: dict[str, Any] = repo.get(DAY) or fresh(day=None, done=[], stop=None, last=None)
+        self.now_open: list[dict[str, Any]] = []  # what the day strategy holds at the moment
+        self.seen: dict[str, Any] = {}  # the last prices of the day strategy and its bands, for the screen
+        self._past: tuple[tuple[date, tuple[str, ...]], dict[str, list[dict[str, Any]]]] | None = None
+        self._read_at = 0.0
+        self._lock = threading.Lock()
+        self._proc: asyncio.subprocess.Process | None = None
+
+    # -- the loop ------------------------------------------------------------------------------------------------------
+
+    async def run(self) -> None:
+        while True:
+            wait = LOOK_S
+            try:
+                if self.alpaca and self.on():
+                    await self.step()
+                self.error = None
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.exception("the strategies could not go on")
+                self.error = "Alpaca did not answer as expected. It is tried again in half a minute." if isinstance(e, httpx.HTTPError | ConnectionError) else \
+                    "Alpaca did not accept the keys." if isinstance(e, PermissionError) else f"Something went wrong ({type(e).__name__}). It is tried again in half a minute."
+                wait = RETRY_S
+            await asyncio.sleep(wait)
+
+    async def step(self) -> None:
+        now = self.now()
+        await self._night(now)
+        await self._day(now)
+
+    def _save(self, play: str, state: dict[str, Any], trades: list[dict[str, Any]], day: dict[str, Any] | None) -> None:
+        """All of it at once, or none of it."""
+        mode = play.partition(":")[2]
+        batch: list[tuple[str, dict[str, Any]]] = [("trade", t) for t in trades]
+        if day:
+            batch.append(("day", day))
+        self.repo.save_batch(mode, [*batch, ("state", {"key": play, "value": state})])
+
+    # -- night ---------------------------------------------------------------------------------------------------------
+
+    @property
+    def ready(self) -> bool:
+        """Whether a model is there that was made by this version of the code."""
+        with contextlib.suppress(OSError, ValueError, KeyError):
+            return json.loads((self.folder / "model" / "model.json").read_text())["code"] == CODE and self.prices.newest() is not None
+        return False
+
+    async def _night(self, now: float) -> None:
+        held = self.night["holding"]
+        if held:
+            morning = next_trading_day(date.fromisoformat(held["day"]))
+            if now >= session(morning).open_ts + SETTLED_S:
+                await self._sell(held, morning, now)
+                held = self.night["holding"]
+        today = ny_datetime(now).date()
+        evening = today if is_trading_day(today) and now >= session(today).close_ts - PICK_S else previous_trading_day(today)
+        s = session(evening)
+        if held or now >= session(next_trading_day(evening)).open_ts or self.night["last"] == evening.isoformat():
+            return
+        picked = self.night["picked"]
+        if self.killed():
+            if now >= s.close_ts + SETTLED_S:
+                state = {**self.night, "picked": None, "last": evening.isoformat()}
+                await asyncio.to_thread(self._save, NIGHT, state, [], None)
+                self.night = state
+                self.tell("night", "The night strategy bought nothing, because the kill switch is on.", False)
+            return
+        if not picked or picked["day"] != evening.isoformat():
+            if not self.ready:
+                return
+            picked = await self._pick(evening, s)
+            state = {**self.night, "picked": picked}
+            await asyncio.to_thread(self._save, NIGHT, state, [], None)
+            self.night = state
+            self.tell("night", f"The night strategy ranked {picked['ranked']} stocks and will buy the {picked['stocks']} best at the close.", False)
+        if now >= s.close_ts + SETTLED_S:
+            await self._buy(picked, evening, s)
+
+    async def _daily(self, symbols: tuple[str, ...], start: date, end: float, adjustment: str) -> dict[str, dict[str, dict[str, float]]]:
+        assert self.alpaca
+        out: dict[str, dict[str, dict[str, float]]] = {}
+        for i in range(0, len(symbols), 500):
+            got = await self.alpaca.bars_of_known(symbols[i:i + 500], "1Day", start.isoformat(), iso(end), adjustment=adjustment)
+            out |= {s: {b["t"][:10]: b for b in rows} for s, rows in got.items()}
+        return out
+
+    async def _pick(self, evening: date, s: Session) -> dict[str, Any]:
+        """Rank the stocks with what was known ten minutes before the close."""
+        assert self.alpaca
+        names = tuple(await asyncio.to_thread(tonight.ask, self.prices, evening))
+        until, end = s.close_ts - PICK_S, min(self.now(), s.close_ts + 3600)
+        clean = await self._daily(names, evening - timedelta(days=12), end, "all")
+        last: dict[str, float] = {}
+        for i in range(0, len(names), 500):
+            for sym, rows in (await self.alpaca.bars_of_known(names[i:i + 500], "1Min", iso(until - 900), iso(until - 1))).items():
+                if rows:
+                    last[sym] = rows[-1]["c"]
+        raw = await self._daily(names, evening, end, "raw")
+        days, closes = await asyncio.to_thread(self._recent, names, evening)
+        key, rows = evening.isoformat(), {}
+        for j, sym in enumerate(names):
+            mine = clean.get(sym, {})
+            if key not in mine or key not in raw.get(sym, {}) or sym not in last:
+                continue
+            scale = tie({t: [b["o"], b["h"], b["l"], b["c"]] for t, b in mine.items()}, days, closes[:, j])
+            if scale is None:
+                continue
+            split = mine[key]["c"] / raw[sym][key]["c"]  # 1, except on old days that a split or dividend changed since
+            rows[sym] = [mine[key]["o"] * scale, last[sym] * split * scale, last[sym]]
+        if len(rows) < len(names) / 2:
+            raise ConnectionError("too few prices for tonight")
+        job = {"day": key, "rows": rows}
+        await asyncio.to_thread((self.folder / "tonight.json").write_text, json.dumps(job))
+        return {**await self._rank(), "at": until}
+
+    def _recent(self, names: tuple[str, ...], before: date) -> tuple[list[date], np.ndarray]:
+        """The stored closes of the last weeks, which tie today's prices to their scale."""
+        years = self.prices.years()
+        p = self.prices.panel(years[-2] if len(years) > 1 else years[0])
+        use = np.flatnonzero(p.days < np.datetime64(before))[-20:]
+        at = {n: i for i, n in enumerate(p.names.tolist())}
+        return p.days[use].astype("datetime64[D]").tolist(), p.c[use][:, [at[n] for n in names]]
+
+    async def _rank(self) -> dict[str, Any]:
+        self._proc = p = await asyncio.create_subprocess_exec(*self.command, str(self.folder), stdout=asyncio.subprocess.PIPE, limit=1024 * 1024, env={k: os.environ[k] for k in SAFE_ENV if k in os.environ})
+        give_way(p.pid)
+        try:
+            out, _ = await asyncio.wait_for(p.communicate(), RANK_S)
+        finally:
+            if p.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    p.kill()
+                await p.wait()
+            self._proc = None
+        if p.returncode:
+            raise RuntimeError(f"the ranking ended with code {p.returncode}")
+        return json.loads(out)
+
+    async def _buy(self, picked: dict[str, Any], evening: date, s: Session) -> None:
+        """At the official closing price, which is the price of the closing auction."""
+        best = picked["best"][:picked["stocks"]]
+        got = await self._daily(tuple(b["symbol"] for b in best), evening, min(self.now(), s.close_ts + 3600), "raw")
+        rows = [(b, got[b["symbol"]][evening.isoformat()]["c"]) for b in best if evening.isoformat() in got.get(b["symbol"], {})]
+        if len(rows) < len(best) / 2:
+            raise ConnectionError("the closing prices are not here yet")
+        counts = shares([p for _, p in rows], self.night["money"] * picked["share"])
+        stocks = [{"symbol": b["symbol"], "qty": n, "price": p, "rank": i + 1} for i, ((b, p), n) in enumerate(zip(rows, counts, strict=True)) if n]
+        state = {**self.night, "since": self.night["since"] or evening.isoformat(), "last": evening.isoformat(), "picked": None,
+                 "holding": {"day": evening.isoformat(), "ts": s.close_ts, "share": picked["share"], "stocks": stocks}}
+        await asyncio.to_thread(self._save, NIGHT, state, [], None)
+        self.night = state
+        half = " It used half of its money, because the market is below its average of 200 days." if picked["share"] < 1 else ""
+        self.tell("night", f"The night strategy bought {len(stocks)} stocks at the close for {sum(x['qty'] * x['price'] for x in stocks):,.0f} dollars.{half}", False)
+
+    async def _sell(self, held: dict[str, Any], morning: date, now: float) -> None:
+        """At the official opening price, which is the price of the opening auction."""
+        evening = date.fromisoformat(held["day"])
+        s = session(morning)
+        names = tuple(x["symbol"] for x in held["stocks"])
+        got = await self._daily(names, evening, min(now, s.close_ts), "all")
+        a, b = held["day"], morning.isoformat()
+        late = [n for n in names if b not in got.get(n, {})]
+        if late and now < s.close_ts:
+            if now < s.open_ts + 1800 or len(late) > len(names) / 2:
+                raise ConnectionError(f"no opening price yet for {len(late)} stocks")
+            if now < s.close_ts - 60:  # a stock that is halted opens later in the day. Wait for it, and sell all together
+                return
+        fees, trades = FeeTable(self.repo.fees()), []
+        for x in held["stocks"]:
+            bars = got.get(x["symbol"], {})
+            # Without splits and dividends, because a split changes the number of shares and a dividend is paid to us
+            made = bars[b]["o"] / bars[a]["c"] if a in bars and b in bars else 1.0
+            trades.append(finished("night", x["symbol"], 1, x["qty"], (held["ts"], x["price"]), (s.open_ts, x["price"] * made), fees, loss=NIGHT_LOSS, reason=f"number {x['rank']} of the evening",
+                                   exit_reason="next open" if b in bars else "no opening price", exit_text="Sold at the open" if b in bars else "Not traded any more", signals={"rank": x["rank"]}))
+        line = summary(morning, self.night["money"], trades)
+        state = {**self.night, "holding": None, "money": line["end_equity"], "sold": {"day": b, "net": line["net"]}}
+        await asyncio.to_thread(self._save, NIGHT, state, trades, line)
+        self.night = state
+        self.tell("night", f"The night strategy sold {len(trades)} stocks at the open: {line['net']:+,.2f} dollars after costs, {line['wins']} of them won.", True)
+
+    # -- day -----------------------------------------------------------------------------------------------------------
+
+    async def _day(self, now: float) -> None:
+        today = ny_datetime(now).date()
+        s = session(today) if is_trading_day(today) else None
+        if not s or s.is_early_close or now < s.open_ts + 300 or self.day["last"] == today.isoformat():
+            if not s or now < s.open_ts:
+                self.now_open, self.seen = [], {}
+            return
+        over = now >= s.close_ts + SETTLED_S
+        state = dict(self.day)
+        if state["day"] != today.isoformat():
+            # The rules of a day stay the same, also when the learning finds better ones in the meantime
+            known = await asyncio.to_thread(day_rules, self.folder)
+            if not known or not (chosen := known["chosen"].get(str(today.year))):
+                return  # nothing was learned yet
+            state |= {"day": today.isoformat(), "done": [], "stop": None, "start": state["money"], "since": state["since"] or today.isoformat(), "rules": known["rules"], "markets": chosen}
+        stopping = self.killed() and state["stop"] is None
+        if not over and time.monotonic() - self._read_at < FRESH_S and not stopping:
+            return
+        self._read_at = time.monotonic()
+        if stopping:  # pressed before the day was looked at the first time, it keeps the strategy out of all of it
+            state["stop"] = 0 if self.day["day"] != today.isoformat() else int(now - s.open_ts) // (trend.MARK_MIN * 60)  # what is held is sold at the next of the five-minute marks
+        fees = FeeTable(self.repo.fees())
+        trades, still, seen = await self._look(today, s, now, over, state, fees)
+        new = [t for t in trades if t["id"] not in state["done"]]
+        state["done"] = [t["id"] for t in trades]
+        state["money"] = round(state["start"] + sum(t["net"] for t in trades), 2)
+        line = None
+        if over:
+            state["last"] = today.isoformat()
+            line = summary(today, state["start"], trades)
+        await asyncio.to_thread(self._save, DAY, state, new, line)
+        self.day, self.now_open, self.seen = state, still, seen
+        for t in new:
+            self.tell("day", f"The day strategy {'sold' if t['side'] == 'long' else 'bought back'} {t['qty']} {t['symbol']}: {t['net']:+,.2f} dollars after costs. {t['exit_text']}.", False)
+        if over:
+            self.tell("day", f"The day strategy is done for today: {line['net']:+,.2f} dollars after costs in {len(trades)} trades." if trades else "The day strategy made no trade today. No move was strong enough.", True)
+
+    async def _look(self, today: date, s: Session, now: float, over: bool, state: dict[str, Any], fees: FeeTable) -> tuple[list[dict], list[dict], dict[str, Any]]:
+        assert self.alpaca
+        rules, markets = state["rules"], tuple(state["markets"])
+        past = await self._before(today, markets, rules["days"] + 6)
+        # A minute counts once it is over
+        got = await self.alpaca.bars(markets, "1Min", iso(s.open_ts), iso(min(now, s.close_ts) // 60 * 60 - 1))
+        trades, still, seen = [], [], {}
+        for m in markets:
+            days = [*past[m], day_values(got[m], s.open_ts, over, 1)]
+            x = as_minutes(np.array([d["open"] for d in days]), np.array([d["close"] for d in days]), *(np.stack([d[k] for d in days]) for k in KEPT))
+            up, down = trend.bands(x, rules["band"], rules["days"])
+            here = np.flatnonzero(np.isfinite(x.price[-1]))
+            if len(here):
+                k = int(here[-1])
+                seen[m] = {"price": float(x.price[-1, k]), "up": _known(up[-1, k]), "down": _known(down[-1, k]), "open": _known(x.open[-1])}
+            for move in trend.moves(x, rules, state["stop"] if state["stop"] is not None else trend.MARKS):
+                if move.day != len(days) - 1:
+                    continue
+                t = of_move(m, move, today, state["start"] / len(markets), fees)
+                if t is None:
+                    continue
+                if move.open:
+                    still.append({k: t[k] for k in ("symbol", "side", "qty", "entry_ts", "entry_price")} | {"price": move.exit, "pnl": t["net"]})
+                else:
+                    trades.append(t)
+        return sorted(trades, key=lambda t: t["exit_ts"]), still, seen
+
+    async def _before(self, today: date, markets: tuple[str, ...], n: int) -> dict[str, list[dict[str, Any]]]:
+        """The last full days, which say what is usual."""
+        if self._past and self._past[0] == (today, markets):
+            return self._past[1]
+        assert self.alpaca
+        days: list[date] = []
+        d = today
+        while len(days) < n:
+            d = previous_trading_day(d)
+            if not session(d).is_early_close:
+                days.append(d)
+        days.reverse()
+        bars = await self.alpaca.bars(markets, f"{BAR_MIN}Min", iso(session(days[0]).open_ts), iso(session(days[-1]).close_ts - 1))
+        out = {}
+        for m in markets:
+            by_day = split(bars[m])
+            out[m] = [day_values(by_day[d.isoformat()], session(d).open_ts, True) for d in days if d.isoformat() in by_day]
+        if any(len(d) < n - 3 for d in out.values()):
+            raise ConnectionError("too few past days")
+        self._past = ((today, markets), out)
+        return out
+
+    # -- for the screen ------------------------------------------------------------------------------------------------
+
+    def today(self) -> float:
+        """What both made today after costs, open trades included."""
+        d = ny_datetime(self.now()).date().isoformat()
+        sold = self.night.get("sold")
+        out = sold["net"] if sold and sold["day"] == d else 0.0
+        if self.day["day"] == d and "start" in self.day:
+            out += self.day["money"] - self.day["start"] + sum(x["pnl"] for x in self.now_open)
+        return round(out, 2)
+
+    def view(self) -> dict[str, Any]:
+        n, d = self.night, self.day
+        picked = n["picked"]
+        return {"on": self.alpaca is not None and self.on(), "ready": self.ready, "error": self.error,
+                "night": {"money": n["money"], "began": n["began"], "since": n["since"], "holding": n["holding"],
+                          "picked": picked and {"day": picked["day"], "ranked": picked["ranked"], "share": picked["share"], "best": picked["best"][:picked["stocks"]]}},
+                "day": {"money": d["money"], "began": d["began"], "since": d["since"], "open": self.now_open, "seen": self.seen, "markets": d.get("markets") or [], "over": d["last"] == d["day"], "today": d["day"]}}
+
+    def set_money(self, play: str, money: float) -> None:
+        """Start again with other pretend money. What is held is let go. Finished trades stay in the log, but the numbers count from here."""
+        now = self.now()
+        today = ny_datetime(now).date()
+        begun = is_trading_day(today) and now >= session(today).open_ts
+        first = next_trading_day(today) if begun or not is_trading_day(today) else today
+        new = {"money": money, "began": money, "counts": first.isoformat()}
+        if play == "night":
+            state = fresh(holding=None, picked=None, last=None) | new
+            self._save(NIGHT, state, [], None)
+            self.night = state
+        else:
+            state = fresh(day=None, done=[], stop=None, last=today.isoformat() if begun else self.day["last"]) | new  # it starts with a whole day
+            self._save(DAY, state, [], None)
+            self.day = state
+
+
+def _known(x: float) -> float | None:
+    return round(float(x), 4) if np.isfinite(x) else None

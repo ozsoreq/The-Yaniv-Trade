@@ -37,6 +37,8 @@ async def after_close(e: LiveEngine, day: date) -> None:
         ("Refreshing exchange rates", lambda: refresh_fx(e.repo, day)),
         ("Cleaning up", lambda: asyncio.to_thread(clean_up, e.repo, e.store, day)),
     ]
+    if not e.five_minutes:
+        steps = steps[2:]  # only the five-minute trades need every second of the day. When they are turned on, what is missing is loaded
     for name, step in steps:
         e.job = name
         try:

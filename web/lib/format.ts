@@ -50,14 +50,18 @@ export const signed = (v: number, digits = 2) => {
   const r = Number(v.toFixed(digits));
   return (r > 0 ? "+" : "") + usd(r === 0 ? 0 : r, digits);
 };
-export const pct = (v: number, digits = 1) => minus(`${v.toFixed(digits)}%`);
+/** Without cents once they no longer matter. */
+export const cents = (v: number) => (Math.abs(v) >= 100_000 ? 0 : 2);
+/** For the axis of a chart: "$1.5M" from a million on. */
+export const axisUsd = (v: number, step: number) => (Math.abs(v) >= 1e6 ? `${minus(usd(v / 1e6, step < 1e5 ? 2 : step < 1e6 ? 1 : 0))}M` : usd(v, step < 1 ? 2 : 0));
+export const pct = (v: number, digits = 1) => minus(`${v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}%`);
 export const signedPct = (v: number, digits = 2) => (v > 0 ? "+" : "") + pct(v, digits);
 export const num = (v: number, digits = 0) => minus(v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }));
 export const price = (v: number) => num(v, 2);
 export const count = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 1 ? one : many}`;
 export const duration = (s: number) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`);
 export const tone = (v: number) => (v > 0.004 ? "up" : v < -0.004 ? "down" : "");
-export const SETUPS: Record<string, string> = { breakout: "Breakout", pullback: "Pullback", snapback: "Snap-back", practice: "Practice", recovered: "Recovered" };
+export const SETUPS: Record<string, string> = { breakout: "Breakout", pullback: "Pullback", snapback: "Snap-back", practice: "Practice", recovered: "Recovered", night: "Night", day: "Day" };
 export const COSTS: Record<string, string> = { spread: "Spread", slippage: "Slippage", commission: "Commission", clearing: "Clearing", regulatory: "Regulatory fees" };
 /** The engine calls pretend money on live prices "paper". On screen it is Mock. */
 export const modeName = (mode: string | undefined) => (mode === "live" ? "live" : "mock");

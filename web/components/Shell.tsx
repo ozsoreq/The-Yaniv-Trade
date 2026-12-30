@@ -142,7 +142,7 @@ function TopBar({ status, live, test, reload }: { status: Status | null; live: C
   const mode = onTest ? "test" : real;
   const engineKilled = live.view?.killed || status?.killed || false;
   const killed = inTest ? test.killed : engineKilled;
-  const profit = onTest ? test?.profit ?? null : live.view ? live.view.pnl : status ? status.today?.net ?? 0 : null;
+  const profit = onTest ? test?.profit ?? null : status || live.view ? (live.view ? live.view.pnl : status!.today?.net ?? 0) + (status?.plays_today ?? 0) : null;
   const stop = async () => { setUnsaved(!(await api.post<{ saved: boolean }>("/kill")).saved); await reload(); };
   const label = inTest ? "Kill switch, test" : onTest ? `Kill switch, ${real === "live" ? "LIVE" : "mock"}` : "Kill switch";
   return (

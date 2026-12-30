@@ -5,11 +5,13 @@ import type { ReactNode } from "react";
 import { DayNews } from "@/components/DayNews";
 import { useStatus } from "@/components/Shell";
 import { Failed, Head, Loading, Notice, Progress } from "@/components/ui";
+import { HowItLearns, Learned, LearningNow } from "@/components/Learning";
 import { Slow } from "@/components/Slow";
 import { Wide } from "@/components/Wide";
 import { api } from "@/lib/api";
 import { count, day, num, signed } from "@/lib/format";
 import { useAction, useData } from "@/lib/hooks";
+import type { Plays } from "@/lib/plays";
 import type { Change } from "@/lib/types";
 
 type Tally = { trades: number; net: number; gross: number; cost: number; win_rate: number | null };
@@ -29,7 +31,25 @@ const STATUS = { proposed: "Waits for you", approved: "Approved", rejected: "Rej
 const MODEL: Record<Model, string> = { ridge: "Weighted sum (ridge)", trees: "Decision trees (XGBoost)" };
 const time = (m: number) => (m < 90 ? count(m, "minute") : `${num(m / 60, 1)} hours`);
 
-export default function CoachScreen() {
+export default function CoachPage() {
+  const { status } = useStatus();
+  const { data: p, error } = useData<Plays>("/plays", 15_000);
+  if (!status || (!p && !error)) return <Loading />;
+  if (!p || (!p.on && !p.report)) return <OldCoach />; // an engine without both strategies, or without real prices
+  const old = status.five_minutes === true;
+  return (
+    <>
+      <Head title="Coach">Both strategies learn from every new day, and try to improve themselves each night.</Head>
+      <LearningNow v={p.learning} first={!p.ready} />
+      {p.report && <Learned r={p.report} />}
+      <HowItLearns />
+      {old ? <OldCoach part /> : <p className="muted">The coach of the five-minute trades rests while those are off. You can turn them on at the bottom of the <Link href="/mock">Mock screen</Link>.</p>}
+    </>
+  );
+}
+
+/** The coach of the five-minute trades. */
+function OldCoach({ part = false }: { part?: boolean }) {
   const { data, error, reload } = useData<Coach>("/coach", 10_000);
   const { reload: status } = useStatus();
   if (!data && error === "Not Found") return <><Head title="Coach">It tests other settings on past days by itself.</Head><Notice kind="warn">The engine still runs an older version without the coach. In Fly, open the app and choose “Deploy now”.</Notice></>;
@@ -37,7 +57,8 @@ export default function CoachScreen() {
   const [last, ...older] = data.reports;
   return (
     <>
-      <Head title="Coach">It tests other settings on past days by itself, and suggests a change only when that clearly worked better. Nothing changes until you approve it.</Head>
+      {part ? <div className="head"><div><h2>Coach of the five-minute trades</h2><p className="muted">It suggests a change only when that clearly worked better on past days. Nothing changes until you approve it.</p></div></div>
+        : <Head title="Coach">It tests other settings on past days by itself, and suggests a change only when that clearly worked better. Nothing changes until you approve it.</Head>}
       <Now c={data} />
       {last && <Latest key={last.version} r={last} done={async () => { await Promise.all([reload(), status()]); }} />}
       {older.length > 0 && <section className="panel"><h2>Earlier runs</h2><div className="scroll"><table className="fold">
