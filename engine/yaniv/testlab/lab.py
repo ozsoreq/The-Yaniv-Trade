@@ -324,16 +324,16 @@ class PositionLimits(Drill):
         sent = self.lab.broker.sent
         fourth = self.lab.practice_entry(everyone=True)
         biggest = max(x.notional() / t.equity() * 100 for x in t.trades.values())
-        keep, t.entries_today = t.entries_today, ALWAYS_ON.max_trades_per_day
+        keep, t.entries_today = t.entries_today, t.trades_limit
         v = t.risk.approve(ts=t.ts, price=100, price_age=0, stop_dist=0.2, cost_per_share=0.02, equity=t.equity(),
                            day_start_equity=t.day_start_equity, day_pnl=0, open_positions=0, exposure=0,
                            trades_today=t.entries_today, group_open=0, group_limit=None, risk_pct=0.1, size_pct=100,
-                           leverage=1, stop_on=True)
+                           leverage=1, stop_on=True, most_trades=t.trades_limit)
         t.entries_today = keep
         ok = fourth is None and self.lab.broker.sent == sent and v.qty == 0 and biggest <= ALWAYS_ON.max_position_pct + 0.1
         t._close_all("practice emergency")
-        self.finish(ok, f"Three positions were open, the largest {biggest:.1f}% of the account. A fourth position was refused, and so was trade {ALWAYS_ON.max_trades_per_day + 1} of the day."
-                    if ok else f"Fourth position refused: {fourth is None}. Eleventh trade refused: {v.qty == 0}. Largest position {biggest:.1f}%.")
+        self.finish(ok, f"Three positions were open, the largest {biggest:.1f}% of the account. A fourth position was refused, and so was trade {t.trades_limit + 1} of the day."
+                    if ok else f"Fourth position refused: {fourth is None}. One trade too many refused: {v.qty == 0}. Largest position {biggest:.1f}%.")
 
 
 class SanityChecks(Drill):

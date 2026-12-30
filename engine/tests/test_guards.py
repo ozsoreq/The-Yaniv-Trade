@@ -388,7 +388,7 @@ async def test_a_paper_trial_day_matches_its_replay(tmp_path, store, bars):
     cfg, repo, files = build(tmp_path, store)
     pass_gates(repo, 3)
     w = repo.active_weights()[0].version
-    repo.set("trial", {"start": DAY.isoformat(), "active": True, "settings_version": 1, "instructions_version": 1, "weights_version": w,
+    repo.set("trial", {"start": DAY.isoformat(), "active": True, "settings_version": repo.settings()[0], "instructions_version": 1, "weights_version": w,
                        "fees": repo.fees(), "gate2": "tested", "trading": "x"})
     await day(engine(cfg, repo, files, bars, Clock(session(DAY).open_ts)))
     repo.add_version(db.capabilities, settings_with(breakout=False, pullback=False))  # today's settings must not matter

@@ -96,6 +96,14 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
     const sum = nets.reduce((a, t) => a + Number(t.replace("−", "-").replace(/[$,+]/g, "")), 0);
     if (Math.abs(sum - shown) > 0.005 * count + 0.01) throw new Error(`rows add up to ${sum.toFixed(2)}, the bar shows ${shown}`);
   });
+  await check("a day has 30 to 50 trades, and those made only for that are shown apart", async () => {
+    await page.goto(url);
+    await page.waitForSelector("text=Copy settings to");
+    const n = Number((await main()).match(/Trades \((\d+)\)/)[1]);
+    if (n < 30 || n > 50) throw new Error(`${n} trades`);
+    await page.locator('.perf-side button:text-is("Why")').click();
+    await page.waitForSelector("text=Filler trade");
+  });
   await check("a what-if slider moves by keyboard and changes the bill", async () => {
     await page.click("text=Expenses");
     const panel = page.locator(".panel", { has: page.locator('h2:text-is("What if")') });
@@ -108,6 +116,17 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
   });
 
   // -- capabilities --
+  await check("trades a day are two numbers for all stocks together", async () => {
+    await page.goto(web + "/capabilities");
+    const c = cap("Trades a day");
+    await c.waitFor();
+    same([await c.getByLabel("Trades a day: At least").inputValue(), await c.getByLabel("Trades a day: At most").inputValue()], ["30", "50"]);
+    same(await c.locator("text=Same for all stocks").count(), 0);
+    await c.getByLabel("Trades a day: At least").fill("60");
+    await save.click();
+    await page.waitForSelector("text=/lower number cannot be above/");
+    await page.click('.savebar button:has-text("Undo")');
+  });
   await check("undo drops an edit", async () => {
     await page.goto(web + "/capabilities");
     await cap("Trailing stop").locator("label").first().click();

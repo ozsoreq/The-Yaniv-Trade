@@ -19,8 +19,8 @@ export type RiskModes = {
 
 export const MODE_NAME: Record<RiskMode, string> = { low: "Low risk", high: "High risk", custom: "Custom" };
 const ABOUT: Record<RiskMode, [string, string]> = {
-  low: ["Low risk", "Half the money in each trade. Only takes trades that should earn more than they cost, so it trades less."],
-  high: ["High risk", "Full-size trades. Aims for about 100 trades in three days, with bigger swings."],
+  low: ["Low risk", "Half the money in each of 30 to 50 trades a day. Trades that should not earn their cost are only made to reach 30."],
+  high: ["High risk", "30 to 50 trades a day at full size, with bigger swings."],
   custom: ["Custom", "You set every value yourself."],
 };
 

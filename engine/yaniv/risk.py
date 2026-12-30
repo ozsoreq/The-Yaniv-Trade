@@ -68,7 +68,7 @@ class RiskGate:
     def approve(self, *, ts: int, price: float, price_age: int, stop_dist: float, cost_per_share: float,
                 equity: float, day_start_equity: float, day_pnl: float, open_positions: int, exposure: float,
                 trades_today: int, group_open: int, group_limit: int | None, risk_pct: float | None,
-                size_pct: float, leverage: float, stop_on: bool, stopped: str | None = None) -> Verdict:
+                size_pct: float, leverage: float, stop_on: bool, stopped: str | None = None, most_trades: int | None = None) -> Verdict:
         lim = self.limits
         if stopped:
             return self._no(stopped, "stopped")
@@ -76,7 +76,7 @@ class RiskGate:
             return self._no("daily loss limit reached", "daily_loss")
         if open_positions >= lim.max_open_positions:
             return self._no(f"already holding {open_positions} positions", "position_limits")
-        if trades_today >= lim.max_trades_per_day:
+        if trades_today >= min(lim.max_trades_per_day, most_trades or lim.max_trades_per_day):
             return self._no(f"already made {trades_today} trades today", "position_limits")
         if group_limit is not None and group_open >= group_limit:
             return self._no("already holding enough similar stocks")

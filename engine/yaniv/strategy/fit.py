@@ -16,7 +16,7 @@ from datetime import date
 
 import numpy as np
 
-from ..capabilities import quiet, resolve_all
+from ..capabilities import LOOSE, quiet, resolve_all
 from ..clock import session
 from ..costs import FeeTable
 from ..market.events import CalendarEvent, active_block, session_blocks
@@ -48,9 +48,6 @@ class Sample:
     setup: str
     x: tuple[float, ...]
     y: float  # signed move over the holding time, in units of 2-minute volatility
-
-
-LOOSE = {("breakout", "min_flow"): 0.5, ("breakout", "min_volume"): 0.5, ("pullback", "min_flow"): 0.1, ("pullback", "vwap_bps"): 10}
 
 
 def loosened(settings: dict) -> dict:

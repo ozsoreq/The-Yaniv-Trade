@@ -78,7 +78,7 @@ def _trade(t: dict[str, Any]) -> dict[str, Any]:
     return {"trade": t["id"], "stock": t["symbol"], "side": t["side"], "setup": t["setup"], "shares": t["qty"], "entry": _time(t["entry_ts"]),
             "exit": _time(t["exit_ts"]), "held_s": t["exit_ts"] - t["entry_ts"], "entry_price": t["entry_price"], "exit_price": t["exit_price"],
             "stop": t["stop"], "target": t["target"], "exit_reason": t["exit_reason"], "gross_usd": t["gross"], "cost_usd": t["cost"], "net_usd": t["net"],
-            "expected": t["expected_bps"], "assumed_cost": t["cost_bps"], "best_while_held": t.get("best"), "worst_while_held": t.get("worst"),
+            "expected": t["expected_bps"], "assumed_cost": t["cost_bps"], "only_for_the_number": t.get("pace", False), "best_while_held": t.get("best"), "worst_while_held": t.get("worst"),
             **_after(t), **t["signals"]}
 
 

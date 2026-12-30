@@ -34,6 +34,7 @@ from .market.profiles import MIN_DAYS, Profile
 from .model import Sec
 from .modes import NAMES, Modes
 from .modes import in_words as modes_in_words
+from .pace import limits
 from .recorder import Recorder
 from .risk import ALWAYS_ON
 from .slow import Slow
@@ -755,6 +756,7 @@ class LiveEngine:
                 raise EngineError(f"The stop loss is off for {', '.join(off)}. Turn it on in Capabilities before switching to real money.")
             if why := gates.live_allowed(self.repo):
                 raise EngineError(f"Live trading is locked. {why}")
+            validate(settings, "live")  # they were saved for pretend money, which allows more
             if not self.cfg.has_broker:
                 raise EngineError("No tastytrade account is connected to the engine.")
             if confirm.strip().upper() != "TRADE REAL MONEY":
@@ -835,7 +837,7 @@ class LiveEngine:
         return {
             "trial": {k: v for k, v in (self.repo.get("trial") or {}).items() if k != "fees"},
             "weights": {"version": info["version"], "kind": (info["metrics"] or {}).get("kind", "fitted")},
-            "live_cap": self.repo.get("live_cap"), "trades_limit": ALWAYS_ON.max_trades_per_day, "stop_loss_off": stop_loss_off(settings),
+            "live_cap": self.repo.get("live_cap"), **dict(zip(("trades_goal", "trades_limit"), limits(settings["all"]["trades_a_day"]), strict=True)), "stop_loss_off": stop_loss_off(settings),
             "not_as_tested": gates.differences(self.repo) if self.mode == "live" else [],
             "today": next(iter(self.repo.daily(self.mode, ny_today())), None),
         }

@@ -1,4 +1,4 @@
-"""The 25 capabilities, their settings, validation, and the per-stock resolved rules.
+"""The 26 capabilities, their settings, validation, and the per-stock resolved rules.
 
 A settings document looks like
 
@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .clock import parse_hhmm
+from .thresholds import MOST_TRADES_A_DAY, TRADES_A_DAY
 from .universe import STOCKS, SYMBOLS
 
 
@@ -99,6 +100,11 @@ CAPABILITIES: tuple[Capability, ...] = (
         "Takes a trade only when the model expects a move well above what the trade costs. Lower means more trades, and thinner ones.",
         (Param("multiple", "Expected move at least", N, 3.0, "× the cost", 0, 10, 0.5),),
         "Below 1×, the expected move does not even pay for the trade. Live trading refuses that."),
+    Capability("trades_a_day", ENTRY, "Trades a day", True,
+        "Keeps the number of trades in a range. When too long passes without one, the bar drops step by step until the best signal at that moment gets in.",
+        (Param("at_least", "At least", N, TRADES_A_DAY, "trades", 0, 60, 1),
+         Param("at_most", "At most", N, MOST_TRADES_A_DAY, "trades", 1, 100, 1)),
+        "Trades that are only made to reach the lower number are not expected to pay for themselves. Live trading refuses them: there it has to be 0."),
     Capability("spread_filter", ENTRY, "Spread filter", True,
         "Skips a stock while the gap between bid and ask is too wide.",
         (Param("max_bps", "Widest spread", N, 2.0, "bps", 0.2, 20, 0.1),)),
@@ -143,26 +149,34 @@ CAPABILITIES: tuple[Capability, ...] = (
 )
 
 BY_KEY = {c.key: c for c in CAPABILITIES}
-assert len(CAPABILITIES) == 25
+assert len(CAPABILITIES) == 26
 
 
 class SettingsError(ValueError):
     """The combination of settings is not valid. `args[0]` is a sentence for the user."""
 
 
-LATER = ("cost_filter",)  # added after settings had been saved without them
+LATER = ("cost_filter", "trades_a_day")  # added after settings had been saved without them
+ACCOUNT = ("trades_a_day",)  # counted over all stocks together, so no stock can have its own
+
+# Entry conditions that let many more moments through
+LOOSE = {("breakout", "min_flow"): 0.5, ("breakout", "min_volume"): 0.5, ("pullback", "min_flow"): 0.1, ("pullback", "vwap_bps"): 10}
+
+
+def _starting(key: str) -> dict:
+    return {"enabled": BY_KEY[key].default_on, **{p.key: p.default for p in BY_KEY[key].params}}
 
 
 def complete(doc: dict) -> dict:
     """Settings that were saved before a capability existed, with its starting value filled in."""
     if not isinstance(doc.get("all"), dict) or all(k in doc["all"] for k in LATER):
         return doc
-    return {**doc, "all": {**{k: {"enabled": BY_KEY[k].default_on, **{p.key: p.default for p in BY_KEY[k].params}} for k in LATER}, **doc["all"]}}
+    return {**doc, "all": {**{k: _starting(k) for k in LATER}, **doc["all"]}}
 
 
 def default_settings() -> dict:
     doc: dict = {
-        "all": {c.key: {"enabled": c.default_on, **{p.key: p.default for p in c.params}} for c in CAPABILITIES},
+        "all": {c.key: _starting(c.key) for c in CAPABILITIES},
         "stocks": {},
     }
     for s in STOCKS.values():
@@ -186,9 +200,12 @@ def settings_hash(*docs: Any) -> str:
 
 
 def trading_id(settings: dict, instructions: dict, symbols: tuple[str, ...] = SYMBOLS) -> str:
-    """Two setups with the same ID make the same decisions. Notes, alerts and the coach do not count."""
+    """Two setups with the same ID make the same decisions. Notes, alerts and the coach do not count.
+
+    The usual number of trades a day is left out, so that setups from before it could be set keep their ID."""
     rules = {s: Rules(s, settings, instructions) for s in symbols}
-    return settings_hash({s: {"active": r.active, "rules": r.extra, **{k: v for k, v in r.caps.items() if k not in ("phone_alerts", "weekly_retune")}}
+    same = {"phone_alerts": None, "weekly_retune": None, "trades_a_day": _starting("trades_a_day")}
+    return settings_hash({s: {"active": r.active, "rules": r.extra, **{k: v for k, v in r.caps.items() if k not in same or same[k] not in (None, v)}}
                           for s, r in rules.items()})
 
 
@@ -241,6 +258,8 @@ def validate(doc: dict, mode: str = "test") -> dict:
             cap = BY_KEY.get(key)
             if cap is None:
                 raise SettingsError(f"Unknown capability: {key}.")
+            if key in ACCOUNT:
+                raise SettingsError(f"{cap.label} counts all stocks together, so {sym} cannot have its own.")
             if not isinstance(given, dict):
                 raise SettingsError(f"{cap.label} for {sym} is not valid.")
             o: dict = {}
@@ -257,6 +276,11 @@ def validate(doc: dict, mode: str = "test") -> dict:
         if out:
             clean["stocks"][sym] = out
 
+    day = clean["all"]["trades_a_day"]
+    if day["at_least"] > day["at_most"]:
+        raise SettingsError("Trades a day: the lower number cannot be above the higher one.")
+    if mode == "live" and day["enabled"] and day["at_least"]:
+        raise SettingsError("With real money, no trade is made only to reach a number. Set trades a day to at least 0.")
     for sym in SYMBOLS:
         e = {c.key: effective(clean, sym, c.key) for c in CAPABILITIES}
         q = e["quiet_hours"]
@@ -343,6 +367,14 @@ class Rules:
 
     def get(self, key: str, param: str) -> Any:
         return self.caps[key][param]
+
+    def loose(self) -> Rules:
+        """The same rules, but with entry conditions that let many more moments through, in any market."""
+        r = Rules.restore({**self.state(), "caps": copy.deepcopy(self.caps)})
+        for (cap, param), value in LOOSE.items():
+            r.caps[cap][param] = (max if param == "vwap_bps" else min)(r.caps[cap][param], value)
+        r.caps["market_filter"]["enabled"] = False
+        return r
 
     def state(self) -> dict[str, Any]:
         """Plain data for the restart journal."""

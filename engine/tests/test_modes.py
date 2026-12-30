@@ -67,8 +67,8 @@ def eager(doc):
 def test_both_modes_trade_often_enough_when_something_does(tmp_path, monkeypatch):
     r, _ = study(tmp_path, monkeypatch, eager, lambda d, s, rng: rng.gauss(0.1, 1) - 0.1 * eager(s) / 10)
     for m in ms.MODES:
-        assert r["modes"][m]["learned"]["per_day"] >= ms.GOAL[m]
-    assert level_of(r["modes"]["high"]["settings"]) == ms.LEVELS[4], "the best paid one of those that reach the goal"
+        assert r["modes"][m]["learned"]["per_day"] >= ms.GOAL == 30
+        assert level_of(r["modes"][m]["settings"]) == ms.LEVELS[3], "the best paid one of those that reach the goal"
 
 
 def test_low_risk_never_takes_a_trade_that_should_lose(tmp_path, monkeypatch):
@@ -80,7 +80,7 @@ def test_low_risk_never_takes_a_trade_that_should_lose(tmp_path, monkeypatch):
 
 def test_without_enough_trades_the_most_active_setting_is_taken(tmp_path, monkeypatch):
     r, _ = study(tmp_path, monkeypatch, lambda s: eager(s) // 10, lambda d, s, rng: rng.gauss(-1, 1))
-    assert level_of(r["modes"]["low"]["settings"]) == ms.LEVELS[-2] or r["modes"]["low"]["learned"]["per_day"] >= 5
+    assert level_of(r["modes"]["low"]["settings"]) == ms.LEVELS[-2]
     assert level_of(r["modes"]["high"]["settings"]) == ms.LEVELS[-1] and r["modes"]["high"]["learned"]["per_day"] == 7.0
 
 
@@ -112,7 +112,7 @@ def test_newest_days_come_last_and_never_with_a_model_that_saw_them(tmp_path, mo
     r, seen = study(tmp_path, monkeypatch, eager, lambda d, s, rng: rng.gauss(0, 1))
     late = [i for i, (d, _, _) in enumerate(seen) if d >= DAYS[23]]
     assert late == list(range(len(seen) - 14, len(seen)))
-    finals = [r["table"], r["modes"]["high"].get("table")]
+    finals = [r["table"], *(r["modes"][m].get("table") for m in ms.MODES)]
     assert all(t in finals for d, _, t in seen if d >= DAYS[23]) and all(t not in finals for d, _, t in seen if d < DAYS[23])
 
 
@@ -130,13 +130,14 @@ def test_the_model_learns_from_many_more_moments_than_the_rules_let_through(bars
 # -- the two rules that decide how often it trades -------------------------------------------------------------------
 
 
-def test_the_cost_filter_is_a_setting_and_a_loss_is_never_bought(bars, profiles, settings, instructions):
+def test_the_cost_filter_is_a_setting_and_a_loss_is_only_bought_to_reach_the_number(bars, profiles, settings, instructions):
     from yaniv.costs import FeeTable
     s = ms.at_level(settings, (False, False, 0.5))
+    s["all"]["trades_a_day"]["at_least"] = 0
     trades = {n: len(run_day(DAY, bars, profiles, s, instructions, Weights({"trees": {"breakout": [x], "pullback": [x]}, "symbols": list(SYMBOLS)}), FeeTable(), [], 10_000.0).trades)
               for n, x in (("gain", 5.0), ("loss", -0.1))}
     assert trades["gain"] > 20 and trades["loss"] == 0
-    assert trades["gain"] <= ALWAYS_ON.max_trades_per_day == 100
+    assert trades["gain"] <= 50
 
 
 def test_settings_from_before_the_cost_filter_still_work(tmp_path):
@@ -151,6 +152,11 @@ def test_settings_from_before_the_cost_filter_still_work(tmp_path):
 
 def test_real_money_needs_a_move_that_pays_for_the_trade():
     s = default_settings()
+    assert validate(s, "paper")
+    with pytest.raises(SettingsError, match="only to reach a number"):
+        validate(s, "live")
+    s["all"]["trades_a_day"]["at_least"] = 0
+    assert validate(s, "live")
     s["all"]["cost_filter"]["multiple"] = 0.5
     assert validate(s, "paper")
     with pytest.raises(SettingsError, match="pay for the trade"):
@@ -429,10 +435,24 @@ def invented(days, per, seed, hold=2, strength=0.5):
 
 
 def test_the_version_that_sees_the_signal_wins():
-    got = ms.compare(invented(DAYS[:9], 1000, 1), default_settings())
+    got = ms.compare(invented(DAYS[:9], 1000, 1, hold=1), default_settings())
     assert len(got) == 2 * len(HOLDS_S)
-    assert (got[0]["hold"], got[0]["wide"]) == (2, True) and got[0]["bps"] > 0
-    assert all(v["score"] < got[0]["score"] / 2 for v in got[1:] if not (v["hold"] == 2 and v["wide"]))
+    assert (got[0]["hold"], got[0]["wide"]) == (1, True) and got[0]["bps"] > 0
+    assert all(v["score"] < got[0]["score"] / 2 for v in got[1:])
+
+
+def test_a_version_that_holds_too_long_for_the_number_of_trades_is_out():
+    """Three places for half an hour each are not enough for 30 trades in these 5.5 hours, however good the trades are."""
+    got = ms.compare(invented(DAYS[:9], 1000, 1, hold=2), default_settings())
+    long = [v for v in got if v["hold"] == 2]
+    assert max(long, key=lambda v: v["score"])["score"] > got[0]["score"] and got[-2:] == long
+    assert all(v["trades"] < 27 * 9 for v in long) and all(v["trades"] == 30 * 9 for v in got if v["hold"] == 0)
+
+
+def test_paper_trades_never_hold_more_than_the_account_may():
+    seconds = [600] * 10
+    assert ms.most_at_once(1000, 600, [(1, 500), (2, 995), (3, 1500), (4, 1590)], seconds) == 3
+    assert ms.most_at_once(1000, 600, [(1, 400), (2, 1600)], seconds) == 0
 
 
 def test_no_version_looks_good_on_noise():
@@ -450,14 +470,13 @@ def test_a_long_hold_gets_a_wider_stop_and_keeps_the_rest():
     assert ms.held(s, 0) == s
 
 
-def test_high_risk_uses_a_quicker_version_when_long_holds_trade_too_little(tmp_path, monkeypatch):
+def test_a_quicker_version_is_used_when_long_holds_trade_too_little(tmp_path, monkeypatch):
     def trades(doc):
         return 40 if effective(doc, "NVDA", "time_limit")["seconds"] <= 420 else 8
     monkeypatch.setattr(ms, "compare", lambda older, plain, real=ms.compare: sorted(real(older, plain), key=lambda v: (-v["hold"], -v["wide"])))
     r, _ = study(tmp_path, monkeypatch, trades, lambda d, s, rng: rng.gauss(0.1, 1))
-    low, high = (r["modes"][m] for m in ("low", "high"))
-    assert effective(low["settings"], "NVDA", "time_limit")["seconds"] >= 1260 and "table" not in low
-    assert effective(high["settings"], "NVDA", "time_limit")["seconds"] <= 420 and high["table"] != r["table"] and high["learned"]["per_day"] == 40
+    for m in (r["modes"][m] for m in ("low", "high")):
+        assert effective(m["settings"], "NVDA", "time_limit")["seconds"] <= 420 and m["table"] != r["table"] and m["learned"]["per_day"] == 40
 
 
 def test_rows_hold_what_really_followed(bars, profiles, settings, instructions):

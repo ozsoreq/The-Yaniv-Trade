@@ -43,8 +43,10 @@ def test_sessions_follow_new_york_daylight_saving():
 # -- settings ------------------------------------------------------------------------------------------------
 
 
-def test_there_are_25_capabilities_and_defaults_are_valid(settings):
-    assert len(CAPABILITIES) == 25
+def test_there_are_26_capabilities_and_defaults_are_valid(settings):
+    assert len(CAPABILITIES) == 26
+    assert validate(settings, "paper") == settings
+    settings["all"]["trades_a_day"]["at_least"] = 0
     assert validate(settings, "live") == settings
     assert not stop_loss_off(settings)
 

@@ -9,7 +9,8 @@ import { ProfitCurve } from "./ProfitCurve";
 import { FigureRow, Figures, Icon, Seg } from "./ui";
 
 type Look = "profit" | "drop" | "days";
-const DIMS: [Dim, string][] = [["stock", "Stock"], ["setup", "Setup"], ["exit", "Exit"], ["side", "Side"], ["hour", "Hour"]];
+const DIMS: [Dim, string][] = [["stock", "Stock"], ["setup", "Setup"], ["exit", "Exit"], ["side", "Side"], ["hour", "Hour"], ["why", "Why"]];
+const BY: Partial<Record<Dim, string>> = { exit: "reason for closing", why: "reason for buying" };
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 const label = (dim: Dim, key: string) => (dim === "setup" ? SETUPS[key] ?? key : dim === "side" ? (key === "long" ? "Bought" : "Sold short") : cap(key));
 
@@ -39,10 +40,11 @@ export function Analytics({ trades, startMoney, balance, open = null, tools, not
             {table ? <PointTable a={a} look={shown} /> : shown === "days" ? <DayBars days={a.days} /> : <ProfitCurve points={a.points} look={shown} oneDay={!several} />}
           </div>
           <div className="perf-side">
-            <h3>Profit after costs by {dim === "exit" ? "reason for closing" : dim}</h3>
-            <Seg label="Group by" value={dim} onChange={setDim} options={DIMS} />
+            <h3>Profit after costs by {BY[dim] ?? dim}</h3>
+            <Seg label="Group by" value={dim} onChange={setDim} options={trades.some((t) => t.pace) ? DIMS : DIMS.filter(([d]) => d !== "why")} />
             <HBars rows={groups.map((g) => ({ key: g.key, label: label(dim, g.key), value: g.net, tip: `${count(g.trades, "trade")}, ${pct((g.wins / g.trades) * 100, 0)} won, ${usd(g.cost)} in costs` }))} />
             {dim === "hour" && <p className="tiny">The hour each trade was opened, New York time.</p>}
+            {dim === "why" && <p className="tiny">Filler trades are made when too long passes without a good signal, so that the day reaches its number of trades.</p>}
             <dl className="facts">
               <Fact k="Best trade" v={a.best && a.best.net > 0 ? `${a.best.symbol} ${signed(a.best.net)}` : "None won"} />
               <Fact k="Worst trade" v={a.worst && a.worst.net < 0 ? `${a.worst.symbol} ${signed(a.worst.net)}` : "None lost"} />

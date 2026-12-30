@@ -2,7 +2,7 @@ import { ny, nyDay } from "./format";
 import type { Trade } from "./types";
 
 export type Point = { ts: number; net: number; gross: number; drop: number; trade: Trade | null };
-export type Dim = "stock" | "setup" | "exit" | "hour" | "side";
+export type Dim = "stock" | "setup" | "exit" | "hour" | "why" | "side";
 export type Group = { key: string; trades: number; wins: number; net: number; cost: number };
 
 const total = (xs: Trade[], f: (t: Trade) => number) => xs.reduce((s, t) => s + f(t), 0);
@@ -40,7 +40,7 @@ export function analyse(trades: Trade[]) {
 export type Analysis = ReturnType<typeof analyse>;
 
 const KEY: Record<Dim, (t: Trade) => string> = {
-  stock: (t) => t.symbol, setup: (t) => t.setup, exit: (t) => t.exit_reason, side: (t) => t.side, hour: (t) => `${ny(t.entry_ts, false).slice(0, 2)}:00`,
+  why: (t) => (t.pace ? "filler trade" : "good signal"), stock: (t) => t.symbol, setup: (t) => t.setup, exit: (t) => t.exit_reason, side: (t) => t.side, hour: (t) => `${ny(t.entry_ts, false).slice(0, 2)}:00`,
 };
 
 export function groupBy(trades: Trade[], dim: Dim): Group[] {

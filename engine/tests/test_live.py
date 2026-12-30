@@ -8,7 +8,9 @@ from dataclasses import replace
 import pytest
 from conftest import DAY, pass_gates
 
+from yaniv import gates
 from yaniv.backtest.runner import run_day
+from yaniv.capabilities import SettingsError
 from yaniv.clock import session
 from yaniv.config import Config
 from yaniv.costs import FeeTable
@@ -91,7 +93,7 @@ def reference(store, bars, profiles):
 
 
 def key(trades):
-    return [(t["symbol"], t["entry_ts"], t["exit_ts"], t["qty"], round(t["net"], 2)) for t in trades]
+    return [(t["symbol"], t["entry_ts"], t["exit_ts"], t["qty"], round(t["net"], 2)) for t in sorted(trades, key=lambda t: (t["entry_ts"], t["symbol"]))]
 
 
 async def test_paper_day_matches_backtest_exactly(tmp_path, store, bars, reference):
@@ -206,7 +208,7 @@ async def test_silent_feed_raises_one_alert(tmp_path, store, bars):
     assert [m["r"]["kind"] for m in e.sent if m["t"] == "note"].count("feed_silent") == 1
 
 
-async def test_modes_and_locks(tmp_path, store, bars):
+async def test_modes_and_locks(tmp_path, store, bars, monkeypatch):
     cfg, repo, files = build(tmp_path, store)
     e = engine(cfg, repo, files, bars, Clock(session(DAY).open_ts))
     with pytest.raises(EngineError, match="Gate 1"):
@@ -214,6 +216,13 @@ async def test_modes_and_locks(tmp_path, store, bars):
     pass_gates(repo)
     with pytest.raises(EngineError, match="tastytrade"):
         e.request_mode("live", "TRADE REAL MONEY", "test")
+    v, fine = repo.settings()
+    for key, change, words in (("trades_a_day", {"at_least": 30}, "only to reach a number"), ("cost_filter", {"multiple": 0.5}, "pay for the trade")):
+        repo.add_version(db.capabilities, {**fine, "all": {**fine["all"], key: {**fine["all"][key], **change}}})
+        with monkeypatch.context() as m, pytest.raises(SettingsError, match=words):
+            m.setattr(gates, "live_allowed", lambda repo: None)
+            e.request_mode("live", "TRADE REAL MONEY", "test")
+    repo.add_version(db.capabilities, fine)
     e.cfg = replace(cfg, tasty_secret="x", tasty_refresh="x", tasty_account="x")
     with pytest.raises(EngineError, match="Type"):
         e.request_mode("live", "yes", "test")

@@ -15,9 +15,10 @@ from typing import Any
 
 from sqlalchemy import desc, select
 
-from .capabilities import BY_KEY, effective, trading_id
+from .capabilities import BY_KEY, complete, effective, trading_id
 from .market.profiles import MIN_DAYS
 from .modes_search import MODES
+from .pace import limits
 from .risk import ALWAYS_ON
 from .store import db
 from .store.files import BarStore
@@ -97,7 +98,7 @@ class Modes(Study):
             doc = r["doc"]
             last = self.repo.get("modes_run") or {}
             found = {"outdated": last.get("code") != CODE, "version": r["version"], "created_at": r["created_at"], **{k: doc[k] for k in ("learn", "check", "source", "goal", "examples", "quality")},
-                     "versions": len(doc.get("versions") or ()), "modes": {m: {"facts": facts(x["settings"], tuple(table_of(doc, m)["symbols"])), "learned": x["learned"], "checked": x["checked"], "goal": x.get("goal", doc["goal"])} for m, x in doc["modes"].items()}}
+                     "versions": len(doc.get("versions") or ()), "modes": {m: {"facts": facts(complete(x["settings"]), tuple(table_of(doc, m)["symbols"])), "learned": x["learned"], "checked": x["checked"], "goal": x.get("goal", doc["goal"])} for m, x in doc["modes"].items()}}
         return {**super().view(), "current": mode, "used_set": used, "next": self.next, "set": found}
 
     def choose(self, mode: str | None, who: str) -> None:
@@ -142,7 +143,7 @@ class Modes(Study):
 
 
 def table_of(doc: dict[str, Any], mode: str) -> dict[str, Any]:
-    """The model of a mode. Both share one, unless high risk needed a version that trades more often."""
+    """The model of a mode. Both share one, unless a mode needed a version that trades more often."""
     return doc["modes"][mode].get("table") or doc["table"]
 
 
@@ -160,6 +161,7 @@ def facts(doc: dict, symbols: tuple[str, ...] = SYMBOLS) -> list[dict[str, str]]
         {"label": "Longest hold", "value": f"{span('time_limit', 'seconds', 1 / 60)} minutes"},
         {"label": "Expected move at least", "value": f"{a['cost_filter']['multiple']:g}× the cost"},
         {"label": "Entry rules", "value": entry},
+        {"label": "Trades a day", "value": "{} to {}".format(*limits(a["trades_a_day"]))},
         {"label": "Market must suit the setup", "value": "Yes" if a["market_filter"]["enabled"] else "No"},
         {"label": "Similar stocks at once", "value": f"{a['similar_limit']['per_group']:g}"},
         {"label": "Pause a stock after", "value": f"{a['losing_streak']['losses']:g} losses in a row, for {a['losing_streak']['minutes']:g} minutes"},

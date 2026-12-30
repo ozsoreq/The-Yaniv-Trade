@@ -24,9 +24,10 @@ from .market.profiles import Profile
 from .market.regime import UNKNOWN, WILD, MarketMode
 from .market.signals import SymbolState
 from .model import LONG, BrokerEvent, BrokerPosition, EntryOrder, Fill, Sec, Trade
+from .pace import EASES, Pace, eased, hours, limits, raised
 from .risk import ALWAYS_ON, RiskGate
 from .strategy.model import Weights, inputs
-from .strategy.setups import Candidate, find, instruction_veto
+from .strategy.setups import WARMUP_S, Candidate, find, instruction_veto
 from .universe import GUIDES, SETUP_LABELS, STOCKS
 
 FEED_SILENT_S = 2
@@ -88,6 +89,7 @@ class Trader:
             for s in (*STOCKS, *GUIDES)
         }
         self.markets = markets(rules)
+        self._use_pace()
 
         self.ts = 0
         self.feed_ts = 0  # last second in which any price arrived
@@ -96,6 +98,7 @@ class Trader:
         self.closed: list[dict[str, Any]] = []
         self.day_start_equity = broker.equity()
         self.entries_today = 0
+        self.last_entry = 0  # when the last trade opened, or when trading began today
         self.realized = 0.0
         self.loss_streak: Counter[str] = Counter()
         self.paused_until: dict[str, int] = {}
@@ -124,6 +127,7 @@ class Trader:
 
     def on_second(self, ts: int, secs: dict[str, Sec]) -> None:
         self.ts = ts
+        self.last_entry = self.last_entry or ts
         # 1. Update bars and signals
         if secs:
             self.feed_ts = ts
@@ -145,6 +149,7 @@ class Trader:
         if self.next_rules is not None:
             self.rules, self.next_rules = self.next_rules, None
             self.markets = markets(self.rules, self.markets)
+            self._use_pace()
             for sym, r in self.rules.items():
                 self.states[sym].set_window(_window(r))
         if secs:
@@ -310,6 +315,7 @@ class Trader:
                 t.entry_ts = e.ts
                 t.best = e.price
                 self.entries_today += 1
+                self.last_entry = e.ts
             if t.filled >= t.qty:
                 t.entry_done = True
             if t.exit_sent_ts and not self.halted:
@@ -473,6 +479,14 @@ class Trader:
     # Entries
     # ------------------------------------------------------------------------------------------
 
+    def _use_pace(self) -> None:
+        """Read from the rules how many trades there should be today, and when."""
+        least, self.trades_limit = limits(self.rules[self.symbols[0]].caps["trades_a_day"])  # the same for every stock
+        spans = [x for s in self.symbols if (r := self.rules[s]).active
+                 for x in hours(r, self.session, (self.start_ts if r.on("extended_hours") else self.session.open_ts) + WARMUP_S, self._flatten_ts(r) - 60)]
+        self.pace = Pace(spans, 0 if self.mode == "live" else least, self.trades_limit)  # real money never trades only to reach a number
+        self.loose = {s: self.rules[s].loose() for s in self.symbols}
+
     @property
     def last_entry_ts(self) -> int:
         """After this second no stock may open a new trade today."""
@@ -485,6 +499,8 @@ class Trader:
             return self.halted
         if why := self._waiting():
             return why
+        if self.entries_today >= self.trades_limit:
+            return f"all {self.trades_limit} trades of today are made"
         if not rules.active:
             return "switched off"
         if sym not in self.weights.symbols:
@@ -527,19 +543,28 @@ class Trader:
     def _consider_entries(self) -> None:
         if self.silent_s >= FEED_SILENT_S:
             return
-        candidates: list[tuple[float, Candidate, float, float]] = []
+        candidates: list[tuple[Candidate, float, float, bool]] = []
+        waiting = any(not t.filled for t in self.trades.values())
+        late = 0.0 if waiting else self.pace.late(self.ts, self.last_entry, self.entries_today)
+        ahead = self.pace.ahead(self.ts, self.entries_today)
+        trading = free = False  # whether any stock may trade now, and whether there is a place for one more
         for sym in self.symbols:
-            st, rules = self.states[sym], self.rules[sym]
+            st, usual = self.states[sym], self.rules[sym]
+            rules = self.loose[sym] if late > EASES else usual
             why = self._blocked(sym, st, rules) if st.i >= 0 else "waiting for prices"
             if why:
                 self.status[sym] = why
                 continue
+            trading = True
             if any(t.symbol == sym for t in self.trades.values()):
                 self.status[sym] = "in a trade"
                 continue
             self.status[sym] = ""
+            free = free or self._has_place(sym, rules)
             minutes = (self.ts - self.session.open_ts) / 60
-            for c in find(st, rules, self.market_mode(sym)):
+            mode = self.market_mode(sym)
+            good = find(st, usual, mode) if rules is usual or not self._blocked(sym, st, usual) else []
+            for c in good if rules is usual else find(st, rules, mode):
                 g = st.sig
                 if not self.weights.has(sym, c.setup):
                     self._refuse(c, "no fitted weights for this setup", 0.0, 0.0)
@@ -548,21 +573,36 @@ class Trader:
                 spread = st.sec.ask - st.sec.bid
                 nominal = max(1, int(self.equity() * 0.25 * rules.get("volatility_sizing", "size_pct") / 100 // g.price))
                 cost = self.plan_fees.round_trip_bps(g.price, nominal, spread)
+                multiple = rules.get("cost_filter", "multiple") if rules.on("cost_filter") else 0
+                needed = multiple * cost
                 if veto := instruction_veto(c, self.states, rules, minutes):
                     self._refuse(c, veto, expected, cost)
+                elif expected > 0 and expected >= needed and c in good:
+                    if expected < raised(needed, cost, ahead):
+                        self._refuse(c, "kept back, so that the trades of today last until the evening", expected, cost)
+                    else:
+                        candidates.append((c, expected, cost, False))
+                elif late > EASES and expected >= eased(needed, cost, late):
+                    candidates.append((c, expected, cost, True))
                 elif expected <= 0:
                     self._refuse(c, "the model expects no gain", expected, cost)
-                elif rules.on("cost_filter") and expected < (m := rules.get("cost_filter", "multiple")) * cost:
-                    self._refuse(c, f"expected move is under {m:g}× the cost", expected, cost)
                 else:
-                    candidates.append((expected / cost, c, expected, cost))
+                    self._refuse(c, f"expected move is under {multiple:g}× the cost", expected, cost)
         # The best opportunity gets the first claim on the limits
-        candidates.sort(key=lambda x: -x[0])
-        for _, c, expected, cost in candidates:
+        candidates.sort(key=lambda x: x[2] - x[1])
+        for c, expected, cost, pace in candidates:
+            if pace and any(not t.filled for t in self.trades.values()):
+                continue  # one at a time is enough to catch up
             if not any(t.symbol == c.symbol for t in self.trades.values()):
-                self._enter(c, expected, cost)
+                self._enter(c, expected, cost, pace)
+        if late >= 1 and trading and not free and all(t.open_qty and t.entry_done and not t.exit_sent_ts for t in self.trades.values()):
+            self._exit(min(self.trades.values(), key=lambda t: t.entry_ts), "made room for the next trade")
 
-    def _enter(self, c: Candidate, expected: float, cost: float) -> None:
+    def _has_place(self, sym: str, rules: Rules) -> bool:
+        similar = sum(STOCKS[t.symbol].group == STOCKS[sym].group for t in self.trades.values())
+        return len(self.trades) < ALWAYS_ON.max_open_positions and not (rules.on("similar_limit") and similar >= rules.get("similar_limit", "per_group"))
+
+    def _enter(self, c: Candidate, expected: float, cost: float, pace: bool = False) -> None:
         st, rules = self.states[c.symbol], self.rules[c.symbol]
         s, g = st.sec, st.sig
         touch = s.ask if c.side == LONG else s.bid
@@ -584,7 +624,7 @@ class Trader:
             risk_pct=rules.get("volatility_sizing", "risk_pct") if rules.on("volatility_sizing") else None,
             size_pct=rules.get("volatility_sizing", "size_pct"),
             leverage=rules.get("leverage", "multiple") if rules.on("leverage") else 1.0, stop_on=stop_on,
-            stopped=self.halted or self._waiting(),
+            stopped=self.halted or self._waiting(), most_trades=self.trades_limit,
         )
         if not verdict.qty:
             self._refuse(c, verdict.why, expected, cost)
@@ -596,12 +636,14 @@ class Trader:
         target_on = rules.on("profit_target") and not rules.on("partial_profit")
         target = round(touch + c.side * dist * rules.get("profit_target", "stop_mult"), 2) if target_on else None
         verb = "Buy" if c.side == LONG else "Sell short"
-        reason = (f"{verb} {verdict.qty} {c.symbol}: {c.why}. Expected {expected:.1f} bps against {cost:.1f} bps of cost.")
+        reason = f"{verb} {verdict.qty} {c.symbol}: {c.why}. Expected {expected:.1f} bps against {cost:.1f} bps of cost."
+        if pace:
+            reason += f" Only taken to reach {self.pace.least} trades today."
         t = Trade(
             id=self._new_id(), symbol=c.symbol, side=c.side, setup=c.setup, qty=verdict.qty, limit=limit,
             stop0=stop, stop=stop if stop_on else None, target=target, stop_dist=dist, submitted_ts=self.ts,
             expected_bps=expected, cost_bps=cost, reason=reason, signals=g.to_dict(),
-            settings_version=self.versions[0], instructions_version=self.versions[1], weights_version=self.weights.version,
+            settings_version=self.versions[0], instructions_version=self.versions[1], weights_version=self.weights.version, pace=pace,
         )
         self.trade_rules[t.id] = rules
         self.trades[t.id] = t
@@ -648,7 +690,7 @@ class Trader:
         """Everything a restarted engine needs besides what the broker knows."""
         return {
             "day": self.session.day.isoformat(), "ts": self.ts, "day_start_equity": self.day_start_equity,
-            "entries_today": self.entries_today, "realized": self.realized, "stopped": self.stopped,
+            "entries_today": self.entries_today, "last_entry": self.last_entry, "realized": self.realized, "stopped": self.stopped,
             "killed": self.killed, "loss_streak": dict(self.loss_streak), "paused_until": self.paused_until,
             "trades": [t.to_dict() for t in self.trades.values()],
             "trade_rules": {i: r.state() for i, r in self.trade_rules.items()},
@@ -666,6 +708,7 @@ class Trader:
             if today:
                 self.day_start_equity = journal["day_start_equity"]
                 self.entries_today = journal["entries_today"]
+                self.last_entry = journal.get("last_entry", 0)
                 self.realized = journal["realized"]
                 self.stopped, self.killed = journal["stopped"], journal["killed"]
                 self.loss_streak = Counter(journal["loss_streak"])
@@ -770,6 +813,7 @@ class Trader:
         t.fills.append(Fill(self.ts, "entry", extra, price, price, price, {}))
         if not t.filled:
             self.entries_today += 1
+            self.last_entry = max(self.last_entry, t.submitted_ts)
             t.entry_ts = t.submitted_ts
             t.best = price
         t.filled += extra
@@ -808,7 +852,7 @@ class Trader:
             })
         return {
             "ts": self.ts, "mode": self.mode, "market": self.market.mode, "pnl": round(self.day_pnl(), 2),
-            "equity": round(self.equity(), 2), "trades_today": self.entries_today, "trades_limit": self.risk.limits.max_trades_per_day, "halted": self.halted,
+            "equity": round(self.equity(), 2), "trades_today": self.entries_today, "trades_limit": self.trades_limit, "trades_goal": self.pace.least, "halted": self.halted,
             "killed": self.killed, "feed_silent_s": self.silent_s, "db_ok": self.db_ok,
             "stocks": tiles, "positions": positions,
         }

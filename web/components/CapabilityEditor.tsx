@@ -59,14 +59,15 @@ function Cap({ c, doc, onChange, symbols, locked }: { c: Capability; doc: Settin
   const perStock = own.length > 0 || open;
   const special = own.filter((s) => Object.entries(doc.stocks[s][c.key]).some(([k, x]) => x !== v[k]));
   const equal = own.filter((s) => !special.includes(s));
-  const [main, ...rest] = c.params;
-  const single = !["close_eod", "phone_alerts", "weekly_retune"].includes(c.key);
+  const range = c.key === "trades_a_day"; // two numbers that belong together, for all stocks at once
+  const main = c.params.slice(0, range ? 2 : 1), rest = c.params.slice(main.length);
+  const single = !range && !["close_eod", "phone_alerts", "weekly_retune"].includes(c.key);
   return (
     <div className={`cap ${v.enabled || perStock ? "" : "off"}`}>
       <input id={`cap-${c.key}`} type="checkbox" checked={!!v.enabled} disabled={locked} onChange={(e) => onChange(setAll(doc, c.key, "enabled", e.target.checked))} />
       <div className="cap-main"><label htmlFor={`cap-${c.key}`}>{c.label}</label><p className="muted">{c.what}</p>{c.warning && <p className="small">{c.warning}</p>}</div>
       <div className="cap-set">
-        {main && <><span className="cap-label">{main.label}</span><ParamInput p={main} name={`${c.label}: ${main.label}`} value={v[main.key]} disabled={locked} onChange={(x) => onChange(setAll(doc, c.key, main.key, x))} /></>}
+        {main.map((p) => <span key={p.key} className="cap-pair"><span className="cap-label">{p.label}</span><ParamInput p={p} name={`${c.label}: ${p.label}`} value={v[p.key]} disabled={locked} onChange={(x) => onChange(setAll(doc, c.key, p.key, x))} /></span>)}
       </div>
       <div className="cap-scope">
         {rest.length > 0 && <button type="button" className="link small" aria-expanded={more} onClick={() => setMore(!more)}>{more ? "Fewer settings" : "More settings"}</button>}

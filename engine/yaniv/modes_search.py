@@ -3,14 +3,13 @@
     python -m yaniv.modes_search <folder>
 
 Several versions of an XGBoost model learn on the older days. They look 3 to 30 minutes ahead, and know either little or
-a lot about each moment. The one whose best trades did best on days it was not fitted on is used. Then each mode tries
-settings with that model: first how eager it is to trade, then the stop loss, profit target, time limit and flow exit.
-The newest days are replayed once at the end, for the report.
+a lot about each moment. The one whose best trades did best on days it was not fitted on is used. It has to manage the
+owner's number of trades a day with three places for open trades, so a version that holds for too long is out. Then each
+mode tries settings with that model: first how eager it is to trade, then the stop loss, profit target, time limit and
+flow exit. The newest days are replayed once at the end, for the report.
 
-The two modes differ in what they aim for. High risk wants the most profit from the owner's goal of trades a day. If
-that goal is out of reach because the model holds for long, it uses the best version that holds for a short time. Low
-risk puts half the money into a trade, counts a dollar lost on a bad day three times, and never takes a trade that is
-expected to earn less than it costs.
+Both modes make the owner's number of trades a day (pace.py). Low risk puts half the money into a trade, counts a dollar
+lost on a bad day three times, and beyond that number only takes trades that are expected to earn what they cost.
 
 Neither mode ever borrows money, sells short, trades outside regular hours or switches the stop loss off.
 """
@@ -31,21 +30,22 @@ import numpy as np
 from .backtest.runner import t_value
 from .capabilities import default_settings, effective, validate
 from .coach_search import FOLDS, KNOBS, Day, Knob, Lab, Setup, tally, turned, values
+from .risk import ALWAYS_ON
 from .strategy.fit import HOLDS_S, KEYS, LOOSE, agreement, collect_rows
 from .strategy.model import Weights
 from .strategy.trees import fit_rows
-from .thresholds import COACH_SHARED_T, LOW_TRADES_A_DAY, PAPER_TRADES, TRADES_A_DAY
+from .thresholds import COACH_SHARED_T, NEARLY, TRADES_A_DAY
 from .universe import SETUPS, SYMBOLS
 
 MODES = ("low", "high")
 LOSS_WEIGHT = {"low": 3.0, "high": 1.0}
-GOAL = {"low": LOW_TRADES_A_DAY, "high": TRADES_A_DAY}
-LEAST = {"low": 1.0, "high": 0.0}  # the least that a move must be worth, × its cost
+GOAL = TRADES_A_DAY
+LEAST = {"low": 1.0, "high": 0.0}  # the least that a move must be worth, × its cost, unless a trade is needed to reach the goal
 TURNS = (0.7, 1.4)
 TUNED = KNOBS[:3]  # the stop loss, the profit target and the time limit; the levels below set how strict entries are
 # How eager to trade, from picky to eager: (only when the market suits the setup, usual entry rules, expected move × cost)
 LEVELS = ((True, True, 3.0), (True, False, 3.0), (False, True, 3.0), (False, False, 3.0), (False, False, 2.0), (False, False, 1.5), (False, False, 1.0), (False, False, 0.5))
-RUNS = 3 * len(LEVELS) + len(MODES) * (len(TUNED) * len(TURNS) + 1)  # the most setups that are tried on the learning days
+RUNS = 2 * len(MODES) * len(LEVELS) + len(MODES) * (len(TUNED) * len(TURNS) + 1)  # the most setups that are tried on the learning days
 
 
 def shape(mode: str) -> dict:
@@ -88,7 +88,7 @@ def report(days: dict[date, Day]) -> dict[str, Any]:
 
 def pick_level(mode: str, runs: list[dict[date, Day]]) -> int:
     rate = [report(r)["per_day"] for r in runs]
-    enough = [i for i, x in enumerate(rate) if x >= GOAL[mode]]
+    enough = [i for i, x in enumerate(rate) if x >= NEARLY * GOAL]
     if enough:
         return max(enough, key=lambda i: (sum(worth(mode, runs[i])), -i))
     return max(range(len(runs)), key=lambda i: (rate[i], sum(worth(mode, runs[i])), -i))
@@ -130,23 +130,35 @@ def guesses(rows: np.ndarray, model: Weights) -> tuple[np.ndarray, np.ndarray]:
 
 
 def paper(rows: np.ndarray, model: Weights, hold: int, seconds: list[int]) -> tuple[float, int]:
-    """What the day's most promising trades made after costs, in bps, and how many there were. One at a time per stock."""
+    """What the day's most promising trades made after costs, in bps, and how many there were.
+
+    There is one at a time per stock, and never more at once than the account may hold."""
     rows, expected = guesses(rows, model)
     vol, cost, move = rows[:, 3], rows[:, 4], rows[:, len(KEYS) + hold]
     taken: list[tuple[int, float]] = []
     total = 0.0
     for k in np.argsort(-(expected * vol - cost), kind="stable"):
         sym, at = int(rows[k, 1]), rows[k, 2]
-        if len(taken) == PAPER_TRADES:
+        if len(taken) == GOAL:
             break
-        if np.isfinite(move[k]) and all(s != sym or abs(at - t) >= seconds[sym] for s, t in taken):
+        if not np.isfinite(move[k]):
+            continue
+        during = [(s, t) for s, t in taken if at - seconds[s] < t < at + seconds[sym]]
+        if all(s != sym for s, _ in during) and most_at_once(at, seconds[sym], during, seconds) < ALWAYS_ON.max_open_positions:
             taken.append((sym, at))
             total += float(move[k] * vol[k] - cost[k])
     return total, len(taken)
 
 
+def most_at_once(at: float, hold: int, others: list[tuple[int, float]], seconds: list[int]) -> int:
+    """How many of the other trades are open together at some moment of a trade that starts at `at`."""
+    return max((sum(t <= x < t + seconds[s] for s, t in others) for x in (at, *(t for _, t in others if at <= t < at + hold))), default=0)
+
+
 def compare(older: dict[date, np.ndarray], plain: dict) -> list[dict[str, Any]]:
-    """Every version of the model, the best one first. Each day is judged with trees that were not fitted on it."""
+    """Every version of the model, the best one first. Each day is judged with trees that were not fitted on it.
+
+    With fewer trades a version could win by losing on fewer of them, so those that reach the goal come first."""
     days = sorted(older)
     size = -(-len(days) // FOLDS)
     out = []
@@ -165,7 +177,7 @@ def compare(older: dict[date, np.ndarray], plain: dict) -> list[dict[str, Any]]:
             n = sum(k for _, k in by_day)
             if n:
                 out.append({"hold": hold, "wide": wide, "tables": tables, "score": t_value([x for x, _ in by_day]), "trades": n, "bps": round(sum(x for x, _ in by_day) / n, 2)})
-    return sorted(out, key=lambda v: -v["score"])
+    return sorted(out, key=lambda v: (v["trades"] < NEARLY * GOAL * len(days), -v["score"]))
 
 
 def study(job: dict[str, Any], lab: Lab) -> dict[str, Any]:
@@ -178,7 +190,7 @@ def study(job: dict[str, Any], lab: Lab) -> dict[str, Any]:
     all_older = np.concatenate(list(older.values()))
     out: dict[str, Any] = {
         "learn": {"from": job["learn"][0], "to": job["learn"][-1], "days": len(learn)}, "check": {"from": job["check"][0], "to": job["check"][-1], "days": len(check)},
-        "source": job["source"], "goal": GOAL["high"], "examples": len(all_older), "table": None, "modes": {}, "why": None, "quality": None, "versions": [],
+        "source": job["source"], "goal": GOAL, "examples": len(all_older), "table": None, "modes": {}, "why": None, "quality": None, "versions": [],
     }
     lab.step = "Comparing versions of the model"
     versions = compare(older, plain)
@@ -206,25 +218,25 @@ def study(job: dict[str, Any], lab: Lab) -> dict[str, Any]:
         levels = [x for x in LEVELS if x[2] >= LEAST[mode]]
         quick = next((v for v in versions if v["hold"] == 0), None)
         tried = []
-        for v in [versions[0], *([quick] if mode == "high" and quick and quick is not versions[0] else [])]:
+        for v in [versions[0], *([quick] if quick and quick is not versions[0] else [])]:
             docs = [at_level(held(shape(mode), HOLDS_S[v["hold"]]), level) for level in levels]
             runs = list(lab.replay({str(i): Setup(d, v["tables"]) for i, d in enumerate(docs)}, learn).values())
             at = pick_level(mode, runs)
             tried.append((v, docs[at], runs[at]))
-            if report(runs[at])["per_day"] >= GOAL[mode]:
+            if report(runs[at])["per_day"] >= NEARLY * GOAL:
                 break
-        lab.total -= len(learn) * (len(LEVELS) - len(levels) if mode == "low" else len(LEVELS) * (2 - len(tried)))
-        version, best, now = max(tried, key=lambda x: min(GOAL[mode], report(x[2])["per_day"]))
+        lab.total -= len(learn) * (2 * len(LEVELS) - len(levels) * len(tried))
+        version, best, now = max(tried, key=lambda x: min(NEARLY * GOAL, report(x[2])["per_day"]))
         for turn in (*(partial(turns, knob=k) for k in TUNED), other_flow_exit):
             options = turn(best)
             runs = list(lab.replay({str(i): Setup(d, version["tables"]) for i, d in enumerate(options)}, learn).values())
-            floor = min(GOAL[mode], report(now)["per_day"])
+            floor = min(NEARLY * GOAL, report(now)["per_day"])
             good = [(sum(gain), i) for i, r in enumerate(runs) if report(r)["per_day"] >= floor
                     and t_value(gain := [a - b for a, b in zip(worth(mode, r), worth(mode, now), strict=True)]) >= COACH_SHARED_T]
             if good:
                 best, now = options[max(good)[1]], runs[max(good)[1]]
         tables[mode] = final(version).table
-        out["modes"][mode] = {"settings": best, "learned": report(now), "goal": GOAL[mode], **({} if version is versions[0] else {"table": tables[mode]})}
+        out["modes"][mode] = {"settings": best, "learned": report(now), "goal": GOAL, **({} if version is versions[0] else {"table": tables[mode]})}
     lab.step = "Checking both modes on the newest days"
     seen = lab.replay({m: Setup(out["modes"][m]["settings"], dict.fromkeys(check, tables[m])) for m in MODES}, check)
     for m in MODES:

@@ -50,17 +50,26 @@ With Alpaca keys set, the engine loads the newest 85 trading days by itself, new
 
 ### Low risk, high risk or custom
 
-The Capabilities screen starts with three choices. Under **Custom** you set all 25 capabilities yourself. The values behind **Low risk** and **High risk** come from a trained XGBoost model.
+The Capabilities screen starts with three choices. Under **Custom** you set all 26 capabilities yourself. The values behind **Low risk** and **High risk** come from a trained XGBoost model.
 
 - **When.** The first training starts by itself as soon as 11 days of prices are stored, before older days are loaded. It repeats when twice as many days are in, up to 60, and later after every 5 newer days. It pauses while a test runs and while Mock or Live is trading, and goes on after a restart or an update, unless the update changes how trades are made. The "Automatic coach" checkbox turns the repeats off. It also repeats when an update changes how trades are made, because the old result no longer holds.
 - **What it learns from.** Every stock once a minute, and every moment that looks like one of the three setups under looser entry rules. That gives thousands of examples a day. It first learns what usually follows any moment, then what is different when a setup is there.
 - **What it looks at.** 18 numbers: the six signals of the weighted sum, order flow and price moves over longer spans, the waiting orders, similar stocks, the market, volatility and the spread (`strategy/model.py`).
-- **Which version.** Six versions compete: looking up to 5, 15 or 30 minutes ahead, each with all 18 numbers or only with the first six and the setups. The one whose 10 best trades a day did best after costs is used. A day is always judged by a model that was not fitted on it.
+- **Which version.** Six versions compete: looking up to 5, 15 or 30 minutes ahead, each with all 18 numbers or only with the first six and the setups. The one whose 30 best trades a day did best after costs is used. They have to fit into the three places for open trades, so a version that holds too long for 30 trades is out. A day is always judged by a model that was not fitted on it.
 - **How it chooses.** It replays the older days with up to 8 levels of eagerness, then with other values for the stop loss, profit target and time limit, and with the flow exit on or off. A longer hold starts with a wider stop.
-- **Goals.** High risk takes the most profit after costs from at least 35 trades a day, so that three days give at least 100. If the best version holds too long for that, it uses the best one with a short hold. Low risk puts half the money into each trade, counts a dollar lost on a bad day three times, and skips every trade that is expected to earn less than it costs. It needs 5 trades a day. If no setting reaches the goal, the most active one is taken, and the screen says so. The fixed limit is 50 trades a day, in Test, Mock and Live.
+- **Goals.** Both modes make 30 to 50 trades a day (see below). High risk takes the most profit after costs. Low risk puts half the money into each trade, counts a dollar lost on a bad day three times, and beyond the 30 only takes trades that are expected to earn what they cost.
 - **Check.** The newest quarter of the days is replayed once at the end, and the screen shows that result.
 
 Choosing a mode puts its settings and its model to use together. You can choose one while the first training still runs; it then starts in Mock when the training is done. Nothing else changes without your click, also when a newer training is ready. The Test screen has the same three choices, for that test only, and can compare two of them. A mode cannot be chosen while Live is on. No mode borrows money, sells short, trades outside regular hours or turns the stop loss off, and the daily loss limit, kill switch and gates stay as they are.
+
+### Trades a day
+
+Every mode makes at least 30 and at most 50 trades a day, in Test and in Mock (`pace.py`). The two numbers are a capability, so Custom can change them.
+
+- **At least.** The hours in which a trade may open are divided over the trades that are still to be made. After half of such a share without a trade, the entry rules loosen and the expected move that is needed starts to drop. After a whole share, any expected gain is enough, and soon after that the best signal at that moment. If no place is free then, the oldest trade is closed.
+- **At most.** When trades come faster than the limit allows, the needed move doubles with each one too many. The limit then lasts all day, and the best moments get in.
+- **What still comes first.** The daily loss limit, the kill switch, three open positions, the spread filter, quiet hours, news and earnings pauses, and the written rules of each stock. So a day that is stopped, starts late or closes early can end with fewer.
+- **What it costs.** Trades that are only made to reach the number are not expected to pay for themselves. They are marked in the log, and Why, under Performance, shows what these filler trades made. Live trading refuses them: with real money, the lower number has to be 0.
 
 ### The coach
 

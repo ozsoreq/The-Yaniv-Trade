@@ -108,6 +108,7 @@ class Trade:
     settings_version: int = 0
     instructions_version: int = 0
     weights_version: int = 0
+    pace: bool = False  # only made to reach the day's number of trades
     # Life of the trade
     acked: bool = False
     lookups: int = 0
@@ -191,7 +192,7 @@ class Trade:
             "id": self.id, "symbol": self.symbol, "side": "long" if self.side == LONG else "short",
             "setup": self.setup, "qty": self.filled, "entry_ts": self.entry_ts, "exit_ts": self.exit_ts,
             "entry_price": round(self.avg_entry, 4), "exit_price": round(self.avg_exit(), 4),
-            "exit_reason": self.exit_reason, "reason": self.reason,
+            "exit_reason": self.exit_reason, "reason": self.reason, "pace": self.pace,
             "gross": round(net + total, 4), "costs": {k: round(v, 4) for k, v in costs.items()},
             "cost": round(total, 4), "net": round(net, 4),
             "expected_bps": round(self.expected_bps, 2), "cost_bps": round(self.cost_bps, 2),

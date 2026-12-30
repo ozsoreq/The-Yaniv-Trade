@@ -80,6 +80,9 @@ def pass_gates(repo, upto: int = 4) -> str:
     from yaniv.strategy.model import Weights
     from yaniv.universe import SYMBOLS
 
+    _, settings = repo.settings()
+    settings["all"]["trades_a_day"]["at_least"] = 0  # real money refuses trades that are only made to reach a number
+    repo.add_version(db.capabilities, settings)
     (sv, settings), (iv, ins) = repo.settings(), repo.instructions()
     setup = {"id": "tested", "trading": trading_id(settings, ins), "settings_version": sv, "instructions_version": iv, "train_days": 120}
     v = repo.add_version(db.weights, Weights.starting(SYMBOLS).table, status="proposed", metrics={"kind": "fitted", "gate2": "tested"})

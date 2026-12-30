@@ -343,7 +343,8 @@ td.wide { min-width: 260px; }
 .cap-main label { font-weight: 600; cursor: pointer; }
 .cap-set { display: grid; grid-template-columns: minmax(0, 1fr) 224px; align-items: center; gap: 10px; min-height: 38px; }
 .cap-label { font-size: 13px; color: var(--ink-2); text-align: right; }
-.cap-set > input { justify-self: start; }
+.cap-pair { display: contents; }
+.cap-set > input, .cap-pair > input { justify-self: start; }
 .cap-scope { display: flex; flex-direction: column-reverse; align-items: flex-start; justify-content: flex-end; gap: 6px; padding-top: 9px; }
 .cap-scope .link { margin-left: 40px; }
 .cap-more { grid-column: 2 / -1; display: grid; gap: 12px; margin-top: 6px; }
@@ -361,6 +362,7 @@ td.wide { min-width: 260px; }
 }
 @container (max-width: 560px) {
   .cap-set { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 4px 10px; }
+  .cap-pair { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
   .cap-scope { grid-column: 2 / -1; flex-direction: row-reverse; justify-content: flex-end; padding-top: 2px; }
   .cap-scope .link { margin-left: 0; }
   .cap-more { grid-column: 1 / -1; }

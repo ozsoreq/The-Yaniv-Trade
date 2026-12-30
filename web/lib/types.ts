@@ -2,7 +2,7 @@ export type Mode = "paper" | "live";
 export type Tile = { p?: number; bid?: number; ask?: number; v?: number; chg?: number; why: string; flow?: number; spread?: number; vol?: number; vwap?: number; rvol?: number };
 export type Position = { id: string; symbol: string; side: "long" | "short"; setup: string; qty: number; ordered: number; entry: number; stop: number | null; target: number | null; since: number; pnl: number; reason: string; closing: boolean };
 export type View = {
-  ts: number; mode: string; market: string; pnl: number; equity: number; trades_today: number; /** Engines from before December 29 do not send it. */ trades_limit?: number; halted: string | null; killed: boolean;
+  ts: number; mode: string; market: string; pnl: number; equity: number; trades_today: number; /** Engines from before December 29 do not send it. */ trades_limit?: number; /** The least trades a day that it aims for. 0 without such a goal. */ trades_goal?: number; halted: string | null; killed: boolean;
   feed_silent_s: number; db_ok: boolean; stocks: Record<string, Tile>; positions: Position[]; crashed?: boolean;
 };
 export type Costs = { spread: number; slippage: number; commission: number; clearing: number; regulatory: number };
@@ -10,6 +10,7 @@ export type Trade = {
   id: string; symbol: string; side: "long" | "short"; setup: string; qty: number; entry_ts: number; exit_ts: number; entry_price: number; exit_price: number;
   exit_reason: string; reason: string; exit_text: string; gross: number; costs: Costs; cost: number; net: number; expected_bps: number; cost_bps: number;
   signals: Record<string, number>; settings_version: number; stop: number; target: number | null;
+  /** Only made to reach the day's number of trades. Older trades do not have it. */ pace?: boolean;
 };
 export type Decision = { symbol: string; ts: number; trade_id: string | null; signals: Record<string, number>; decision: { setup: string; side: string; action: "BUY" | "SHORT" | "SKIP"; why: string; signal: string; shares: number; expected_move_bps: number; cost_bps: number } };
 export type FillMsg = { trade_id: string; symbol: string; ts: number; leg: string; qty: number; price: number };
