@@ -44,10 +44,12 @@ Both run in Mock on Alpaca's free prices, each with pretend money of its own ($1
 
 | | A year | Largest fall | Trades a day |
 | --- | --- | --- | --- |
-| Night | 37% | 25% | 30 |
+| Night | 35% | 25% | 30 |
 | Day | 7% | 10% | 6 |
-| Both together | 28% | 17% | 36 |
+| Both together | 26% | 16% | 36 |
 | S&P 500 fund, bought once and kept | 16% | 34% | |
+
+With doubled costs, both together made 13% a year. Thirty stocks picked at random from the same thousand made nothing. Between October and December 2026 the night strategy lost 10%.
 
 Expect clearly less from now on. The recipes were chosen by people who had seen these years, and an edge that is known gets smaller. The night strategy made most of its money in four of the eight years and lost in one. It assumes 0.025% lost per order at the open and at the close besides the fees, and that short sales of the day strategy find shares to borrow.
 

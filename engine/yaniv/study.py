@@ -14,9 +14,11 @@ import json
 import logging
 import os
 import shutil
+import signal
 import sys
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -32,6 +34,7 @@ from .testlab.manager import SAFE_ENV, give_way
 log = logging.getLogger(__name__)
 RETRY_S = 1800
 LOOK_S = 60  # how often it checks whether there is something to do
+STOP = getattr(signal, "SIGSTOP", None)  # Windows has none
 HERE = Path(__file__).parent
 # What a search never uses. Everything else can change its results, and those of different code are not mixed.
 UNUSED = ("api", "broker/tastytrade.py", "feed", "sources", "testlab", "backtest/walkforward.py", "store/db.py", "store/repo.py", "store/seed.py", "cli.py", "coach.py", "config.py",
@@ -60,6 +63,8 @@ class Study:
         self._started_from: dict[str, Any] | None = None
         self._task: asyncio.Task | None = None
         self._proc: asyncio.subprocess.Process | None = None
+        self._held: asyncio.subprocess.Process | None = None  # the process that is stopped for a moment
+        self._holds, self._holding = 0, threading.Lock()
         self._not_before = 0.0
 
     def waits_for(self) -> dict[str, Any] | None:
@@ -109,6 +114,28 @@ class Study:
     def start(self) -> None:
         if not self.active:
             self._task = asyncio.create_task(self._run())
+
+    @contextlib.contextmanager
+    def quiet(self) -> Iterator[None]:
+        """Hold the process still for a moment. A small server has little processor time for everything, and this uses up all of it."""
+        with self._holding:
+            self._holds += 1
+            if self._holds == 1 and self._proc and STOP:
+                self._held = self._proc
+                self._signal(STOP)
+        try:
+            yield
+        finally:
+            with self._holding:
+                self._holds -= 1
+                if self._holds == 0 and self._held:
+                    self._signal(signal.SIGCONT)
+                    self._held = None
+
+    def _signal(self, which: int) -> None:
+        if self._held.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                self._held.send_signal(which)
 
     async def pause(self) -> None:
         if self._task:

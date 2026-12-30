@@ -14,6 +14,7 @@ import pytest
 from plays_market import LEARNED, learn, ready, small
 
 from yaniv.clock import NY, next_trading_day, session
+from yaniv.config import Config
 from yaniv.costs import FeeTable
 from yaniv.plays import features, ideas, lab, nightly, ranker, replay, runner, show, tonight, trend
 from yaniv.plays.account import shares
@@ -21,6 +22,7 @@ from yaniv.plays.minutes import KEPT, MARKETS, Inside, Minutes, day_values
 from yaniv.plays.night import Past
 from yaniv.plays.prices import Prices
 from yaniv.store import db
+from yaniv.store.files import BarStore
 from yaniv.store.repo import Repo
 
 MONDAY, TUESDAY = date(2026, 12, 14), date(2026, 12, 15)
@@ -194,6 +196,43 @@ def test_minutes_are_collected_and_go_on_where_they_stopped(tmp_path, monkeypatc
     now[0] = at(TUESDAY, "20:00")
     asyncio.run(x.collect(TUESDAY))
     assert len(m.asked) == n + 1 and x.read("SPY", 2026)["days"].tolist()[-2:] == [MONDAY, TUESDAY]
+    bars = m.bars("SPY", "5Min", session(MONDAY).open_ts, session(TUESDAY).close_ts, True, MONDAY)
+    x._add("SPY", 2026, [MONDAY, TUESDAY], bars)
+    assert np.unique(x.read("SPY", 2026)["days"], return_counts=True)[1].max() == 1, "no day counts twice, whatever happened"
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="reads the state of a process from Linux")
+async def test_the_learning_holds_still_while_a_test_runs(repo, tmp_path):
+    n = nightly.Nightly(repo, BarStore(tmp_path), Config(data_dir=tmp_path), lambda *_: None)
+    n._proc = p = await asyncio.create_subprocess_exec("sleep", "60")
+
+    def state() -> str:
+        return Path(f"/proc/{p.pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+
+    async def becomes(want: str) -> bool:
+        for _ in range(100):
+            if (state() == "T") == (want == "still"):
+                return True
+            await asyncio.sleep(0.02)
+        return False
+
+    try:
+        with n.quiet():
+            assert await becomes("still")
+            with n.quiet():
+                pass
+            assert await becomes("still"), "the first test still runs"
+        assert await becomes("goes on")
+        with pytest.raises(ValueError), n.quiet():
+            raise ValueError
+        assert await becomes("goes on"), "also after a test that failed"
+        with n.quiet():
+            p.kill()
+            await p.wait()
+    finally:
+        if p.returncode is None:
+            p.kill()
+            await p.wait()
 
 
 # -- learning ----------------------------------------------------------------------------------------------------------
@@ -309,6 +348,14 @@ def test_the_evening_ranks_as_the_replay_does(folder, repo):
     assert picked["share"] == past.brake[-1]
 
 
+def fits(m, picked, day) -> list[str]:
+    """Which of the ten best the money buys. While the market is weak only half of it is used, and that can be too little for a dear stock."""
+    ten = [x["symbol"] for x in picked["best"][:10]]
+    n = shares([m.c[m.at[day], m.names.index(x)] for x in ten], picked["share"] * 10_000)
+    assert sum(k > 0 for k in n) >= 8
+    return [x for x, k in zip(ten, n, strict=True) if k]
+
+
 def test_a_night_from_the_choice_to_the_money(folder, repo):
     m = small()
     b = Bench(repo, folder, m)
@@ -317,7 +364,7 @@ def test_a_night_from_the_choice_to_the_money(folder, repo):
     b.start()  # a restart in between changes nothing
     b.go(at(MONDAY, "16:02"))
     held = b.plays.night["holding"]
-    assert len(held["stocks"]) == 10 and held["day"] == "2026-12-14" and [x["symbol"] for x in held["stocks"]] == [x["symbol"] for x in picked["best"][:10]]
+    assert held["day"] == "2026-12-14" and [x["symbol"] for x in held["stocks"]] == fits(m, picked, MONDAY)
     spent = sum(x["qty"] * x["price"] for x in held["stocks"])
     assert 0.9 * held["share"] * 10_000 < spent <= held["share"] * 10_000
     for x in held["stocks"]:
@@ -335,7 +382,7 @@ def test_a_night_from_the_choice_to_the_money(folder, repo):
     b.go(at(TUESDAY, "15:59") + 30)
     assert b.plays.night["holding"] is None and b.plays.night["picked"], "sold late, and the next choice is made at once"
     trades = repo.trades("night")
-    assert len(trades) == 10
+    assert len(trades) == len(held["stocks"])
     by = {t["symbol"]: t for t in trades}
     assert by[second["symbol"]]["gross"] == 0 and by[second["symbol"]]["exit_reason"] == "no opening price"
     for t in trades:
@@ -344,7 +391,7 @@ def test_a_night_from_the_choice_to_the_money(folder, repo):
             assert t["exit_price"] / t["entry_price"] == pytest.approx(m.o[m.at[TUESDAY], j] / m.c[m.at[MONDAY], j], rel=1e-4), "a split changes nothing"
         assert t["net"] == pytest.approx(t["gross"] - t["cost"], abs=1e-3) and t["cost"] > 0 and t["entry_ts"] == session(MONDAY).close_ts and t["exit_ts"] == session(TUESDAY).open_ts
     line, = repo.daily("night")
-    assert line["day"] == TUESDAY and line["trades"] == 10 and line["net"] == pytest.approx(sum(t["net"] for t in trades), abs=0.02)
+    assert line["day"] == TUESDAY and line["trades"] == len(trades) and line["net"] == pytest.approx(sum(t["net"] for t in trades), abs=0.02)
     assert b.plays.night["money"] == line["end_equity"] == pytest.approx(10_000 + line["net"])
 
 
@@ -359,7 +406,7 @@ def test_after_a_long_stop_the_night_is_caught_up_with_the_prices_of_then(folder
     other.go(at(MONDAY, "15:51"), at(MONDAY, "16:03"))
     assert late == other.plays.night["holding"], "late or on time, the same choice for the same prices"
     b.go(at(date(2026, 12, 17), "12:00"))
-    assert len(repo.trades("night")) == 10 and repo.daily("night")[0]["day"] == TUESDAY and b.plays.night["holding"] is None, "what was missed since is not made up"
+    assert len(repo.trades("night")) == len(late["stocks"]) and repo.daily("night")[0]["day"] == TUESDAY and b.plays.night["holding"] is None, "what was missed since is not made up"
 
 
 def test_the_kill_switch_keeps_both_out(folder, repo):
@@ -506,7 +553,7 @@ def test_the_screens_get_what_they_show(client):
         assert time.time() < end, e.plays.error
         time.sleep(0.1)
     v = c.get("/plays").json()
-    assert v["on"] and v["ready"] and not v["five_minutes"] and v["error"] is None and len(v["night"]["holding"]["stocks"]) == 10 and v["report"]["night"]["year_pct"]
+    assert v["on"] and v["ready"] and not v["five_minutes"] and v["error"] is None and len(v["night"]["holding"]["stocks"]) >= 8 and v["report"]["night"]["year_pct"]
     r = c.get("/plays/results?start=2026-12-01").json()
     assert r["both"]["count"] == len(repo.trades("day")) == r["day"]["count"] and r["night"]["count"] == 0 and r["curve"][-1]["date"] == "2026-12-14"
     assert "What the engine said" in c.get("/plays/log").text

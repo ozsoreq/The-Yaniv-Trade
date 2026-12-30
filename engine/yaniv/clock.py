@@ -20,7 +20,7 @@ EXTENDED_OPEN = time(8, 0)
 EXTENDED_CLOSE = time(18, 0)
 
 # One-off closures that no rule predicts.
-SPECIAL_CLOSURES = {date(2025, 1, 9)}  # National day of mourning
+SPECIAL_CLOSURES = {date(2018, 12, 5), date(2025, 1, 9)}  # National days of mourning
 
 
 def _nth_weekday(year: int, month: int, weekday: int, n: int) -> date:
@@ -61,12 +61,13 @@ def holidays(year: int) -> dict[date, str]:
         _nth_weekday(year, 2, 0, 3): "Presidents' Day",
         _easter(year) - timedelta(days=2): "Good Friday",
         _last_weekday(year, 5, 0): "Memorial Day",
-        _observed(date(year, 6, 19)): "Juneteenth",
         _observed(date(year, 7, 4)): "Independence Day",
         _nth_weekday(year, 9, 0, 1): "Labor Day",
         _nth_weekday(year, 11, 3, 4): "Thanksgiving",
         _observed(date(year, 12, 25)): "Christmas",
     }
+    if year >= 2022:  # the market was open on this day before
+        out[_observed(date(year, 6, 19))] = "Juneteenth"
     new_year = date(year, 1, 1)
     # NYSE does not observe a Saturday New Year's Day on the preceding Friday.
     if new_year.weekday() != 5:

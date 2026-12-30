@@ -13,7 +13,7 @@ type Asked = { from: string; to: string; money: number; doubled: boolean };
 const QUICK: [string, number][] = [["Last month", 1], ["Last 3 months", 3], ["Last year", 12], ["Last 3 years", 36], ["All years", 0]];
 const back = (to: string, months: number) => { const d = new Date(`${to}T00:00:00Z`); d.setUTCMonth(d.getUTCMonth() - months); return d.toISOString().slice(0, 10); };
 const query = (a: Asked) => `start=${a.from}&end=${a.to}&money=${a.money}&doubled=${a.doubled}`;
-const SLOW_MS = 90_000; // all years at once, on a small machine that is also learning
+const SLOW_MS = 150_000; // all years at once, on a small machine that is also learning
 
 /** Both strategies on any past days, in a few seconds. */
 export function PlaysTest({ o, tabs }: { o: PlayTestOptions; tabs: ReactNode }) {

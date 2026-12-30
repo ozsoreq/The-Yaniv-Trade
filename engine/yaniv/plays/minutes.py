@@ -122,7 +122,8 @@ class Minutes:
 
     def _add(self, market: str, year: int, todo: list[date], bars: list[dict[str, Any]]) -> None:
         have, by_day = self.read(market, year), split(bars)
-        rows = [(d, day_values(by_day[d.isoformat()], session(d).open_ts, True)) for d in todo if d.isoformat() in by_day]
+        stored = set(have["days"].astype("datetime64[D]").tolist()) if have else set()  # a day must never count twice
+        rows = [(d, day_values(by_day[d.isoformat()], session(d).open_ts, True)) for d in todo if d.isoformat() in by_day and d not in stored]
         rows = [(d, r) for d, r in rows if np.isfinite(r["price"]).sum() > 0.9 * trend.MARKS]
         if not rows:
             return

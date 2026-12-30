@@ -8,6 +8,7 @@ done, not what is known today.
 from __future__ import annotations
 
 import json
+import math
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -45,19 +46,21 @@ def night(folder: Path, start: date, end: date, money: float, fees: FeeTable) ->
         return [], []
     recipe, r = found
     days, trades = [], []
+    all_price, all_made, all_names = (r[k].tolist() for k in ("price", "made", "names"))  # one number at a time is slow to take from an array
     for i in np.flatnonzero((r["days"] >= np.datetime64(start)) & (r["days"] <= np.datetime64(end))).tolist():
         evening = r["days"][i].astype("datetime64[D]").item()
         morning = next_trading_day(evening)
         use = np.flatnonzero(np.isfinite(r["price"][i]))[:recipe["stocks"]]
         if morning > end or not len(use) or not np.isfinite(r["made"][i, use]).any():
             continue
-        price = r["price"][i, use].astype(float)
+        use = use.tolist()
+        price = [all_price[i][j] for j in use]
         t0, t1 = session(evening).close_ts, session(morning).open_ts
         today = []
-        for j, p, n in zip(use.tolist(), price.tolist(), shares(price.tolist(), money * float(r["brake"][i])), strict=True):
-            made = float(r["made"][i, j])
-            if n and np.isfinite(made):
-                today.append(finished("night", str(r["names"][i, j]), 1, n, (t0, p), (t1, p * (1 + made)), fees, loss=NIGHT_LOSS, reason="among the best of the evening", exit_reason="next open", exit_text="Sold at the open"))
+        for j, p, n in zip(use, price, shares(price, money * float(r["brake"][i])), strict=True):
+            made = all_made[i][j]
+            if n and math.isfinite(made):
+                today.append(finished("night", all_names[i][j], 1, n, (t0, p), (t1, p * (1 + made)), fees, loss=NIGHT_LOSS, reason="among the best of the evening", exit_reason="next open", exit_text="Sold at the open"))
         days.append(summary(morning, money, today))
         money = days[-1]["end_equity"]
         trades += today

@@ -30,6 +30,8 @@ def test_holidays_and_early_closes():
     assert not is_trading_day(date(2026, 12, 25)) and not is_trading_day(date(2027, 1, 1))
     assert not is_trading_day(date(2026, 4, 3)), "Good Friday"
     assert not is_trading_day(date(2027, 6, 18)), "Juneteenth falls on a Saturday"
+    assert is_trading_day(date(2021, 6, 18)) and is_trading_day(date(2019, 6, 19)) and not is_trading_day(date(2022, 6, 20)), "the market first closed for it in 2022"
+    assert not is_trading_day(date(2018, 12, 5)), "a day of mourning"
     assert {date(2026, 11, 27), date(2026, 12, 24)} <= early_closes(2026)
     assert session(date(2026, 11, 27)).seconds == 3.5 * 3600
     assert len(trading_days(date(2026, 1, 1), date(2026, 12, 31))) == 251

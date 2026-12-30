@@ -86,7 +86,7 @@ def add_plays(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
             raise EngineError("The first day must be before the last one.")
         if end < span[0] or start > min(span[1], ny_today()):
             raise EngineError(f"There are results from {span[0]} to {span[1]}. Choose days in between.")
-        with one:
+        with one, engine.nightly.quiet():  # next to the learning it took a minute
             parts = replay.run(folder, start, end, money, repo.fees(), doubled)
         return {p: ([{**d, "day": d["day"].isoformat()} for d in days], trades, m) for p, (days, trades, m) in parts.items()}
 
