@@ -39,53 +39,42 @@ def night_records(folder: Path) -> tuple[dict[str, Any], dict[str, np.ndarray]] 
     return (recipe, got) if got else None
 
 
-def night(folder: Path, start: date, end: date, money: float, fees: FeeTable) -> tuple[list[dict], list[dict]]:
-    """Days and trades. A night belongs to the day on which it is sold."""
+def _nights(folder: Path, start: date, end: date) -> dict[date, tuple[date, float, list[tuple[str, float, float]]]]:
+    """For each evening: the next morning, the share of the money that is used, and the picks with their price and what they made."""
     found = night_records(folder)
     if not found:
-        return [], []
+        return {}
     recipe, r = found
-    days, trades = [], []
-    all_price, all_made, all_names = (r[k].tolist() for k in ("price", "made", "names"))  # one number at a time is slow to take from an array
+    price, made, names = (r[k].tolist() for k in ("price", "made", "names"))  # one number at a time is slow to take from an array
+    out = {}
     for i in np.flatnonzero((r["days"] >= np.datetime64(start)) & (r["days"] <= np.datetime64(end))).tolist():
         evening = r["days"][i].astype("datetime64[D]").item()
         morning = next_trading_day(evening)
         use = np.flatnonzero(np.isfinite(r["price"][i]))[:recipe["stocks"]]
-        if morning > end or not len(use) or not np.isfinite(r["made"][i, use]).any():
-            continue
-        use = use.tolist()
-        price = [all_price[i][j] for j in use]
-        t0, t1 = session(evening).close_ts, session(morning).open_ts
-        today = []
-        for j, p, n in zip(use, price, shares(price, money * float(r["brake"][i])), strict=True):
-            made = all_made[i][j]
-            if n and math.isfinite(made):
-                today.append(finished("night", all_names[i][j], 1, n, (t0, p), (t1, p * (1 + made)), fees, loss=NIGHT_LOSS, reason="among the best of the evening", exit_reason="next open", exit_text="Sold at the open"))
-        days.append(summary(morning, money, today))
-        money = days[-1]["end_equity"]
-        trades += today
-    return days, trades
+        if morning <= end and len(use) and np.isfinite(r["made"][i, use]).any():
+            out[evening] = morning, float(r["brake"][i]), [(names[i][j], price[i][j], made[i][j]) for j in use.tolist()]
+    return out
 
 
-def day(folder: Path, start: date, end: date, money: float, fees: FeeTable) -> tuple[list[dict], list[dict]]:
+def _moves(folder: Path, start: date, end: date) -> dict[date, tuple[int, list[tuple[str, trend.Move]]]]:
+    """For each day: among how many markets the money is divided, and the trades."""
     rules = day_rules(folder)
     if not rules:
-        return [], []
+        return {}
     with np.load(folder / "day.npz") as z:
         r = {k: z[k] for k in z.files}
-    use = (r["day"] >= np.datetime64(start)) & (r["day"] <= np.datetime64(end))
-    by_day: dict[date, list[tuple[str, trend.Move]]] = {}
-    for i in np.flatnonzero(use).tolist():
+    out: dict[date, tuple[int, list[tuple[str, trend.Move]]]] = {
+        d: (len(rules["chosen"][str(d.year)]), []) for d in r["days"][(r["days"] >= np.datetime64(start)) & (r["days"] <= np.datetime64(end))].tolist()}
+    for i in np.flatnonzero((r["day"] >= np.datetime64(start)) & (r["day"] <= np.datetime64(end))).tolist():
         move = trend.Move(0, *(int(r[k][i]) for k in ("side", "enter", "leave")), float(r["entry"][i]), float(r["exit"][i]), False)
-        by_day.setdefault(r["day"][i].item(), []).append((str(r["market"][i]), move))
-    days, trades = [], []
-    for d in r["days"][(r["days"] >= np.datetime64(start)) & (r["days"] <= np.datetime64(end))].tolist():
-        n = len(rules["chosen"][str(d.year)])
-        today = [t for m, x in by_day.get(d, []) if (t := of_move(m, x, d, money / n, fees))]
-        days.append(summary(d, money, today))
-        money = days[-1]["end_equity"]
-        trades += sorted(today, key=lambda t: t["entry_ts"])
-    return days, trades
+        out[r["day"][i].item()][1].append((str(r["market"][i]), move))
+    return out
+
+
+def _night(evening: date, morning: date, picks: list[tuple[str, float, float]], money: float, fees: FeeTable) -> list[dict[str, Any]]:
+    t0, t1 = session(evening).close_ts, session(morning).open_ts
+    return [finished("night", name, 1, n, (t0, p), (t1, p * (1 + made)), fees, loss=NIGHT_LOSS, reason="among the best of the evening", exit_reason="next open", exit_text="Sold at the open")
+            for (name, p, made), n in zip(picks, shares([p for _, p, _ in picks], money), strict=True) if n and math.isfinite(made)]
 
 
 def of_move(market: str, x: trend.Move, d: date, money: float, fees: FeeTable) -> dict[str, Any] | None:
@@ -94,16 +83,38 @@ def of_move(market: str, x: trend.Move, d: date, money: float, fees: FeeTable) -
     if not n:
         return None
     t = session(d).open_ts
-    last = x.leave == trend.MARKS - 1
+    last = x.leave >= trend.LAST
     word = "rise" if x.side > 0 else "fall"
     return finished("day", market, x.side, n, (t + (x.enter + 1) * trend.MARK_MIN * 60, x.entry), (t + (x.leave + 1) * trend.MARK_MIN * 60, x.exit), fees, loss=loss(market),
                     reason=f"an unusually strong {word} for this time of day", exit_reason="end of day" if last else "move faded", exit_text="Closed at the end of the day" if last else f"The {word} faded")
 
 
-def run(folder: Path, start: date, end: date, money: float, table: dict[str, Any], doubled: bool = False) -> dict[str, tuple[list[dict], list[dict], float]]:
-    """The days and trades of both strategies, each with its own money."""
+def run(folder: Path, start: date, end: date, money: float, table: dict[str, Any], doubled: bool = False, plays: tuple[str, ...] = ("night", "day")) -> dict[str, tuple[list[dict], list[dict]]]:
+    """The days and trades of both strategies, which share the money: what the night made is there for the day, and the
+    other way round. A night belongs to the day on which it is sold."""
     fees = FeeTable(table, stress=2.0 if doubled else 1.0)
-    return {play: (*fn(folder, start, end, money, fees), money) for play, fn in (("night", night), ("day", day))}
+    nights = _nights(folder, start, end) if "night" in plays else {}
+    moves = _moves(folder, start, end) if "day" in plays else {}
+    out: dict[str, tuple[list[dict], list[dict]]] = {p: ([], []) for p in ("night", "day")}
+
+    def book(play: str, d: date, trades: list[dict[str, Any]]) -> None:
+        nonlocal money
+        out[play][0].append(summary(d, money, trades))
+        out[play][1].extend(trades)
+        money = out[play][0][-1]["end_equity"]
+
+    held: list[dict[str, Any]] | None = None
+    for d in sorted({*nights, *moves, *(morning for morning, _, _ in nights.values())}):
+        if held is not None:
+            book("night", d, held)
+            held = None
+        if d in moves:
+            n, todays = moves[d]
+            book("day", d, sorted((t for m, x in todays if (t := of_move(m, x, d, money / n, fees))), key=lambda t: t["entry_ts"]))
+        if d in nights:
+            morning, share, picks = nights[d]
+            held = _night(d, morning, picks, money * share, fees)
+    return out
 
 
 def fund(folder: Path) -> dict[str, float]:

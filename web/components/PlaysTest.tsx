@@ -37,7 +37,7 @@ export function PlaysTest({ o, tabs }: { o: PlayTestOptions; tabs: ReactNode }) 
         <div className="test-form">
           <label className="field"><span>First day</span><input type="date" required min={first} max={to || last} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
           <label className="field"><span>Last day</span><input type="date" required min={from || first} max={last} value={to} onChange={(e) => setTo(e.target.value)} /></label>
-          <label className="field"><span>Pretend money for each strategy, $</span><input type="number" min={1000} max={1000000} step={500} required value={money} onChange={(e) => setMoney(e.target.value)} /></label>
+          <label className="field"><span>Pretend money that both share, $</span><input type="number" min={1000} max={1000000} step={500} required value={money} onChange={(e) => setMoney(e.target.value)} /></label>
           <div className="field"><span>Trading costs</span><Seg label="Trading costs" value={doubled ? "2" : "1"} onChange={(v) => setDoubled(v === "2")} options={[["1", "Normal"], ["2", "Doubled"]]} /></div>
         </div>
         <Failed text={test.error} />

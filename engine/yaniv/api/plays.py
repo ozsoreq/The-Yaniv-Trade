@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 from datetime import date, time, timedelta
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 from fastapi import FastAPI, Query, Response
 from pydantic import BaseModel, Field
@@ -32,18 +32,20 @@ def add_plays(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
     folder = engine.nightly.folder
     one = threading.Lock()  # a replay of all years needs memory, so there is one at a time
 
-    def mock(start: date | None) -> dict[str, tuple[list[dict], list[dict], float]]:
-        """The saved days and trades of both since their money was set. A night belongs to the day on which it is sold."""
-        out = {}
+    def mock(start: date | None) -> tuple[show.Parts, float]:
+        """The saved days and trades of both since the money was set, and the money before them. A night belongs to the day on which it is sold."""
+        out: show.Parts = {}
+        counts, pot = engine.plays.pot["counts"], engine.plays.money
+        first = max((d for d in (start, counts and date.fromisoformat(counts)) if d), default=None)
         for play, state in (("night", engine.plays.night), ("day", engine.plays.day)):
-            first = max((d for d in (start, state.get("counts") and date.fromisoformat(state["counts"])) if d), default=None)
             days = repo.daily(play, first)
             trades = [t for t in repo.trades(play, first and first - timedelta(days=7)) if not first or t["exit_ts"] >= _midnight(first)]
             if play == "day" and state["day"] and state["last"] != state["day"] and state["done"]:  # today is not over
                 today = date.fromisoformat(state["day"])
-                days.append(summary(today, state["start"], [t for t in trades if t["id"] in state["done"]]))
-            out[play] = ([{**d, "day": d["day"].isoformat()} for d in days], sorted(trades, key=lambda t: t["exit_ts"]), days[0]["start_equity"] if days else state["money"])
-        return out
+                if not first or today >= first:
+                    days.append(summary(today, state["start"], [t for t in trades if t["id"] in state["done"]]))
+            out[play] = [{**d, "day": d["day"].isoformat()} for d in days], sorted(trades, key=lambda t: t["exit_ts"])
+        return out, round(pot - sum(d["net"] for days, _ in out.values() for d in days), 2)
 
     @api.get("/plays")
     def now(_: Any = me) -> dict:
@@ -51,20 +53,20 @@ def add_plays(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
 
     @api.get("/plays/results")
     def results(start: date | None = None, _: Any = me) -> dict:
-        return show.panel(mock(start), replay.fund(folder))
+        return show.panel(*mock(start), replay.fund(folder))
 
     @api.get("/plays/log")
     def log(_: Any = me) -> Response:
-        parts = mock(None)
+        parts, money = mock(None)
         notes = [m["r"] for m in engine.log if m["t"] == "note"]
-        text = show.log_text("Mock log of both strategies", {"now": engine.plays.view()}, parts, notes, engine.nightly.report())
+        text = show.log_text("Mock log of both strategies", {"now": engine.plays.view()}, parts, money, notes, engine.nightly.report())
         return _file(text, "mock-log.txt")
 
-    @api.post("/plays/{play}/money")
-    def set_money(play: Literal["night", "day"], body: MoneyIn, who: Any = me) -> dict:
+    @api.post("/plays/money")
+    def set_money(body: MoneyIn, who: Any = me) -> dict:
         with engine.changing:
-            engine._on_loop(lambda: engine.plays.set_money(play, body.money))
-            repo.audit(who, f"pretend money of the {play} strategy set", {"money": body.money})
+            engine._on_loop(lambda: engine.plays.set_money(body.money))
+            repo.audit(who, "pretend money of both strategies set", {"money": body.money})
         return {"ok": True}
 
     @api.post("/five-minutes")
@@ -78,7 +80,7 @@ def add_plays(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
         span = replay.span(folder)
         return {"from": span and span[0], "to": span and span[1], "money": MONEY, "learning": {**engine.nightly.view(), "result": None}}
 
-    def again(start: date, end: date, money: float, doubled: bool) -> dict[str, tuple[list[dict], list[dict], float]]:
+    def again(start: date, end: date, money: float, doubled: bool) -> show.Parts:
         span = replay.span(folder)
         if not span:
             raise EngineError("Both strategies are still learning from past prices. The test is ready when that is done.")
@@ -88,20 +90,20 @@ def add_plays(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
             raise EngineError(f"There are results from {span[0]} to {span[1]}. Choose days in between.")
         with one, engine.nightly.quiet():  # next to the learning it took a minute
             parts = replay.run(folder, start, end, money, repo.fees(), doubled)
-        return {p: ([{**d, "day": d["day"].isoformat()} for d in days], trades, m) for p, (days, trades, m) in parts.items()}
+        return {p: ([{**d, "day": d["day"].isoformat()} for d in days], trades) for p, (days, trades) in parts.items()}
 
     @api.get("/plays/test")
     def test(start: date, end: date, money: Money = MONEY, doubled: bool = False, _: Any = me) -> dict:
         parts = again(start, end, money, doubled)
-        if not any(days for days, _, _ in parts.values()):
+        if not any(days for days, _ in parts.values()):
             raise EngineError("There was no trading on these days.")
-        return show.panel(parts, replay.fund(folder))
+        return show.panel(parts, money, replay.fund(folder))
 
     @api.get("/plays/test/log")
     def test_log(start: date, end: date, money: Money = MONEY, doubled: bool = False, _: Any = me) -> Response:
         parts = again(start, end, money, doubled)
-        facts = {"from": start, "to": end, "money for each strategy": money, "costs": "doubled" if doubled else "normal", "note": "Each year was decided by a model that knew only the years before it."}
-        return _file(show.log_text("Test log of both strategies", facts, parts, [], engine.nightly.report()), f"test-{start}-{end}.txt")
+        facts = {"from": start, "to": end, "money that both share": money, "costs": "doubled" if doubled else "normal", "note": "Each year was decided by a model that knew only the years before it."}
+        return _file(show.log_text("Test log of both strategies", facts, parts, money, [], engine.nightly.report()), f"test-{start}-{end}.txt")
 
 
 def _midnight(d: date) -> int:

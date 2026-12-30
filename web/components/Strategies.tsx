@@ -24,9 +24,10 @@ export function Strategies({ children }: { children?: ReactNode }) {
     <>
       {p.error && <Notice kind="warn">{p.error}</Notice>}
       {!p.ready && <LearningNow v={p.learning} first />}
+      {p.on && <MoneyPanel p={p} reload={reload} />}
       {p.on && <div className="cols">
-        <NightCard p={p} today={today} reload={reload} />
-        <DayCard p={p} reload={reload} />
+        <NightCard p={p} today={today} />
+        <DayCard p={p} />
       </div>}
       {p.on && <PlayResultsPanel p={p} />}
       {children}
@@ -50,30 +51,47 @@ export function PlayResultsPanel({ p }: { p: Plays | null }) {
   );
 }
 
-function Card({ play, title, state, good, about, money, began, info, reload, children }: { play: Play; title: string; state: string; good: boolean; about: string; money: number; began: number; info: ReactNode; reload: () => Promise<void>; children: ReactNode }) {
+/** The money that both strategies share, and where it is right now. */
+function MoneyPanel({ p, reload }: { p: Plays; reload: () => Promise<void> }) {
   const [asking, setAsking] = useState(false);
-  const change = money - began;
+  if (!p.pot) return <Notice kind="warn">The engine still runs the version in which each strategy has money of its own. In Fly, open the app and choose “Deploy now” to let them share it.</Notice>;
+  const { money, began, night, day: byDay } = p.pot;
+  const change = money - began, open = p.day.open.reduce((s, x) => s + x.pnl, 0);
   return (
-    <section className="panel play" aria-label={title}>
-      <div className="panel-head"><h2>{title} <Info label={`How the ${play} strategy works`}>{info}</Info></h2><span className={`tag ${good ? "good" : ""}`}>{state}</span></div>
-      <p className="muted">{about}</p>
-      <div className="row between"><div><b className="play-money">{usd(money)}</b><br /><span className="small muted">Pretend money. <span className={tone(change)}>{signed(change)}</span> since it started with {usd(began, 0)}</span></div>
+    <section className="panel" aria-label="Money">
+      <div className="panel-head"><h2>Money <Info label="How both strategies share the money"><p>Both strategies use the same pretend money, one after the other. In the morning the night strategy sells its stocks, and the day strategy can use all of the money. Ten minutes before the close the day strategy ends, and the night strategy can use all of it.</p><p>No dollar is ever used twice at the same time, and nothing is borrowed to buy. What one earns or loses, both have more or less of.</p></Info></h2>
         <button className="btn small" onClick={() => setAsking(true)}>Set money</button></div>
-      {children}
-      {asking && <MoneyDialog play={play} title={title} money={began} onClose={() => setAsking(false)} done={reload} />}
+      <div><b className="play-money">{usd(money)}</b><br /><span className="small muted">Pretend money for both strategies. <span className={tone(change)}>{signed(change)}</span> since it started with {usd(began, 0)}</span></div>
+      <dl className="facts thirds">
+        <div><dt>In stocks overnight</dt><dd>{usd(night)}</dd></div>
+        <div><dt>In trades of the day</dt><dd>{usd(byDay)}{p.day.open.length > 0 && <> <span className={tone(open)}>{signed(open)}</span></>}</dd></div>
+        <div><dt>Free</dt><dd>{usd(Math.max(0, money - night - byDay))}</dd></div>
+      </dl>
+      {asking && <MoneyDialog money={began} onClose={() => setAsking(false)} done={reload} />}
     </section>
   );
 }
 
-function MoneyDialog({ play, title, money, onClose, done }: { play: Play; title: string; money: number; onClose: () => void; done: () => Promise<void> }) {
+function Card({ play, title, state, good, about, made, info, children }: { play: Play; title: string; state: string; good: boolean; about: string; made: number | undefined; info: ReactNode; children: ReactNode }) {
+  return (
+    <section className="panel play" aria-label={title}>
+      <div className="panel-head"><h2>{title} <Info label={`How the ${play} strategy works`}>{info}</Info></h2><span className={`tag ${good ? "good" : ""}`}>{state}</span></div>
+      <p className="muted">{about}</p>
+      {made !== undefined && <div><b className={`play-money ${tone(made)}`}>{signed(made)}</b><br /><span className="small muted">Made so far with finished trades, after costs</span></div>}
+      {children}
+    </section>
+  );
+}
+
+function MoneyDialog({ money, onClose, done }: { money: number; onClose: () => void; done: () => Promise<void> }) {
   const [value, set] = useState(String(money));
   const { run, error, busy } = useAction();
   return (
-    <Dialog title={`Pretend money of the ${title.toLowerCase()}`} onClose={onClose}>
-      <form className="stack" onSubmit={async (e) => { e.preventDefault(); if (await run(async () => { await api.post(`/plays/${play}/money`, { money: Number(value) }); await done(); })) onClose(); }}>
-        <p>The strategy starts again with this amount, and its numbers count from here. What it holds now is let go without a result. Older trades stay in the log.</p>
+    <Dialog title="Pretend money for both strategies" onClose={onClose}>
+      <form className="stack" onSubmit={async (e) => { e.preventDefault(); if (await run(async () => { await api.post("/plays/money", { money: Number(value) }); await done(); })) onClose(); }}>
+        <p>Both strategies start again with this amount, and the numbers count from here. What they hold now is let go without a result. Older trades stay in the log.</p>
         <label className="field"><span>Amount, $</span><input type="number" min={1000} max={1000000} step={500} required value={value} data-first onChange={(e) => set(e.target.value)} /></label>
-        <p className="tiny">{play === "night" ? "Below about $10,000 many shares are too expensive for its part, so it holds fewer stocks." : "Below about $10,000 some funds are too expensive for one share, so it trades fewer of them."}</p>
+        <p className="tiny">Below about $10,000 many shares are too expensive for their part of the money, so there are fewer trades.</p>
         <Failed text={error} />
         <div className="row end"><button className="btn primary" disabled={busy}>Start again with this money</button></div>
       </form>
@@ -84,13 +102,13 @@ function MoneyDialog({ play, title, money, onClose, done }: { play: Play; title:
 /** "16:00 New York, 23:00 Israel" for a day of trading. */
 const at = (d: string, clock: string) => `${clock} New York, ${hourInIsrael([d], clock).slice(0, 2)}:${clock.slice(3)} Israel`;
 
-function NightCard({ p, today, reload }: { p: Plays; today: string; reload: () => Promise<void> }) {
-  const { holding: h, picked, money, began } = p.night;
+function NightCard({ p, today }: { p: Plays; today: string }) {
+  const { holding: h, picked, made } = p.night;
   const d = h?.day ?? picked?.day ?? (today || nyDay(Date.now() / 1000));
   const spent = h ? h.stocks.reduce((s, x) => s + x.qty * x.price, 0) : 0;
   const share = h?.share ?? picked?.share ?? 1;
   return (
-    <Card play="night" title="Night strategy" money={money} began={began} reload={reload} good={!!h} state={h ? `Holds ${count(h.stocks.length, "stock")}` : picked ? "Has chosen" : p.ready ? "Waits for the close" : "Still learning"}
+    <Card play="night" title="Night strategy" made={made} good={!!h} state={h ? `Holds ${count(h.stocks.length, "stock")}` : picked ? "Has chosen" : p.ready ? "Waits for the close" : "Still learning"}
       about={`Buys ${p.report?.model?.stocks ?? 30} stocks just before the market closes and sells them right after it opens the next trading day. Both happen while the market is open.`}
       info={<><p>Much of what stocks earn happens between the close and the next open. Every evening a model of decision trees ranks about a thousand stocks by what similar stocks did over past nights. The best of them get the same money each.</p><p>When the market is below its average of 200 days, it only uses half of the money.</p></>}>
       {h ? <>
@@ -104,13 +122,13 @@ function NightCard({ p, today, reload }: { p: Plays; today: string; reload: () =
   );
 }
 
-function DayCard({ p, reload }: { p: Plays; reload: () => Promise<void> }) {
-  const { open, seen, markets, money, began, over, today } = p.day;
+function DayCard({ p }: { p: Plays }) {
+  const { open, seen, markets, made, over, today } = p.day;
   const rows = Object.entries(seen);
   return (
-    <Card play="day" title="Day strategy" money={money} began={began} reload={reload} good={open.length > 0} state={!p.ready ? "Still learning" : open.length ? `${count(open.length, "open trade")}` : rows.length && !over ? "Watching" : "Waits for the open"}
-      about="Follows unusually strong moves of up to eight funds and stocks, up or down, and ends every day with nothing."
-      info={<><p>It knows how far each market usually is from its opening price at every time of day. When one goes clearly further, it joins the move, because strong moves tend to go on until the close.</p><p>It looks every half hour, and leaves when the move fades or the day ends. When a price falls below its lower line, it sells borrowed shares, to earn from the fall.</p><p>Which markets it trades is chosen once a year from the years before.</p></>}>
+    <Card play="day" title="Day strategy" made={made} good={open.length > 0} state={!p.ready ? "Still learning" : open.length ? `${count(open.length, "open trade")}` : rows.length && !over ? "Watching" : "Waits for the open"}
+      about="Follows unusually strong moves of up to eight funds and stocks, up or down, and closes everything ten minutes before the market does."
+      info={<><p>It knows how far each market usually is from its opening price at every time of day. When one goes clearly further, it joins the move, because strong moves tend to go on for the rest of the day.</p><p>It looks every half hour, and leaves when the move fades, and in any case at 15:50 New York time. When a price falls below its lower line, it sells borrowed shares, to earn from the fall.</p><p>Which markets it trades is chosen once a year from the years before.</p></>}>
       {rows.length > 0 ? <div className="scroll"><table className="fold three"><thead><tr><th>Market</th><th className="n">Price</th><th className="n">Buys above</th><th className="n">Sells below</th><th className="n">Now</th></tr></thead>
         <tbody>{rows.map(([s, x]) => { const mine = open.find((o) => o.symbol === s); return <tr key={s}><td><b>{s}</b></td><td className="n" data-k="Price">{price(x.price)}</td><td className="n" data-k="Buys above">{x.up === null ? "–" : price(x.up)}</td><td className="n" data-k="Sells below">{x.down === null ? "–" : price(x.down)}</td>
           <td className="n corner">{mine ? <span title={`${mine.side === "long" ? "Bought" : "Sold short"} ${num(mine.qty)} at ${price(mine.entry_price)}, ${ny(mine.entry_ts, false)} New York, ${il(mine.entry_ts)} Israel`}>{mine.side === "long" ? "Bought" : "Short"} <b className={tone(mine.pnl)}>{signed(mine.pnl)}</b></span> : <span className="muted">Nothing</span>}</td></tr>; })}</tbody></table></div>

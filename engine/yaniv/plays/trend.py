@@ -2,8 +2,9 @@
 
 Around the open lies a band as wide as the usual move at that time of day over the last 14 days. Every half hour the
 strategy looks: above the band it buys, below the band it sells short. It leaves when the price falls back into the
-band or behind the average price of the day, and in any case at the close. It only trades what this worked for in the
-years before, because most ideas for a day fail on their costs.
+band or behind the average price of the day, and in any case ten minutes before the close, so that the night strategy
+can use the money. It only trades what this worked for in the years before, because most ideas for a day fail on their
+costs.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import numpy as np
 
 MARK_MIN = 5  # prices are kept for every fifth minute
 MARKS = 390 // MARK_MIN
+LAST = MARKS - 3  # the mark at 15:50, after which everything is closed
 START = {"every": 30, "band": 1.0, "back": 1.0, "shorts": True, "days": 14, "last": 375, "markets": 8}  # as they were published and first tested
 KNOBS: dict[str, tuple] = {
     "every": (15, 20, 30, 45, 60),  # minutes between two looks
@@ -73,6 +75,7 @@ def bands(m: Minutes, band: float, n: int) -> tuple[np.ndarray, np.ndarray]:
 
 def positions(m: Minutes, rules: dict, stop: int = MARKS) -> np.ndarray:
     """Days × marks: 1 bought, -1 sold short, 0 nothing, as decided at that mark. From the mark `stop` on, nothing."""
+    stop = min(stop, LAST)
     up, down = bands(m, rules["band"], rules["days"])
     up_in, down_in = (up, down) if rules["back"] == 1 else bands(m, rules["band"] * rules["back"], rules["days"])
     out = np.zeros(m.price.shape, np.int8)

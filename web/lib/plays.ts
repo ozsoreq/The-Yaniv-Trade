@@ -10,7 +10,7 @@ export type PlayStats = {
   best: { symbol: string; net: number } | null; worst: { symbol: string; net: number } | null; drop: number; drop_pct: number; years: Record<string, number>;
   by: Record<"stock" | "side" | "exit" | "strategy", Group[]>;
 };
-export type Worth = { date: string; night: number; day: number; /** What the same money would be in a fund of the 500 largest US companies. */ fund?: number };
+export type Worth = { date: string; /** All of the money. */ both: number; /** The money it began with and the profits of this strategy alone. */ night: number; day: number; /** What the same money would be in a fund of the 500 largest US companies. */ fund?: number };
 export type PlayResults = { curve: Worth[]; fund: { net_pct: number; year_pct: number | null; drop_pct: number } | null; trades: Trade[] } & Record<Part, PlayStats>;
 
 export type LearningView = { running: boolean; step?: string; done?: number; total?: number; minutes_left?: number; error: string | null; waits_for: { keys?: boolean; off?: boolean; close?: boolean; next?: boolean } | null };
@@ -22,9 +22,11 @@ export type Lab = {
 export type LearningReport = { newest: string; stocks_seen: number; model: { learned_to: string; stocks: number }; night: Past & { lab: Lab }; day: Past & { lab: Lab; chosen?: string[] }; fund: Past };
 export type Plays = {
   on: boolean; ready: boolean; error: string | null; delay_s: number; five_minutes: boolean; learning: LearningView; report: LearningReport | null;
-  night: { money: number; began: number; since: string | null; holding: { day: string; ts: number; share: number; stocks: { symbol: string; qty: number; price: number; rank: number }[] } | null; picked: { day: string; ranked: number; share: number; best: { symbol: string }[] } | null };
+  /** What both share. `night` and `day` say how much of it each has in the market now. An older engine does not send it. */
+  pot?: { money: number; began: number; since: string | null; night: number; day: number };
+  night: { made: number; since: string | null; holding: { day: string; ts: number; share: number; stocks: { symbol: string; qty: number; price: number; rank: number }[] } | null; picked: { day: string; ranked: number; share: number; best: { symbol: string }[] } | null };
   day: {
-    money: number; began: number; since: string | null; open: { symbol: string; side: "long" | "short"; qty: number; entry_ts: number; entry_price: number; price: number; pnl: number }[];
+    made: number; since: string | null; open: { symbol: string; side: "long" | "short"; qty: number; entry_ts: number; entry_price: number; price: number; pnl: number }[];
     seen: Record<string, { price: number; up: number | null; down: number | null; open: number | null }>; markets: string[]; over: boolean; today: string | null;
   };
 };
@@ -32,7 +34,4 @@ export type PlayTestOptions = { from: string | null; to: string | null; money: n
 
 export const PART: Record<Part, string> = { both: "Both", night: "Night", day: "Day" };
 /** What a part is worth on one day, and what the index fund would be worth with the same money. */
-export const worthOf = (r: PlayResults, part: Part) => {
-  const share = r[part].start_money / r.both.start_money;
-  return r.curve.map((c) => ({ date: c.date, worth: part === "both" ? c.night + c.day : c[part], fund: c.fund === undefined ? undefined : c.fund * share }));
-};
+export const worthOf = (r: PlayResults, part: Part) => r.curve.map((c) => ({ date: c.date, worth: c[part] ?? c.night + c.day, fund: c.fund }));

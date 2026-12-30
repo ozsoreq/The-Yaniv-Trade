@@ -13,8 +13,10 @@ from typing import Any
 
 from ..clock import is_trading_day, ny_datetime, previous_trading_day, session
 from ..study import PriceStudy
+from . import trend
 from .minutes import Minutes
 from .prices import Prices
+from .replay import day_rules
 
 READY_S = 45 * 60  # after the close all prices of the day are final enough
 BEFORE_S = 35 * 60  # before the close the choice of the evening needs the memory
@@ -60,7 +62,7 @@ class Nightly(PriceStudy):
             return no
         if self.busy_time():
             return {"close": True}
-        if (self.repo.get(self.name) or {}).get("night") == self.night():
+        if (self.repo.get(self.name) or {}).get("night") == self.night() and (day_rules(self.folder) or {}).get("leave") == trend.LAST:  # older results end the day at another time
             return {"next": True}
         return None
 

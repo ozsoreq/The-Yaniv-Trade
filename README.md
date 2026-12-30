@@ -34,22 +34,22 @@ Open http://localhost:3000 and start a replay on the Test screen.
 
 ## The day and the night strategy
 
-Both run in Mock on Alpaca's free prices, each with pretend money of its own ($10,000 to start with). They start by themselves once `ALPACA_KEY_ID` and `ALPACA_SECRET_KEY` are set and the first learning is done. The code is in `engine/yaniv/plays/`.
+Both run in Mock on Alpaca's free prices and share one pot of pretend money ($10,000 to start with). They use it one after the other: in the morning the night strategy sells, then the day strategy can use all of it, and ten minutes before the close it ends, so that the night strategy can. No dollar is in two trades at once. They start by themselves once `ALPACA_KEY_ID` and `ALPACA_SECRET_KEY` are set and the first learning is done. The code is in `engine/yaniv/plays/`.
 
 **Night** (`night.py`, `ranker.py`, `features.py`). Ten minutes before the close it ranks the thousand most traded stocks and buys the 30 best at the closing price. It sells them at the next opening price. Both trades happen while the market is open. The ranking comes from XGBoost models that learned, from every night since 2016, which stocks did better than the others until the next open. While the S&P 500 is below its average of 200 days, only half of the money is used.
 
-**Day** (`trend.py`, `minutes.py`). It knows how far each market usually is from its opening price at each time of day. When one is clearly further away, it joins the move, up or down. It looks every half hour, leaves when the move fades, and ends every day with nothing. It trades up to 8 of 27 markets: seven index funds and the twenty stocks. Each year's markets are chosen from the years before.
+**Day** (`trend.py`, `minutes.py`). It knows how far each market usually is from its opening price at each time of day. When one is clearly further away, it joins the move, up or down. It looks every half hour, leaves when the move fades, and closes everything at 15:50 New York time. It trades up to 8 of 27 markets: seven index funds and the twenty stocks. Each year's markets are chosen from the years before.
 
-**What both did in the past**, in the replay of the Test screen: $10,000 each, whole shares, after costs, with each year decided only by what was known before it (January 2019 to December 2026):
+**What both did in the past**, in a replay as on the Test screen: $10,000, whole shares, after costs, with each year decided only by what was known before it (January 2019 to December 2026):
 
 | | A year | Largest fall | Trades a day |
 | --- | --- | --- | --- |
-| Night | 35% | 25% | 30 |
-| Day | 7% | 10% | 6 |
-| Both together | 26% | 16% | 36 |
+| Night alone | 35% | 25% | 30 |
+| Day alone | 5% | 10% | 6 |
+| Both with the same money | 43% | 29% | 36 |
 | S&P 500 fund, bought once and kept | 16% | 34% | |
 
-With doubled costs, both together made 13% a year. Thirty stocks picked at random from the same thousand made nothing. Between October and December 2026 the night strategy lost 10%.
+With doubled costs, both made 19% a year. Sharing the money earns more than giving each its own, and falls deeper too: in the crash of 2020, 29% in five weeks. Thirty stocks picked at random from the same thousand made nothing. Between October and December 2026 the night strategy lost 10%.
 
 Expect clearly less from now on. The recipes were chosen by people who had seen these years, and an edge that is known gets smaller. The night strategy made most of its money in four of the eight years and lost in one. It assumes 0.025% lost per order at the open and at the close besides the fees, and that short sales of the day strategy find shares to borrow.
 
@@ -62,7 +62,7 @@ Expect clearly less from now on. The recipes were chosen by people who had seen 
 
 The first time takes longer: about half an hour or more to load ten years of prices, and then roughly an hour of learning on a small server. It needs about 400 MB of free disk for a while, 220 MB afterwards, and 1 GB of memory. The prices include companies that are gone (`names.txt`), because without them any past looks too good.
 
-**Test** replays both on any days since 2019 in some seconds. **Coach** shows what was learned, tried and changed. A restart loses nothing: the engine catches up with the prices of the right moment. The kill switch keeps both out of the market.
+**Test** replays both, with one pot of money, on any days since 2019 in some seconds. **Coach** shows what was learned, tried and changed. A restart loses nothing: the engine catches up with the prices of the right moment. The kill switch keeps both out of the market.
 
 They never trade real money. They run only while Mock uses Alpaca's late prices, not with a tastytrade account.
 

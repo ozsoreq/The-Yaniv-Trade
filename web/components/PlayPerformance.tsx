@@ -32,7 +32,7 @@ export function PlayPerformance({ r, tools, empty, note, open = null }: { r: Pla
     <section className="panel perf" aria-label="Performance">
       <div className="panel-head"><h2>Performance</h2>{tools}</div>
       <Seg label="Strategy" value={part} onChange={setPart} options={[["both", "Both together"], ["night", "Night strategy"], ["day", "Day strategy"]]} />
-      <div className="perf-head"><Headline s={s} open={open} />{!s?.count && <p className="perf-empty"><Icon name="chart" size={20} />{empty}</p>}</div>
+      <div className="perf-head"><Headline s={s} open={part === "both" ? open : null} alone={part !== "both"} />{!s?.count && <p className="perf-empty"><Icon name="chart" size={20} />{empty}</p>}</div>
       {r && s && s.count > 0 && <>
         <p className="verdict"><Icon name="info" size={15} /><span>{verdict(s)}</span></p>
         <div className="perf-body">
@@ -73,14 +73,14 @@ function verdict(s: PlayStats) {
 }
 
 /** Always complete, so that you can see what will be measured. */
-function Headline({ s, open }: { s: PlayStats | null; open: number | null }) {
+function Headline({ s, open, alone }: { s: PlayStats | null; open: number | null; /** One strategy, which shares the money with the other. */ alone: boolean }) {
   const none = !s?.count, change = s ? s.end_money - s.start_money : 0;
   return (
     <>
       <Figures main={{ label: "Profit after costs", value: signed(s?.net ?? 0, cents(s?.net ?? 0)), tone: tone(s?.net ?? 0), note: <>{s && !none ? <>{signedPct((change / s.start_money) * 100)}{s.year_pct !== null && `, or ${signedPct(s.year_pct, 1)} a year`}</> : "Nothing sold yet"}{open !== null && <>. Open now <span className={tone(open)}>{signed(open)}</span></>}</> }}
         rest={[
-          { label: "Starting balance", value: s ? usd(s.start_money, cents(s.start_money)) : "–", note: "At the start of what is shown" },
-          { label: "Balance at the end", value: s ? usd(s.end_money, cents(s.end_money)) : "–", note: s ? <span className={tone(change)}>{signed(change, cents(change))}</span> : "" },
+          { label: "Starting balance", value: s ? usd(s.start_money, cents(s.start_money)) : "–", note: alone ? "Shared by both strategies" : "At the start of what is shown" },
+          { label: alone ? "With its profits alone" : "Balance at the end", value: s ? usd(s.end_money, cents(s.end_money)) : "–", note: s ? <span className={tone(change)}>{signed(change, cents(change))}</span> : "" },
           { label: "Finished trades", value: num(s?.count ?? 0), note: none ? "None yet" : `${num(s!.won)} won, ${num(s!.lost)} lost` },
         ]} />
       <FigureRow figures={[

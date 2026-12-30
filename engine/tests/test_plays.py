@@ -115,9 +115,10 @@ def test_the_day_strategy_follows_a_strong_move_and_leaves_when_it_fades():
     assert not [x for x in trend.moves(m, rules) if x.day == 19], "nothing moved"
     m.price[-1, 11:] = 102  # an hour after the open it is above the band of 1%
     m.fill[-1, 11:] = 102.1
+    m.fill[-1, trend.LAST] = 102.8  # ten minutes before the close
     m.close[-1] = 103
     x, = (x for x in trend.moves(m, rules) if x.day == 19)
-    assert (x.side, x.enter, x.leave, x.entry, x.exit, x.open) == (1, 11, trend.MARKS - 1, 102.1, 103, False)
+    assert (x.side, x.enter, x.leave, x.entry, x.exit, x.open) == (1, 11, trend.LAST, 102.1, 102.8, False)
     m.price[-1, 20:] = 100.5  # back inside: it leaves at the next look, which is at the end of the second hour
     m.fill[-1, 20:] = 100.4
     x, = (x for x in trend.moves(m, rules) if x.day == 19)
@@ -392,7 +393,7 @@ def test_a_night_from_the_choice_to_the_money(folder, repo):
         assert t["net"] == pytest.approx(t["gross"] - t["cost"], abs=1e-3) and t["cost"] > 0 and t["entry_ts"] == session(MONDAY).close_ts and t["exit_ts"] == session(TUESDAY).open_ts
     line, = repo.daily("night")
     assert line["day"] == TUESDAY and line["trades"] == len(trades) and line["net"] == pytest.approx(sum(t["net"] for t in trades), abs=0.02)
-    assert b.plays.night["money"] == line["end_equity"] == pytest.approx(10_000 + line["net"])
+    assert b.plays.night["made"] == line["net"] and b.plays.money == pytest.approx(10_000 + line["net"] + b.plays.day["made"], abs=0.005)
 
 
 def test_after_a_long_stop_the_night_is_caught_up_with_the_prices_of_then(folder, repo):
@@ -447,19 +448,78 @@ def test_the_day_strategy_trades_in_mock_as_in_a_replay(folder, repo):
         d, w, x = next(z for z in want if z[1] == t["symbol"] and s(z[0], z[2].enter) == t["entry_ts"])
         assert t["entry_price"] == pytest.approx(x.entry, abs=0.01) and t["exit_price"] == pytest.approx(x.exit, abs=0.01)
     lines = repo.daily("day")
-    assert [x["day"] for x in lines] == days and lines[-1]["end_equity"] == pytest.approx(10_000 + sum(t["net"] for t in done), abs=0.05) == b.plays.day["money"]
+    assert [x["day"] for x in lines] == days and b.plays.day["made"] == pytest.approx(sum(t["net"] for t in done), abs=0.05)
+
+
+def test_one_pot_for_both_and_no_dollar_works_twice_at_once(folder, repo):
+    """In Mock and in a replay, moment by moment: what is in the market is never more than there is."""
+    m = small()
+    b = Bench(repo, folder, m)
+    for d in (MONDAY, TUESDAY, date(2026, 12, 16)):
+        b.go(at(d, "09:40"))
+        start = b.plays.money
+        for clock in ("11:20", "13:40", "15:46"):
+            b.go(at(d, clock))
+            pot = b.plays.view()["pot"]
+            assert pot["night"] == 0 and pot["day"] <= start and b.plays.day["start"] == start
+        b.go(at(d, "15:51") + 5)
+        assert b.plays.now_open == [] and b.plays.night["picked"], "the day has ended before the night begins"
+        b.go(at(d, "16:02"))
+        pot = b.plays.view()["pot"]
+        assert pot["day"] == 0 < pot["night"] <= pot["money"] == b.plays.money
+    assert b.plays.night["made"] and b.plays.day["made"]
+    lines = {p: repo.daily(p) for p in ("night", "day")}
+    assert lines["day"][1]["start_equity"] == lines["night"][0]["end_equity"] == pytest.approx(10_000 + lines["day"][0]["net"] + lines["night"][0]["net"], abs=0.02), "what the night made works by day"
+
+    parts = replay.run(folder, date(2025, 1, 2), date(2026, 12, 11), 10_000, FeeTable().table)
+    trades = [t for _, ts in parts.values() for t in ts]
+    # Closings before openings of the same second. A change of sign closes one trade before it opens the next
+    moments = sorted([(t["exit_ts"], 0, t) for t in trades] + [(t["entry_ts"], 1, t) for t in trades], key=lambda x: x[:2])
+    money, used = 10_000.0, 0.0
+    for _, opens, t in moments:
+        size = t["entry_price"] * t["qty"]
+        used += size if opens else -size
+        money += 0 if opens else t["net"]
+        assert used <= money * 1.03, "the size of a day's trades is set in the morning, so a loss on that day can leave it a little above"
+    assert used == pytest.approx(0, abs=1e-3)
+
+
+def test_the_money_of_an_older_version_becomes_one_pot(folder, repo):
+    repo.set("play:night", {"money": 10_050.0, "began": 10_000.0, "since": "2026-12-10", "holding": None, "picked": None, "last": None})
+    repo.set("play:day", {"money": 9_996.64, "began": 10_000.0, "since": "2026-12-14", "day": "2026-12-14", "done": [], "stop": None, "last": None, "start": 9_990.0, "rules": trend.START, "markets": ["SPY"]})
+    b = Bench(repo, folder, small())
+    assert b.plays.money == 10_046.64 and b.plays.day["before"] == -10.0 and b.plays.pot == {"began": 10_000.0, "counts": None}
+    b.start()
+    assert b.plays.money == 10_046.64, "only once"
+
+
+def test_a_day_that_the_engine_missed_the_end_of_is_ended_first(folder, repo):
+    b = Bench(repo, folder, small())
+    b.go(at(MONDAY, "13:00"))
+    b.start()
+    b.go(at(TUESDAY, "03:00"))
+    assert repo.daily("day")[0]["day"] == MONDAY and b.plays.day["last"] == "2026-12-14" and b.plays.night["holding"]["day"] == "2026-12-14"
 
 
 def test_money_can_be_changed_and_starts_a_new_count(folder, repo):
     b = Bench(repo, folder, small())
     b.go(at(MONDAY, "16:05"))
-    b.plays.set_money("night", 25_000)
-    assert b.plays.view()["night"] | {"since": None} == {"money": 25_000, "began": 25_000, "since": None, "holding": None, "picked": None}
-    b.t = at(TUESDAY, "11:00")
-    b.plays.set_money("day", 5_000)
-    assert b.plays.day["counts"] == "2026-12-16" and b.plays.night["counts"] == "2026-12-15", "the old trades no longer count"
-    b.go(at(TUESDAY, "12:00"))
-    assert b.plays.day["day"] is None, "it starts with a whole day"
+    b.plays.set_money(25_000)
+    v = b.plays.view()
+    assert v["pot"] == {"money": 25_000, "began": 25_000, "since": None, "night": 0, "day": 0} and v["night"] == {"made": 0, "since": None, "holding": None, "picked": None}
+    assert b.plays.pot["counts"] == "2026-12-15", "the old trades no longer count"
+    assert Bench(repo, folder, b.m).plays.money == 25_000
+
+    b.t = at(TUESDAY, "15:51") + 5
+    ask = b.plays._daily
+
+    async def meanwhile(*a):
+        b.plays.set_money(5_000)
+        return await ask(*a)
+
+    b.plays._daily = meanwhile
+    b.go(b.t)
+    assert b.plays.money == 5_000 and b.plays.night["picked"] is None and repo.get("play:night")["picked"] is None, "what was under way no longer counts"
 
 
 def test_whole_shares_for_the_same_money_in_each():
@@ -476,25 +536,26 @@ def test_whole_shares_for_the_same_money_in_each():
 def test_a_replay_adds_up_and_knows_its_limits(folder):
     fees = FeeTable().table
     parts = replay.run(folder, date(2025, 3, 3), date(2025, 6, 30), 10_000, fees)
-    for days, trades, money in parts.values():
-        assert days and trades and days[0]["start_equity"] == money
-        assert days[-1]["end_equity"] == pytest.approx(money + sum(t["net"] for t in trades), abs=0.5)
+    for _, trades in parts.values():
+        assert trades
         assert all(date(2025, 3, 3) <= datetime.fromtimestamp(t["exit_ts"], NY).date() <= date(2025, 6, 30) for t in trades)
-    panel = show.panel({p: ([{**d, "day": d["day"].isoformat()} for d in ds], ts, m) for p, (ds, ts, m) in parts.items()}, replay.fund(folder))
+    panel = show.panel({p: ([{**d, "day": d["day"].isoformat()} for d in ds], ts) for p, (ds, ts) in parts.items()}, 10_000, replay.fund(folder))
     json.dumps(panel, allow_nan=False)
     last = panel["curve"][-1]
-    assert panel["both"]["end_money"] == pytest.approx(last["night"] + last["day"], abs=0.05) and panel["both"]["count"] == panel["night"]["count"] + panel["day"]["count"]
-    assert panel["curve"][0]["fund"] == 20_000
+    net = {p: sum(t["net"] for t in ts) for p, (_, ts) in parts.items()}
+    assert panel["both"]["end_money"] == last["both"] == pytest.approx(10_000 + net["night"] + net["day"], abs=1) and last["night"] == pytest.approx(10_000 + net["night"], abs=1)
+    assert panel["both"]["years"]["2025"] == pytest.approx(panel["night"]["years"]["2025"] + panel["day"]["years"]["2025"], abs=0.11) and panel["both"]["count"] == panel["night"]["count"] + panel["day"]["count"]
+    assert panel["curve"][0]["fund"] == 10_000
     dear = replay.run(folder, date(2025, 3, 3), date(2025, 6, 30), 10_000, fees, doubled=True)
     assert sum(t["cost"] for t in dear["night"][1]) > 1.8 * sum(t["cost"] for t in parts["night"][1])
-    text = show.log_text("Test", {"from": "x"}, parts, [{"ts": 0, "text": "hello"}], None)
+    text = show.log_text("Test", {"from": "x"}, parts, 10_000, [{"ts": 0, "text": "hello"}], None)
     assert "## The night strategy" in text and text.count("\n") > len(parts["night"][1])
 
 
 def test_a_replay_agrees_with_what_the_learning_measured(folder):
     """The returns that decide about recipes, and the trades with whole shares and real fees, tell the same story."""
     recipe, r = replay.night_records(folder)
-    days, _ = replay.night(folder, date(2024, 1, 2), date(2024, 12, 31), 1_000_000, FeeTable())
+    days, _ = replay.run(folder, date(2024, 1, 2), date(2024, 12, 31), 1_000_000, FeeTable().table, plays=("night",))["night"]
     ok = (r["days"] >= np.datetime64("2024-01-02")) & (r["days"] < np.datetime64("2024-12-31"))
     want = np.nancumsum(np.log1p(r["returns"][ok] * r["brake"][ok]))[-1]
     assert np.log(days[-1]["end_equity"] / 1_000_000) == pytest.approx(want, abs=0.02)
@@ -517,6 +578,8 @@ def test_the_study_runs_once_an_evening_and_not_around_the_close(repo, tmp_path)
     assert n.evening() == MONDAY
     n.job()
     n.save({"newest": "2026-12-14", "tried": 3})
+    assert n.waits_for() is None, "what an older version learned about the day has another end of the day"
+    (n.folder / "day.json").write_text(json.dumps({"leave": trend.LAST}))
     assert n.waits_for() == {"next": True}
     t[0] += 86400
     assert n.waits_for() is None
@@ -566,6 +629,6 @@ def test_the_screens_get_what_they_show(client):
     assert c.get("/plays/test/log?start=2026-05-01&end=2026-05-31").text.count("night") > 3
     assert c.get("/plays/test?start=2016-01-01&end=2016-06-30").status_code == 409
     assert c.get("/plays/test?start=2026-01-01&end=2026-06-30&money=nan").status_code == 422
-    assert c.post("/plays/night/money", json={"money": 50}).status_code == 422
-    assert c.post("/plays/night/money", json={"money": 5000}).json() == {"ok": True} and c.get("/plays").json()["night"]["money"] == 5000
+    assert c.post("/plays/money", json={"money": 50}).status_code == 422
+    assert c.post("/plays/money", json={"money": 5000}).json() == {"ok": True} and c.get("/plays").json()["pot"]["money"] == 5000
     assert c.post("/five-minutes", json={"on": True}).json() == {"ok": True} and c.get("/status").json()["five_minutes"]

@@ -19,7 +19,7 @@ from typing import Any
 
 import numpy as np
 
-from . import ranker, replay
+from . import ranker, replay, trend
 from .lab import DayLab, Lab, NightLab, key
 from .minutes import Inside, Minutes
 from .night import Past, read
@@ -43,7 +43,7 @@ def day_record(folder: Path, lab: DayLab) -> None:
         np.savez_compressed(f, days=inside.days, day=np.array([r[0] for r in rows], "datetime64[D]"), market=np.array([r[1] for r in rows], "U8"),
                             **{k: np.array([r[i] for r in rows], np.float64) for i, k in enumerate(("side", "enter", "leave", "entry", "exit"), 2)})
     tmp.replace(folder / "day.npz")
-    write(folder / "day.json", {"rules": rules, "chosen": chosen})
+    write(folder / "day.json", {"rules": rules, "chosen": chosen, "leave": trend.LAST})
 
 
 def fund_record(folder: Path, prices: Prices, days: np.ndarray) -> None:

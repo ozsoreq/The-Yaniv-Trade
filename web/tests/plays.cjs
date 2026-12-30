@@ -67,17 +67,22 @@ async function check(name, fn) {
     await page.click('button:text-is("Show as a table")');
     await page.waitForSelector("text=Index fund");
   });
+  await check("both strategies share the money", async () => {
+    const { pot, night, day } = await get("/plays"), usd = (v) => v.toLocaleString("en-US", { style: "currency", currency: "USD" });
+    if (Math.abs(pot.money - pot.began - night.made - day.made) > 0.011 || !night.made) return false;
+    await card("Money").locator(`text=${usd(pot.money)} >> nth=0`).waitFor();
+  });
   await check("the top bar shows what both made today", async () => {
     const s = await get("/status");
     return (await page.locator(".profit b").innerText()).replace(/[^\d.]/g, "") === Math.abs(s.plays_today).toFixed(2);
   });
   await check("the Mock log has every trade", async () => { const r = await get("/plays/results"); return ((await read('button:has-text("Download log")')).match(/^\w+,(long|short),/gm) || []).length === r.both.count; });
   await check("pretend money can be set, and the count starts again", async () => {
-    await card("Night strategy").locator("text=Set money").click();
+    await card("Money").locator("text=Set money").click();
     await page.fill('dialog input[type="number"]', "25000");
     await page.click("dialog button.primary");
-    await card("Night strategy").locator("text=$25,000.00").waitFor();
-    return (await get("/plays/results")).night.count === 0;
+    await card("Money").locator("text=$25,000.00 >> nth=0").waitFor();
+    return (await get("/plays/results")).both.count === 0;
   });
   await check("the five-minute trades can be turned on and off", async () => {
     const flip = page.locator('section:has(h2:text-is("Five-minute trades")) .switch');
