@@ -28,10 +28,11 @@ from conftest import DAY, made_up
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 from test_live import Clock, build, engine
 
 import yaniv
-from yaniv import cli, gates
+from yaniv import cli, diagnose, gates
 from yaniv.api import auth as auth_mod
 from yaniv.api.app import create_app
 from yaniv.api.auth import Auth
@@ -796,3 +797,67 @@ def test_the_change_log_names_every_control_action(app, c):
     assert {"kill switch pressed", "kill switch released", "mock trial ended early", "passkey added"} <= set(got)
     for route in app.routes:
         assert not (route.path.startswith("/audit") and {"POST", "PUT", "DELETE", "PATCH"} & set(getattr(route, "methods", None) or ()))
+
+
+def test_a_helper_sees_everything_and_changes_nothing(runnable):
+    app, c = runnable
+    h = bearer(app)
+    assert c.get("/auth/look-key", headers=h).json() == {"on": False, "ends": None, "used": None}
+    assert c.post("/auth/look-key", json={}, headers=h).status_code == 403, "making one needs the passkey"
+    auth = app.state.auth
+    key = auth.make_look_key()
+    look = {"authorization": f"Bearer {key}"}
+    assert key not in str(app.state.repo.get("look_key")) + str(app.state.repo.audit_rows())
+    for route in app.routes:
+        path = getattr(route, "path", "")
+        for method in (getattr(route, "methods", None) or set()) - {"HEAD", "OPTIONS"}:
+            if path in ("/health", "/auth/status", "/auth/login", "/auth/login/options", "/auth/register", "/auth/register/options"):
+                continue
+            for name, v in (("{symbol}", "NVDA"), ("{n}", "1"), ("{version}", "1"), ("{decision}", "approve"), ("{run_id}", "x"), ("{row_id}", "1"), ("{play}", "night"), ("{passkey_id}", "x")):
+                path = path.replace(name, v)
+            code = c.request(method, path, headers=look, json={}).status_code
+            assert code == 403 if method != "GET" or path.startswith("/auth/") else code in (200, 404, 409, 422), (method, path, code)
+    assert auth.look_key()["used"], "the owner sees that it was used"
+    assert not app.state.engine.killed
+    with pytest.raises(WebSocketDisconnect), c.websocket_connect("/ws", headers={"origin": ORIGIN}) as ws:
+        ws.send_text(json.dumps({"token": key}))
+        ws.receive_json()
+    d = c.get("/diagnostics", headers=look).json()
+    assert d["disk_mb"]["free"] > 0 and d["learning"]["prices_until"] is None and isinstance(d["log"], list)
+
+    def works():
+        return c.get("/status", headers=look).status_code
+
+    assert Auth(app.state.engine.cfg, app.state.repo)._look_works(), "it goes on working after a restart"
+    assert works() == 200 and c.get("/status", headers={"authorization": f"Bearer {key[:-1]}"}).status_code == 401
+    newer = auth.make_look_key()
+    assert works() == 401 and c.get("/status", headers={"authorization": f"Bearer {newer}"}).status_code == 200, "only the newest one works"
+    look = {"authorization": f"Bearer {newer}"}
+    auth._look["ends"] = 1
+    assert works() == 401, "it ends by itself"
+    look = {"authorization": f"Bearer {auth.make_look_key()}"}
+    assert works() == 200 and c.delete("/auth/look-key", headers=h).json()["on"] is False and works() == 401
+    look = {"authorization": f"Bearer {auth.make_look_key()}"}
+    auth.end_all_sessions()
+    assert works() == 401, "signing out everywhere ends it too"
+
+
+def test_the_log_survives_a_restart(tmp_path):
+    root = logging.getLogger()
+    before = root.handlers[:], logging.getLogger("uvicorn").handlers[:], root.level
+    try:
+        root.setLevel(logging.INFO)
+        for n in range(2):
+            diagnose.keep_log(tmp_path)
+            logging.getLogger("yaniv.test").warning("problem %d", n)
+            logging.getLogger("uvicorn.error").info('%s - "WebSocket %s" [accepted]', "203.0.113.9:1", "/ws")
+            for name, old in (("", before[0]), ("uvicorn", before[1])):
+                for h in [h for h in logging.getLogger(name).handlers if h not in old]:
+                    logging.getLogger(name).removeHandler(h)
+                    h.close()
+    finally:
+        root.setLevel(before[2])
+    lines = diagnose.last_lines(tmp_path)
+    assert [x.split(": ")[-1] for x in lines if "problem" in x] == ["problem 0", "problem 1"]
+    assert not [x for x in lines if "203.0.113.9" in x], "no addresses of visitors"
+    assert sum("the engine starts" in x for x in lines) == 2 and diagnose.last_lines(tmp_path, 1) == lines[-1:]

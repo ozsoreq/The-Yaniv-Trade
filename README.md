@@ -180,6 +180,8 @@ cd engine && fly deploy --ha=false
 
 Open the app and create your passkey with the setup code. Add a second passkey on another device from the mode page. There you can also remove the passkey of a lost device, which signs out every other device, or sign out everywhere. Switching to live and changing passkeys ask for your passkey again.
 
+"Access for Claude" on the same page makes a key with which a helper can read every screen and `GET /diagnostics` (the last log lines, memory, disk and how far the learning is), but change nothing: any other request is refused. The key is shown once, works for 90 days, and ends when you turn it off, make a new one or sign out everywhere. The engine's log is kept in `engine.log` in the data folder, so it survives restarts.
+
 If every passkey is lost, set `RECOVERY_CODE` to a new text of 16 characters or more in the engine's secrets and deploy. "I lost my passkey" on the sign-in screen then creates one new passkey and signs out every other device. Each code works once. Remove it afterwards.
 
 With `AUTO_STOP=1`, the engine turns itself off after ten minutes in which nobody has the app open, no test runs, no prices are loading and no trading day is running or about to start. Settings, trades and prices are on the volume and stay.

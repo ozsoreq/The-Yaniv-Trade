@@ -29,6 +29,7 @@ export default function Control() {
       <WeightsPanel />
       <FeesPanel />
       <div className="cols"><FeedChecks /><Audit /></div>
+      <Helper />
       <Account />
     </>
   );
@@ -192,6 +193,27 @@ function Audit() {
       {more.slice(0, 3).map((x, i) => <span key={i} className="small muted" style={{ display: "block", overflowWrap: "anywhere" }}>{x}</span>)}
       {more.length > 3 && <details className="small muted"><summary>{more.length - 3} more</summary>{more.slice(3).map((x, i) => <span key={i} style={{ display: "block", overflowWrap: "anywhere" }}>{x}</span>)}</details>}</span></li>;
   })}</ol> : <p className="muted">Nothing yet.</p>}</section>;
+}
+
+type LookKey = { on: boolean; ends: number | null; used: number | null };
+/** A key with which Claude can look at everything here and change nothing. */
+function Helper() {
+  const { data, error, reload } = useData<LookKey>("/auth/look-key", 60_000);
+  const act = useAction();
+  const [key, setKey] = useState("");
+  const [copied, setCopied] = useState(false);
+  if (!data) return error ? null : <Loading />; // an older engine does not have it
+  const make = () => void act.run(async () => { setKey((await api.post<{ key: string }>("/auth/look-key", { passkey: await checkPasskey() })).key); setCopied(false); await reload(); });
+  const end = () => void act.run(async () => { await api.del("/auth/look-key"); setKey(""); await reload(); });
+  return <section className="panel" aria-label="Access for Claude"><div className="panel-head"><h2>Access for Claude</h2><span className={`tag ${data.on ? "good" : ""}`}>{data.on ? "On" : "Off"}</span></div>
+    <p className="muted">With this key, Claude can look for problems by itself: it sees the status, errors, trades, tests and what was learned. It cannot trade, change a setting or see your other keys.</p>
+    {data.on && <p>Works until {when(new Date(data.ends! * 1000).toISOString())}. {data.used ? `Last used ${when(new Date(data.used * 1000).toISOString())}.` : "Not used since the engine started."}</p>}
+    {key && <><label className="field"><span>The key, shown only this once</span><input type="text" readOnly value={key} onFocus={(e) => e.target.select()} /></label>
+      <Notice kind="warn">Paste it only into the secure form that Claude opens, not into the chat.</Notice></>}
+    <Failed text={act.error} />
+    <div className="row">{key && <button className="btn primary" onClick={() => void act.run(async () => { await navigator.clipboard.writeText(key); setCopied(true); })}>{copied ? "Copied" : "Copy the key"}</button>}
+      <button className={`btn ${data.on ? "" : "primary"}`} disabled={act.busy} onClick={make}>{data.on ? "Make a new key" : "Give Claude read access"}</button>
+      {data.on && <button className="btn" disabled={act.busy} onClick={end}>Turn off</button>}</div></section>;
 }
 
 type Passkey = { id: string; name: string; created_at: string };

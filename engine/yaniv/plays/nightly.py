@@ -93,6 +93,12 @@ class Nightly(PriceStudy):
         self.repo.set(self.name, {**result, "night": json.loads((self.folder / "job.json").read_text())["night"], "at": int(time.time())})
         return 0
 
+    def look(self) -> dict[str, Any]:
+        """How far everything is, for whoever looks for a problem."""
+        newest = self.prices.newest(), self.minutes.newest()
+        return {**self.view(), "evening": self.evening().isoformat(), "prices_until": newest[0] and newest[0].isoformat(), "minutes_until": newest[1] and newest[1].isoformat(),
+                "parts": len(list((self.prices.folder / "parts").glob("*.npz"))), "minute_files": len(list(self.minutes.folder.glob("*.npz")))}
+
     def report(self) -> dict[str, Any] | None:
         """What the learning wrote down last, also while it goes on."""
         path: Path = self.folder / "report.json"

@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
-from .. import __version__, capabilities, gates, results
+from .. import __version__, capabilities, diagnose, gates, results
 from ..capabilities import SettingsError, diff_settings, validate
 from ..clock import is_trading_day, ny_today
 from ..config import Config
@@ -289,6 +289,21 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
         end_sessions()
         return {"token": auth.issue()}
 
+    @app.get("/auth/look-key")
+    def get_look_key(_: Who = me) -> dict:
+        return auth.look_key()
+
+    @app.post("/auth/look-key")
+    def make_look_key(body: Fresh, _: Who = me) -> dict:
+        """A key with which a helper sees everything on these screens, and can change nothing."""
+        auth.fresh(body.passkey)
+        return {"key": auth.make_look_key(), **auth.look_key()}
+
+    @app.delete("/auth/look-key")
+    def end_look_key(_: Who = me) -> dict:
+        auth.end_look_key()
+        return auth.look_key()
+
     @app.post("/auth/sign-out-everywhere")
     def sign_out_everywhere(who: Who = me) -> dict:
         end_sessions()
@@ -328,6 +343,10 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
     @app.get("/audit")
     def audit(_: Who = me) -> list[dict]:
         return repo.audit_rows()
+
+    @app.get("/diagnostics")
+    def diagnostics(_: Who = me) -> dict:
+        return {**diagnose.machine(cfg.data_dir), "learning": engine.nightly.look(), "log": diagnose.last_lines(cfg.data_dir)}
 
     @app.get("/feed-checks")
     def feed_checks(_: Who = me) -> list[dict]:

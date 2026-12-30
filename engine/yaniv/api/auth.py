@@ -35,6 +35,8 @@ CHALLENGE_S = 300
 MIN_RECOVERY = 16  # characters
 MAX_FAILS = 10  # wrong setup codes in 15 minutes
 NOTE_EVERY_S = 600  # failed sign-ins reach the change log at most this often, with a count
+LOOK_S = 90 * 86400  # how long a key that can only look works
+LOOK = "look-"  # such keys start with this
 LOCAL = ("localhost", "127.0.0.1", "::1")
 
 
@@ -57,6 +59,8 @@ class Auth:
             raise RuntimeError("Set SESSION_SECRET to at least 32 random characters (or LOCAL_NO_LOGIN=1 on your own computer).")
         self._key = cfg.session_secret.encode() or secrets.token_bytes(32)
         self._version = repo.get("token_version", 1) if repo else 1  # sessions of an older version have ended
+        self._look: dict[str, Any] | None = repo.get("look_key") if repo else None
+        self._looked = 0.0
         self._used: dict[bytes, float] = {}
         self._fails: list[float] = []
         self._refused, self._noted = 0, 0.0
@@ -90,12 +94,48 @@ class Auth:
 
     async def require(self, request: Request) -> str:
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        if token.startswith(LOOK):
+            return self._may_look(token, request)
         if not self.valid(token if scheme.lower() == "bearer" else None):
             raise HTTPException(401, "Sign in first.")
         return "owner"
 
+    # -- a key for a helper, who may look at everything and change nothing ------------------------------------------
+
+    def _may_look(self, token: str, request: Request) -> str:
+        if not self._look_works() or not _same(self._sign(token), self._look["key"]):
+            raise HTTPException(401, "This key does not work any more.")
+        if request.method != "GET" or request.url.path.startswith("/auth/"):
+            raise HTTPException(403, "This key can only look.")
+        self._looked = time.time()
+        return "helper"
+
+    def _look_works(self) -> bool:
+        return bool(self._look) and self._look["v"] == self._version and self._look["ends"] > time.time()
+
+    def look_key(self) -> dict[str, Any]:
+        """Whether there is one. The key itself is only shown when it is made, and not even the engine can read it later."""
+        on = self._look_works()
+        return {"on": on, "ends": self._look["ends"] if on else None, "used": int(self._looked) or None if on else None}
+
+    def make_look_key(self) -> str:
+        """There is one at most: a new one replaces the one before."""
+        key = LOOK + secrets.token_urlsafe(32)
+        self._keep_look({"key": self._sign(key), "ends": int(time.time()) + LOOK_S, "v": self._version})
+        self.repo.audit("owner", "read-only access turned on")
+        return key
+
+    def end_look_key(self) -> None:
+        self._keep_look(None)
+        self.repo.audit("owner", "read-only access turned off")
+
+    def _keep_look(self, doc: dict[str, Any] | None) -> None:
+        with self._lock:
+            self.repo.set("look_key", doc)
+            self._look, self._looked = doc, 0.0
+
     def end_all_sessions(self) -> None:
-        """Every token issued so far stops working. Saved first, so a restart cannot bring one back."""
+        """Every token issued so far stops working, and the key of a helper too. Saved first, so a restart cannot bring one back."""
         with self._lock:
             self.repo.set("token_version", self._version + 1)
             self._version += 1

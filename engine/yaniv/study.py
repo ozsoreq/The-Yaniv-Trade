@@ -122,9 +122,10 @@ class Study:
         result = None
         try:
             self._started_from = (await asyncio.to_thread(self.job)).get("base")
-            self._proc = p = await asyncio.create_subprocess_exec(
-                *self.command, str(self.folder), stdout=asyncio.subprocess.PIPE, limit=16 * 1024 * 1024,
-                env={k: os.environ[k] for k in SAFE_ENV if k in os.environ})
+            with open(self.folder / "errors.txt", "wb") as errors:
+                self._proc = p = await asyncio.create_subprocess_exec(
+                    *self.command, str(self.folder), stdout=asyncio.subprocess.PIPE, stderr=errors, limit=16 * 1024 * 1024,
+                    env={k: os.environ[k] for k in SAFE_ENV if k in os.environ})
             give_way(p.pid)
             assert p.stdout is not None
             async for line in p.stdout:
@@ -136,7 +137,8 @@ class Study:
                     self.progress = {"step": m["step"], "done": m["done"], "total": m["total"], "minutes_left": max(1, round(m["left"] / 60))}
             await p.wait()
             if result is None:
-                raise RuntimeError(f"the search ended with code {p.returncode}")
+                said = await asyncio.to_thread((self.folder / "errors.txt").read_text, "utf-8", "replace")
+                raise RuntimeError(f"the search ended with code {p.returncode}. {said[-3000:]}")
             version = await asyncio.to_thread(self.save, result)
             self.error = None
             self.tell(result, version)
