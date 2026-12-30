@@ -99,10 +99,11 @@ class AlpacaHistory:
                 return
             params["page_token"] = d["next_page_token"]
 
-    async def bars(self, symbols: tuple[str, ...], timeframe: str, start: str, end: str) -> dict[str, list[dict]]:
+    async def bars(self, symbols: tuple[str, ...], timeframe: str, start: str, end: str, adjustment: str | None = None, asof: str | None = None) -> dict[str, list[dict]]:
+        """`asof` is a day on which the companies had these symbols, for those that are gone since."""
         out: dict[str, list[dict]] = {s: [] for s in symbols}
         params = {"symbols": ",".join(symbols), "timeframe": timeframe, "start": start, "end": end, "limit": PAGE, "feed": "sip",
-                  "adjustment": "split" if timeframe == "1Day" else "raw", "sort": "asc"}
+                  "adjustment": adjustment or ("split" if timeframe == "1Day" else "raw"), "sort": "asc", **({"asof": asof} if asof else {})}
         while True:
             d = await self._get("/v2/stocks/bars", params)
             for s, rows in (d.get("bars") or {}).items():
@@ -110,6 +111,18 @@ class AlpacaHistory:
             if not d.get("next_page_token"):
                 return out
             params["page_token"] = d["next_page_token"]
+
+    async def bars_of_known(self, symbols: tuple[str, ...], *args: Any, **more: Any) -> dict[str, list[dict]]:
+        """The same, without the names that Alpaca does not know. One of those makes it refuse all of them."""
+        try:
+            return await self.bars(symbols, *args, **more)
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code not in (400, 422):
+                raise
+            if len(symbols) == 1:
+                return {}
+            half = len(symbols) // 2
+            return {**await self.bars_of_known(symbols[:half], *args, **more), **await self.bars_of_known(symbols[half:], *args, **more)}
 
     async def news(self, symbols: tuple[str, ...], start: int, end: int) -> list[dict[str, Any]]:
         """Benzinga's articles about these stocks, by the time they were first published. Without their text."""

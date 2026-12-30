@@ -621,6 +621,11 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
         """Whether holding longer, learning from many stocks and two models would choose better trades."""
         return engine.wide.view()
 
+    @app.get("/slow")
+    def get_slow(_: Who = me) -> dict:
+        """Whether holding strong stocks for weeks would have beaten an index fund. It only measures."""
+        return engine.slow.view()
+
     @app.post("/coach/{version}/{decision}")
     def decide_coach(version: RowId, decision: Literal["approve", "reject"], who: Who = me) -> dict:
         with changing:

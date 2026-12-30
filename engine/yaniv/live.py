@@ -36,6 +36,8 @@ from .modes import NAMES, Modes
 from .modes import in_words as modes_in_words
 from .recorder import Recorder
 from .risk import ALWAYS_ON
+from .slow import Slow
+from .slow import in_words as slow_in_words
 from .sources.alerts import Alerts
 from .store import db
 from .store.files import BarStore
@@ -91,6 +93,7 @@ class LiveEngine:
         self.runs.trained = self.modes.latest
         self.day_news = DayNews(repo, store, cfg, self._day_news_done)
         self.wide = Wide(repo, store, cfg, self._wide_done, now=self.now, trained=self.modes.latest)
+        self.slow = Slow(repo, store, cfg, self._slow_done, now=self.now)
         self.runs.make_room = self._rest
         self.tasty = TastyClient(cfg.tasty_secret, cfg.tasty_refresh) if cfg.has_broker else None
         # Without a broker, Mock runs on Alpaca's free prices, and then the engine's clock is as late as they are
@@ -544,6 +547,7 @@ class LiveEngine:
         await self.modes.pause()
         await self.day_news.pause()
         await self.wide.pause()
+        await self.slow.pause()
 
     async def _background(self, today: date) -> None:
         """Learning and past prices share a small server, so only one of them works at a time: first the model behind
@@ -551,7 +555,7 @@ class LiveEngine:
         None of it runs next to a test: together they can fill the memory of the server and stop the engine."""
         if self.runs.busy():
             return
-        if self.modes.active or self.day_news.active or self.wide.active:
+        if self.modes.active or self.day_news.active or self.wide.active or self.slow.active:
             return
         if self.modes.next and (said := await asyncio.to_thread(self._start_chosen)):
             self._say("modes", said, alert=True)
@@ -566,6 +570,10 @@ class LiveEngine:
         if await self.day_news.due() and not self.runs.busy():  # minutes, not hours
             await self.history.pause()
             self.day_news.start()
+            return
+        if await self.slow.due() and not self.runs.busy():
+            await self.history.pause()
+            self.slow.start()
             return
         if await self.wide.due() and not self.runs.busy():
             await self.history.pause()
@@ -603,6 +611,9 @@ class LiveEngine:
         if said := wide_in_words(result):
             self._say("wide", said)
 
+    def _slow_done(self, result: dict[str, Any], _runs: int) -> None:
+        self._say("slow", slow_in_words(result))
+
     def _day_news_done(self, result: dict[str, Any], _runs: int) -> None:
         if said := news_in_words(result):
             self._say("day_news", said)
@@ -617,7 +628,7 @@ class LiveEngine:
 
     def _maybe_stop(self, now: float) -> None:
         """On a server that bills by the hour, stop when there is nothing to do."""
-        if self.viewers() or self.runs.busy() or self.job or self.history.active or self.coach.active or self.modes.active or self.day_news.active or self.wide.active:
+        if self.viewers() or self.runs.busy() or self.job or self.history.active or self.coach.active or self.modes.active or self.day_news.active or self.wide.active or self.slow.active:
             self.last_used = time.monotonic()
         today = ny_datetime(now).date()
         s = session(today) if is_trading_day(today) else None
@@ -856,6 +867,7 @@ class LiveEngine:
         await self.modes.pause()
         await self.day_news.pause()
         await self.wide.pause()
+        await self.slow.pause()
         await self.runs.stop_all()
         if self.day and self.buffer:
             await asyncio.to_thread(self._checkpoint, self.day)

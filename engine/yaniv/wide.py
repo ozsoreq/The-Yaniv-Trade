@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import logging
 import shutil
 import time
 from collections.abc import Callable
@@ -16,25 +15,21 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-import httpx
 import numpy as np
 
 from .clock import ny_datetime, previous_trading_day, session
-from .config import Config
 from .costs import FeeTable
-from .feed.alpaca import AlpacaHistory, _iso
+from .feed.alpaca import _iso
 from .history import disk_full
-from .store.files import BarStore
-from .store.repo import Repo
-from .study import Study
+from .study import PriceStudy
 from .universe import STOCKS, SYMBOLS
 from .wide_search import BARS, FEWEST_DAYS, FIELDS, VERSION
 
-log = logging.getLogger(__name__)
 DAYS = 500  # about two years
 NEW_DAYS = 5  # it runs again after a week of new days
 GUIDES = ("SPY", "QQQ")
 USUAL_SPREAD_BPS = 2.5  # for a stock whose own spread is not known yet
+CENT = 0.01  # no spread is smaller
 ORDER_USD = 2500
 OTHERS = tuple("""
 ABBV ABNB ABT ACN ADBE ADI ADM ADP ADSK AEP AFL AIG AJG ALB ALL AMAT AMGN AMP AMT ANET AON APA APD APH APO APP AXON AXP AZO BA BAC BDX BIIB BK BKNG BKR BLK BMY BSX BX
@@ -50,16 +45,13 @@ WBD WDAY WDC WELL WFC WM WMB WYNN XEL XYZ YUM ZM ZS ZTS
 MANY = (*SYMBOLS, *(s for s in OTHERS if s not in STOCKS), *GUIDES)
 
 
-class Wide(Study):
+class Wide(PriceStudy):
     name, module = "wide", "yaniv.wide_search"
 
-    def __init__(self, repo: Repo, store: BarStore, cfg: Config, tell: Callable[[dict[str, Any], int], Any], command: list[str] | None = None,
-                 alpaca: AlpacaHistory | None = None, now: Callable[[], float] = time.time, trained: Callable[[], dict[str, Any] | None] = lambda: None):
-        super().__init__(repo, store, tell, command)
-        self.cfg, self.now, self.trained = cfg, now, trained
-        self.alpaca = alpaca or (AlpacaHistory(cfg.alpaca_key, cfg.alpaca_secret) if cfg.has_alpaca else None)
-        self.prices = Path(store.root) / "bars_5min"
-        self.why: str | None = None  # why some days could not be collected
+    def __init__(self, *args: Any, trained: Callable[[], dict[str, Any] | None] = lambda: None, **more: Any):
+        super().__init__(*args, **more)
+        self.trained = trained
+        self.prices = Path(self.store.root) / "bars_5min"
 
     # -- when ------------------------------------------------------------------------------------------
 
@@ -74,11 +66,8 @@ class Wide(Study):
         return out
 
     def waits_for(self) -> dict[str, Any] | None:
-        days = self.store.days()
-        if self.alpaca is None or (days and self.store.source(days[-1]) == "synthetic"):
-            return {"keys": True}  # real prices of other stocks say nothing about made-up ones
-        if not self.repo.settings()[1]["all"]["weekly_retune"]["enabled"]:
-            return {"off": True}
+        if no := self.cannot():
+            return no
         last = self.repo.get("wide")
         if not last or last["version"] != VERSION or last["traded"] != len(SYMBOLS):
             return None
@@ -90,21 +79,8 @@ class Wide(Study):
 
     # -- collecting --------------------------------------------------------------------------------------
 
-    async def _run(self) -> None:
-        self.why = None
-        self.progress = {"step": "Collecting prices of many stocks"}
-        try:
-            await self.collect()
-        except PermissionError:
-            self.why = "Alpaca did not accept the keys."
-        except (httpx.HTTPError, ConnectionError, OSError) as e:
-            log.warning("five-minute prices: %s: %s", type(e).__name__, e)
-            self.why = "Alpaca did not answer as expected."
-        if len(await asyncio.to_thread(self.stored)) < FEWEST_DAYS:
-            self.error = f"{self.why or 'Too few days of prices could be collected.'} It is tried again in half an hour."
-            self._not_before = time.monotonic() + 1800
-            return
-        await super()._run()
+    def enough(self) -> bool:
+        return len(self.stored()) >= FEWEST_DAYS
 
     async def collect(self) -> None:
         assert self.alpaca
@@ -130,21 +106,10 @@ class Wide(Study):
                 (self.prices / f"{d}.npz").unlink()
 
     async def _day(self, d: date) -> None:
-        s = session(d)
-        got = await self._bars(MANY, _iso(s.open_ts), _iso(s.close_ts - 1))
-        await asyncio.to_thread(self._save, d, s.open_ts, got)
-
-    async def _bars(self, symbols: tuple[str, ...], start: str, end: str) -> dict[str, list[dict]]:
         assert self.alpaca
-        try:
-            return await self.alpaca.bars(symbols, "5Min", start, end)
-        except httpx.HTTPStatusError as e:
-            if e.response.status_code not in (400, 422):
-                raise
-            if len(symbols) == 1:
-                return {}  # a name that Alpaca does not know
-            half = len(symbols) // 2
-            return {**await self._bars(symbols[:half], start, end), **await self._bars(symbols[half:], start, end)}
+        s = session(d)
+        got = await self.alpaca.bars_of_known(MANY, "5Min", _iso(s.open_ts), _iso(s.close_ts - 1))
+        await asyncio.to_thread(self._save, d, s.open_ts, got)
 
     def _save(self, d: date, open_ts: int, got: dict[str, list[dict]]) -> None:
         x = np.full((len(MANY), BARS, len(FIELDS)), np.nan, dtype=np.float32)
@@ -160,20 +125,24 @@ class Wide(Study):
 
     # -- measuring --------------------------------------------------------------------------------------
 
-    def _costs(self, day: str) -> dict[str, float]:
-        """What a round trip costs in each stock, in bps, at today's prices."""
-        fees = FeeTable(self.repo.fees())
+    def _costs(self, day: str) -> tuple[dict[str, float], dict[str, float]]:
+        """What a round trip costs in each stock, in bps, at today's prices: with orders that fill at once, and only the fees."""
+        table = FeeTable(self.repo.fees())
         with np.load(self.prices / f"{day}.npz") as z:
             last = dict(zip(z["symbols"].tolist(), z["x"][:, :, FIELDS.index("c")], strict=True))
         _, profiles = self.repo.profiles()
-        out = {}
-        for s in SYMBOLS:
+        costs, fees = {}, {}
+        for s in MANY:
             c = last.get(s)
             price = float(c[np.isfinite(c)][-1]) if c is not None and np.isfinite(c).any() else 100.0
             p = profiles.get(s)
-            spread = float(np.median(p.spread_bps)) if p and p.usable else USUAL_SPREAD_BPS
-            out[s] = round(fees.round_trip_bps(price, max(1, int(ORDER_USD // price)), spread * price / 1e4), 2)
-        return out
+            spread = max(CENT, float(np.median(p.spread_bps)) * price / 1e4 if p and p.usable else 0 if s in GUIDES else USUAL_SPREAD_BPS * price / 1e4)
+            shares = max(1, int(ORDER_USD // price))
+            paid = table.round_trip(price, shares, spread)
+            usd = price * shares / 1e4
+            costs[s] = round(sum(paid.values()) / usd, 2)
+            fees[s] = round((sum(paid.values()) - paid["spread"] - paid["slippage"]) / usd, 2)
+        return costs, fees
 
     def _today(self) -> dict[str, Any] | None:
         """How the best trades of the model behind the risk modes did after costs, on days it was not fitted on."""
@@ -185,7 +154,8 @@ class Wide(Study):
         days = self.stored()
         shutil.rmtree(self.folder, ignore_errors=True)
         self.folder.mkdir(parents=True)
-        job = {"prices": str(self.prices), "days": days, "symbols": list(MANY), "traded": list(SYMBOLS), "guides": list(GUIDES), "costs": self._costs(days[-1]), "source": "alpaca", "today": self._today()}
+        costs, fees = self._costs(days[-1])
+        job = {"prices": str(self.prices), "days": days, "symbols": list(MANY), "traded": list(SYMBOLS), "guides": list(GUIDES), "costs": costs, "fees": fees, "source": "alpaca", "today": self._today()}
         tmp = self.folder / "job.tmp"
         tmp.write_text(json.dumps(job))
         tmp.replace(self.folder / "job.json")
@@ -201,14 +171,14 @@ class Wide(Study):
         return runs
 
     def view(self) -> dict[str, Any]:
-        return {**super().view(), "why": self.why, "stocks": len(MANY) - len(GUIDES), "stored": len(self.stored()), "wanted": DAYS, "result": self.repo.get("wide")}
+        return {**super().view(), "stocks": len(MANY) - len(GUIDES), "stored": len(self.stored()), "wanted": DAYS}
 
 
 def in_words(result: dict[str, Any]) -> str | None:
     """What is worth a message: a way of choosing that made money after costs, and not by luck."""
-    good = [(x["net_bps"], hold) for hold, h in result["holds"].items() for x in h["ways"].values() if x["verdict"] == "pays"]
+    good = [(x["net_bps"], "until the close" if hold == "close" else f"for {hold} minutes") for hold, h in result["holds"].items() for x in h["ways"].values() if x["verdict"] == "pays"]
+    good += [(x["net_bps"], f"for about {x['minutes']} minutes") for x in result["micro"]["ways"].values() if x["verdict"] == "pays"]
     if not good:
         return None
-    net, hold = max(good)
-    held = "until the close" if hold == "close" else f"for {hold} minutes"
-    return f"On past days that it had not seen, a new way of choosing trades made {net / 100:.2f}% a trade after costs, held {held}. The Coach screen has the details. Nothing was changed."
+    net, held = max(good)
+    return f"On past days that it had not seen, a new way of choosing small trades made {net / 100:.2f}% a trade after costs, held {held}. The Coach screen has the details. Nothing was changed."

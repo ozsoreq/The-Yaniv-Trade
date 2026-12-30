@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 from test_day_news import Files, at
 
+from yaniv import micro_search as ms
 from yaniv import wide_search as ws
 from yaniv.clock import session, trading_days
 from yaniv.config import Config
@@ -39,7 +40,7 @@ def made(folder, n: int, edge: float = 0.0, seed: int = 1) -> dict:
         x = np.stack([o, np.maximum(o, c) * 1.0003, np.minimum(o, c) * 0.9997, c, r.lognormal(9, 0.3, c.shape), (o + c) / 2], 2).astype(np.float32)
         px = c[:, -1]
         np.savez_compressed(folder / "p" / f"{d}.npz", x=x, symbols=np.array(NAMES))
-    return {"prices": str(folder / "p"), "days": [str(d) for d in days], "symbols": list(NAMES), "traded": list(SYMBOLS), "guides": list(GUIDES), "costs": dict.fromkeys(SYMBOLS, 3.0), "source": "alpaca"}
+    return {"prices": str(folder / "p"), "days": [str(d) for d in days], "symbols": list(NAMES), "traded": list(SYMBOLS), "guides": list(GUIDES), "costs": dict.fromkeys(NAMES, 3.0), "fees": dict.fromkeys(NAMES, 0.3), "source": "alpaca"}
 
 
 @pytest.fixture(scope="module")
@@ -82,6 +83,9 @@ def test_luck_is_not_called_a_gain(noise):
     json.dumps(r, allow_nan=False)
     ways = [w for h in r["holds"].values() for w in h["ways"].values()]
     assert r["days"] >= ws.SURE_DAYS and len(ways) == 12 and {w["verdict"] for w in ways} == {"no"} and in_words(r) is None
+    micro = r["micro"]["ways"]
+    assert set(micro) == {*ms.WAYS, "learned_60", "learned_close"} and "pays" not in {w["verdict"] for w in micro.values()}, micro
+    assert all(w["trades"] > 20 for k, w in micro.items() if k not in ("jump", "weak_morning")), "every way must have had something to trade"
     assert all(abs(h["way_match"]) < 0.05 for h in r["holds"].values()) and r["holds"]["30"]["any_bps"] == pytest.approx(-3, abs=3)
 
 
@@ -98,7 +102,7 @@ def test_models_learn_only_from_earlier_days(noise, monkeypatch):
     monkeypatch.setattr(ws, "guess", lambda t, ours, rest, test: seen.append((t["day"][rest].max(), t["day"][test].min(), set(t["stock"][test]))) or
                         {k: np.zeros((len(test), len(ws.HOLDS))) for k in (*ws.WAYS, "size", "way")})
     ws.study({**noise, "days": noise["days"][:40]})
-    assert len(seen) == ws.BLOCKS and all(a < b and s == set(range(20)) for a, b, s in seen)
+    assert len(seen) == ws.BLOCKS and all(a < b and s == set(range(len(NAMES) - len(GUIDES))) for a, b, s in seen)
 
 
 # -- collecting --------------------------------------------------------------------------------------------
@@ -144,7 +148,7 @@ async def test_days_are_collected_once_and_a_name_that_is_gone_stops_nothing(tmp
 async def test_it_runs_by_itself_and_keeps_the_result(tmp_path, monkeypatch):
     monkeypatch.setattr("yaniv.wide.DAYS", 3)
     monkeypatch.setattr("yaniv.wide.FEWEST_DAYS", 3)
-    result = {"version": ws.VERSION, "newest": "2026-11-30", "traded": len(SYMBOLS), "holds": {}}
+    result = {"version": ws.VERSION, "newest": "2026-11-30", "traded": len(SYMBOLS), "holds": {}, "micro": {"ways": {}}}
     told = []
     w = study_of(tmp_path, [], command=[sys.executable, "-c", f"import json; print(json.dumps({{'result': {result!r}}}), flush=True)"])
     w.tell = lambda r, n: told.append((r, n))
@@ -177,9 +181,10 @@ def test_made_up_prices_and_the_checkbox_keep_it_off(tmp_path):
 def test_costs_come_from_the_prices_of_each_stock(tmp_path):
     w = study_of(tmp_path, [])
     w.prices.mkdir(parents=True)
-    w._save(D, session(D).open_ts, {"NFLX": [{"t": "2026-12-01T14:30:00Z", "o": 50, "h": 50, "l": 50, "c": 50, "v": 1, "vw": 50}]})
-    c = w._costs(D.isoformat())
-    assert set(c) == set(SYMBOLS) and all(0.5 < x < 15 for x in c.values()) and c["NFLX"] > c["NVDA"], "a cheap stock pays more for each dollar"
+    w._save(D, session(D).open_ts, {s: [{"t": "2026-12-01T14:30:00Z", **dict.fromkeys(("o", "h", "l", "c", "vw"), p), "v": 1}] for s, p in (("NFLX", 50), ("SPY", 600))})
+    c, fees = w._costs(D.isoformat())
+    assert set(c) == set(MANY) and all(0.5 < x < 15 for s, x in c.items() if s not in GUIDES) and c["NFLX"] > c["NVDA"], "a cheap stock pays more for each dollar"
+    assert c["SPY"] < 1 < c["NVDA"] and all(0 < fees[s] < c[s] for s in MANY), "an index fund costs least"
 
 
 def test_the_list_of_stocks():

@@ -268,9 +268,36 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
   });
   await check("Coach: the measurement of new ways is there and says that it changes nothing", async () => {
     await page.goto(`${web}/coach`);
-    const p = page.locator("section", { has: page.getByRole("heading", { name: "Would new ways of trading do better?" }) });
+    const p = page.locator("section", { has: page.getByRole("heading", { name: "Which small trades would pay for themselves?" }) });
     await p.waitFor();
     return /does not change any trade/.test(await p.innerText());
+  });
+  await check("Coach: the ten-year check is there and does not run with made-up prices", async () => {
+    const p = page.locator("section", { has: page.getByRole("heading", { name: "Would holding strong stocks for weeks pay?" }) });
+    await p.waitFor();
+    return /does not change any trade/.test(await p.innerText()) && /needs real past prices/.test(await p.innerText());
+  });
+  await check("Coach: the results of both can be read, on a phone as well", async () => {
+    const side = { year_pct: 13.4, worst_fall_pct: -22.3, halves: [5, 20], range: [10.9, 17.5], by_year: { 2017: 20.1, 2018: -4.5 }, traded_pct: 32, ahead_of_fund: -1.2, ahead_of_all: 2, worst_half: -3, score: 0.4, verdict: "no" };
+    const rules = Object.fromEntries(["fund", "all", "best10", "best20", "learned"].map((k) => [k, { plain: side, brake: side }]));
+    const good = { trades: 900, days: 400, a_day: 1.9, minutes: 60, gross_bps: 5.1, net_bps: 1.2, right: 0.51, score: 3.2, verdict: "pays" };
+    const way = { net_bps: -3, right: 0.47, trades: 900, score: -2, over_any: 0, better: 0, sure: { trades: 0, net_bps: null }, verdict: "no" };
+    const hold = { ways: { first: way, many: way, two: way }, any_bps: -4, moves_bps: 30, size_match: 0.3, way_match: 0 };
+    const idle = { running: false, error: null, why: null, waits_for: { new_days: 0, needs_new: 5 }, stocks: 322, stored: 500, wanted: 500 };
+    const answers = {
+      slow: { ...idle, result: { from: "2017-01-04", to: "2026-12-29", learned_from: "2019-01-07", halves_at: "2021-12-30", stocks: 500, most_traded: 100, gone: 100, gone_found: 90, clear: 2, cost_bps: 5, needs_score: 2, flattered_pct: 21, rules, now: { picks: [{ symbol: "MU", rise_pct: 90 }], calm: true } } },
+      wide: { ...idle, result: { stocks: 322, traded: 20, stored: 500, from: "2026-01-05", to: "2026-12-29", days: 240, needs_days: 40, needs_score: 3, picks: 2, cost_bps: 3, today: null, holds: { 30: hold, 60: hold, 120: hold, close: hold },
+        micro: { days: 480, from: "2025-01-28", to: "2026-12-29", needs_score: 3, needs_days: 40, fund_cost_bps: 0.7, ways: { opening: good, patient: { trades: 0, days: 0, verdict: "early" } } } } },
+    };
+    for (const p of [page, small]) {
+      for (const [k, v] of Object.entries(answers)) await p.route((u) => u.pathname.endsWith(`/${k}`), (r) => r.fulfill({ json: v }));
+      await p.goto(`${web}/coach`);
+      await p.getByText("1.2 points a year behind").first().waitFor();
+      const text = await p.locator("main").innerText();
+      if (!/Busy openings paid for itself/.test(text) || !/\+0\.01%/.test(text) || !/the rule would hold MU\. The brake is off/.test(text)) throw new Error("something is missing");
+      if (await p.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error("wider than the screen");
+      await p.unrouteAll();
+    }
   });
   await check("Stocks: all twenty are listed", async () => {
     await page.goto(`${web}/stocks`);

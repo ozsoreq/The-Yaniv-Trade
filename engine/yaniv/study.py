@@ -20,6 +20,10 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+import httpx
+
+from .config import Config
+from .feed.alpaca import AlpacaHistory
 from .store.files import BarStore
 from .store.repo import Repo
 from .testlab.manager import SAFE_ENV, give_way
@@ -30,7 +34,8 @@ LOOK_S = 60  # how often it checks whether there is something to do
 HERE = Path(__file__).parent
 # What a search never uses. Everything else can change its results, and those of different code are not mixed.
 UNUSED = ("api", "broker/tastytrade.py", "feed", "sources", "testlab", "backtest/walkforward.py", "store/db.py", "store/repo.py", "store/seed.py", "cli.py", "coach.py", "config.py",
-          "day_news.py", "day_search.py", "gates.py", "history.py", "jobs.py", "live.py", "modes.py", "recorder.py", "results.py", "retune.py", "study.py", "wide.py", "wide_search.py")
+          "day_news.py", "day_search.py", "gates.py", "history.py", "jobs.py", "live.py", "modes.py", "recorder.py", "results.py", "retune.py", "study.py", "wide.py", "wide_search.py",
+          "micro_search.py", "slow.py", "slow_search.py")
 
 
 def _code() -> str:
@@ -146,3 +151,49 @@ class Study:
                     self._proc.kill()
                 await self._proc.wait()
             self._proc = None
+
+
+class PriceStudy(Study):
+    """A study that first collects prices of its own from Alpaca, of stocks that are never traded."""
+
+    collecting = "Collecting prices of many stocks"
+
+    def __init__(self, repo: Repo, store: BarStore, cfg: Config, tell: Callable[[dict[str, Any], int], Any], command: list[str] | None = None,
+                 alpaca: AlpacaHistory | None = None, now: Callable[[], float] = time.time):
+        super().__init__(repo, store, tell, command)
+        self.cfg, self.now = cfg, now
+        self.alpaca = alpaca or (AlpacaHistory(cfg.alpaca_key, cfg.alpaca_secret) if cfg.has_alpaca else None)
+        self.why: str | None = None  # why some prices could not be collected
+
+    def cannot(self) -> dict[str, Any] | None:
+        days = self.store.days()
+        if self.alpaca is None or (days and self.store.source(days[-1]) == "synthetic"):
+            return {"keys": True}  # real prices of other stocks say nothing about made-up ones
+        if not self.repo.settings()[1]["all"]["weekly_retune"]["enabled"]:
+            return {"off": True}
+        return None
+
+    async def collect(self) -> None:
+        raise NotImplementedError
+
+    def enough(self) -> bool:
+        raise NotImplementedError
+
+    async def _run(self) -> None:
+        self.why = None
+        self.progress = {"step": self.collecting}
+        try:
+            await self.collect()
+        except PermissionError:
+            self.why = "Alpaca did not accept the keys."
+        except (httpx.HTTPError, ConnectionError, OSError) as e:
+            log.warning("%s: collecting prices: %s: %s", self.name, type(e).__name__, e)
+            self.why = "Alpaca did not answer as expected."
+        if not await asyncio.to_thread(self.enough):
+            self.error = f"{self.why or 'Too few days of prices could be collected.'} It is tried again in half an hour."
+            self._not_before = time.monotonic() + RETRY_S
+            return
+        await super()._run()
+
+    def view(self) -> dict[str, Any]:
+        return {**super().view(), "why": self.why, "result": self.repo.get(self.name)}

@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { DayNews } from "@/components/DayNews";
 import { useStatus } from "@/components/Shell";
 import { Failed, Head, Loading, Notice, Progress } from "@/components/ui";
+import { Slow } from "@/components/Slow";
 import { Wide } from "@/components/Wide";
 import { api } from "@/lib/api";
 import { count, day, num, signed } from "@/lib/format";
@@ -45,6 +46,7 @@ export default function CoachScreen() {
           <td className="nowrap" data-k="Tested on">{day(r.check.from, false)} to {day(r.check.to)}</td>
           <td className="n" data-k="Your settings">{r.checked ? signed(r.checked.current.net) : "–"}</td><td className="n" data-k="Coach’s settings">{r.checked ? signed(r.checked.new.net) : "–"}</td></tr>)}</tbody></table></div></section>}
       <Wide />
+      <Slow />
       <DayNews />
       <section className="panel"><h2>What the coach may change</h2>
         <p>The stop loss, the profit target, the time limit, how strict it is about entering, and the model that predicts each move: how strongly each signal counts for each stock, or decision trees if they clearly do better.</p>

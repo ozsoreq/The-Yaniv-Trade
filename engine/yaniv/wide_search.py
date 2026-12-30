@@ -12,6 +12,9 @@ ways differ in one thing at a time:
 
 Models only ever learn from days before the ones they are judged on. The stocks were picked today, so all of them did
 well enough to still be large. That flatters every way of buying, so buying at any moment is measured next to it.
+
+At the end, `micro_search` tries small trades with fixed rules in all of the stocks. Next to those stands the model that
+learned from all stocks, when it may also pick from all of them.
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ import numpy as np
 from .backtest.runner import t_value
 from .clock import previous_trading_day, session
 
-VERSION = 1  # change it when a result of before no longer compares
+VERSION = 2  # change it when a result of before no longer compares
 FEWEST_DAYS = 80  # with fewer there is too little to learn from and to judge
 SURE_DAYS = 40  # judged days before a verdict
 NEEDED_T = 3.0  # twelve ways are compared, so one of them always looks good by luck
@@ -52,6 +55,7 @@ ROUNDS = 120
 SHAPE = {"max_depth": 4, "eta": 0.05, "min_child_weight": 200, "subsample": 0.7, "lambda": 20.0, "objective": "reg:squarederror",
          "base_score": 0.0, "tree_method": "hist", "max_bin": 64, "seed": 7, "nthread": 2}
 WAYS = ("first", "many", "two")
+FROM_ALL = ("60", "close")
 FACTS = ("move_5", "move_30", "move_60", "since_open", "against_market", "from_average", "market_30", "market_since_open", "market_wild", "share_rising",
          "jump", "jump_size", "market_jump", "range_so_far", "volume_so_far", "volume_30", "wild_30", "above_yesterday", "below_yesterday",
          "yesterday", "week", "month", "time", "usual_move")
@@ -189,17 +193,20 @@ def judge(t: dict[str, np.ndarray], job: dict[str, Any], say: Any = lambda **_: 
     judged = days[int(len(days) * (1 - JUDGED)):]
     traded = np.array([s in job["traded"] for s in job["symbols"]])
     ours = traded[t["stock"]]
-    rows, got = [], []
+    rows, got, liked = [], [], []
     for n, part in enumerate(np.array_split(judged, BLOCKS)):
-        test = np.flatnonzero(ours & (t["day"] >= part[0]) & (t["day"] <= part[-1]))
+        test = np.flatnonzero((t["day"] >= part[0]) & (t["day"] <= part[-1]))
         rows.append(test)
-        got.append(guess(t, ours, np.flatnonzero(t["day"] < part[0]), test))
+        g = guess(t, ours, np.flatnonzero(t["day"] < part[0]), test)
+        liked.append(g["many"].astype(np.float32))
+        got.append({k: x[ours[test]] for k, x in g.items()})
         say(step="Learning from older days and checking on newer ones", done=BLOCKS + (n + 1) * 2, total=3 * BLOCKS, left=0)
     at = np.concatenate(rows)
-    g = {k: np.concatenate([x[k] for x in got]) for k in got[0]}
+    costs = np.array([job["costs"][s] for s in job["symbols"]])
+    out: dict[str, Any] = {"judged": [int(judged[0]), int(judged[-1]), len(judged)], "from_all": from_all(t, at, np.concatenate(liked), costs, judged.tolist()), "holds": {}}
+    at, g = at[ours[at]], {k: np.concatenate([x[k] for x in got]) for k in got[0]}
     day, when = t["day"][at], t["day"][at] * len(SLOTS) + t["slot"][at]
-    cost = np.array([job["costs"].get(s, 0.0) for s in job["symbols"]])[t["stock"][at]]
-    out: dict[str, Any] = {"judged": [int(judged[0]), int(judged[-1]), len(judged)], "holds": {}}
+    cost = costs[t["stock"][at]]
     base: dict[int, float] | None = None
     for h, hold in enumerate(HOLDS):
         move = t["move"][at, h]
@@ -209,10 +216,7 @@ def judge(t: dict[str, np.ndarray], job: dict[str, Any], say: Any = lambda **_: 
         ways: dict[str, Any] = {}
         for w in WAYS:
             worth = np.where(ok, g[w][:, h] - cost, -np.inf)
-            order = np.lexsort((-worth, when))
-            first = np.r_[True, np.diff(when[order]) != 0]
-            place = np.arange(len(order)) - np.maximum.accumulate(np.where(first, np.arange(len(order)), 0))
-            best = order[(place < PICKS) & ok[order]]
+            best = best_of(worth, when, ok)
             mine = _by_day(day[best], net[best])
             base = base or mine
             pays = best[worth[best] > 0]
@@ -231,6 +235,32 @@ def judge(t: dict[str, np.ndarray], job: dict[str, Any], say: Any = lambda **_: 
     return out
 
 
+def best_of(worth: np.ndarray, when: np.ndarray, ok: np.ndarray) -> np.ndarray:
+    """The rows of the trades that are worth most at each moment."""
+    order = np.lexsort((-worth, when))
+    first = np.r_[True, np.diff(when[order]) != 0]
+    place = np.arange(len(order)) - np.maximum.accumulate(np.where(first, np.arange(len(order)), 0))
+    return order[(place < PICKS) & ok[order]]
+
+
+def from_all(t: dict[str, np.ndarray], at: np.ndarray, guessed: np.ndarray, costs: np.ndarray, judged: list[int]) -> dict[str, Any]:
+    """The same model, but it picks from all stocks. More to choose from means more extreme cases."""
+    from .micro_search import told
+
+    day, when, cost = t["day"][at], t["day"][at] * len(SLOTS) + t["slot"][at], costs[t["stock"][at]]
+    out = {}
+    for hold in FROM_ALL:
+        h = list(HOLDS).index(hold)
+        move = t["move"][at, h]
+        ok = np.isfinite(move)
+        best = best_of(np.where(ok, guessed[:, h] - cost, -np.inf), when, ok)
+        moments, where = np.unique(when[ok], return_inverse=True)
+        usual = np.bincount(where, move[ok]) / np.bincount(where)
+        bars = np.array([HOLDS[hold] or OUT - SLOTS[s] for s in t["slot"][at][best]])
+        out[f"learned_{hold}"] = told(np.stack([day[best], move[best], move[best] - cost[best], usual[np.searchsorted(moments, when[best])], bars], axis=1).astype(float), judged)
+    return out
+
+
 def _by_day(day: np.ndarray, x: np.ndarray) -> dict[int, float]:
     days, where = np.unique(day, return_inverse=True)
     return dict(zip(days.tolist(), (np.bincount(where, x) / np.bincount(where)).tolist(), strict=True))
@@ -241,9 +271,13 @@ def study(job: dict[str, Any], say: Any = lambda **_: None) -> dict[str, Any]:
         warnings.simplefilter("ignore", RuntimeWarning)  # a stock without prices on a day gives empty averages
         t = table(job, say)
         out = judge(t, job, say)
+        from .micro_search import measure
+
+        micro = measure(job, say)
+    micro["ways"].update(out.pop("from_all"))
     a, b, n = out.pop("judged")
     return {"version": VERSION, "stored": len(job["days"]), "newest": job["days"][-1], "source": job["source"], "stocks": len(job["symbols"]) - len(job["guides"]), "traded": len(job["traded"]),
-            "learn_from": job["days"][0], "from": job["days"][a], "to": job["days"][b], "days": n, "needs_days": SURE_DAYS, "needs_score": NEEDED_T, "picks": PICKS, "moments": len(t["day"]), "today": job.get("today"), **out}
+            "learn_from": job["days"][0], "from": job["days"][a], "to": job["days"][b], "days": n, "needs_days": SURE_DAYS, "needs_score": NEEDED_T, "picks": PICKS, "moments": len(t["day"]), "today": job.get("today"), "micro": micro, **out}
 
 
 def main() -> None:
