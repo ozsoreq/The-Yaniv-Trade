@@ -37,6 +37,16 @@ RETRY_S = 900
 MOST_MB = 700  # the download needs about half of this. The server has 2 GB for everything
 FREE_BYTES = 300 * 1024 * 1024  # leave this much of the disk alone
 FREE_BYTES_OLDER = 600 * 1024 * 1024  # and this much when it is only about older days
+FREE_SHARE = 0.15  # but on a small disk no more than this share of it
+FULL_RETRY_S = 1800  # by then the owner may have made the disk larger
+
+
+def disk_full(path: Path | str, reserve: int = FREE_BYTES_OLDER) -> str | None:
+    """How full the disk is, when nothing more should be loaded onto it."""
+    d = shutil.disk_usage(path)
+    if d.free >= min(reserve, FREE_SHARE * d.total):
+        return None
+    return f"The engine's disk is almost full: {(d.total - d.free) / 1024**3:.1f} of {d.total / 1024**3:.1f} GB are used. In Fly, open Volumes and choose “Expand volume”."
 
 
 class History:
@@ -111,7 +121,10 @@ class History:
             await p.wait()
             if said.get("done"):
                 self.error = None
-                self._finished[OLDER_DAYS if self.older else KEEP_DAYS] = today
+                if said.get("full"):
+                    self._not_before = time.monotonic() + FULL_RETRY_S
+                else:
+                    self._finished[OLDER_DAYS if self.older else KEEP_DAYS] = today
                 await asyncio.to_thread(self.on_done)
             else:
                 self._failed(said.get("error") or "The download stopped unexpectedly.")
@@ -146,10 +159,10 @@ async def fetch(alpaca: AlpacaHistory, store: BarStore, today: date, days: list[
     try:
         for d in days:
             stored = len(store.days())
-            if shutil.disk_usage(store.root).free < (FREE_BYTES_OLDER if stored >= KEEP_DAYS else FREE_BYTES):
+            if full := disk_full(store.root, FREE_BYTES_OLDER if stored >= KEEP_DAYS else FREE_BYTES):
                 if stored >= ENOUGH_DAYS:
-                    break
-                return say(error="The engine's disk is almost full, so no more days were loaded.")
+                    return say(done=True, full=True)
+                return say(error=f"{full} No more days were loaded.")
             before += await alpaca.download(store, [d], today=today, keep_raw=False, on_done=show)
         say(done=True)
     except* PermissionError:

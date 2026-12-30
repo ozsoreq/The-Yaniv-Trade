@@ -23,6 +23,7 @@ from .clock import ny_datetime, previous_trading_day, session
 from .config import Config
 from .costs import FeeTable
 from .feed.alpaca import AlpacaHistory, _iso
+from .history import disk_full
 from .store.files import BarStore
 from .store.repo import Repo
 from .study import Study
@@ -32,7 +33,6 @@ from .wide_search import BARS, FEWEST_DAYS, FIELDS, VERSION
 log = logging.getLogger(__name__)
 DAYS = 500  # about two years
 NEW_DAYS = 5  # it runs again after a week of new days
-FREE_BYTES = 600 * 1024 * 1024
 GUIDES = ("SPY", "QQQ")
 USUAL_SPREAD_BPS = 2.5  # for a stock whose own spread is not known yet
 ORDER_USD = 2500
@@ -114,8 +114,8 @@ class Wide(Study):
         todo = [d for d in self.wanted() if d.isoformat() not in have]
         t0 = time.monotonic()
         for n, d in enumerate(todo):
-            if shutil.disk_usage(self.prices).free < FREE_BYTES:
-                self.why = "The engine's disk is almost full."
+            if full := disk_full(self.prices):
+                self.why = full
                 return
             await self._day(d)
             took = (time.monotonic() - t0) / (n + 1)

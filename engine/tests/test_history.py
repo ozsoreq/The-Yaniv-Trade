@@ -13,7 +13,7 @@ from test_sources import fake_alpaca
 from yaniv.clock import trading_days
 from yaniv.config import Config
 from yaniv.feed.alpaca import AlpacaHistory
-from yaniv.history import KEEP_DAYS, History, fetch
+from yaniv.history import KEEP_DAYS, History, disk_full, fetch
 from yaniv.store.files import BarStore
 from yaniv.universe import ALL_SYMBOLS
 
@@ -140,3 +140,33 @@ async def test_the_download_frees_used_pages_and_stops_before_memory_runs_out():
             await h.tidily(work(1), before + 180)
     finally:
         gc.set_threshold(*gc_was)
+
+
+GB = 1024**3
+
+
+@pytest.mark.parametrize("total,used,full", [(1, 0.7, False), (1, 0.9, True), (4, 3.3, False), (4, 3.5, True), (10, 9.3, False), (10, 9.5, True)])
+def test_a_small_disk_is_used_and_not_kept_half_empty(monkeypatch, tmp_path, total, used, full):
+    """A fixed reserve of 600 MB stopped everything on a disk of 1 GB that was 42% full."""
+    monkeypatch.setattr("yaniv.history.shutil.disk_usage", lambda _: shutil._ntuple_diskusage(int(total * GB), int(used * GB), int((total - used) * GB)))
+    said = disk_full(tmp_path)
+    assert bool(said) is full and (not full or f"{used:.1f} of {total:.1f} GB" in said)
+
+
+async def test_a_full_disk_is_looked_at_again_the_same_day(tmp_path, monkeypatch):
+    monkeypatch.setattr("yaniv.history.FULL_RETRY_S", 0)
+    done = []
+    h = History(keys(tmp_path), BarStore(tmp_path), lambda: done.append(1), [sys.executable, "-c", "print('{\"done\": true, \"full\": true}')"])
+    for n in (1, 2):
+        await h.keep_up(TODAY)
+        await h._task
+        assert len(done) == n and h.error is None
+
+
+async def test_a_full_disk_says_so_instead_of_loading(tmp_path, monkeypatch):
+    monkeypatch.setattr("yaniv.history.disk_full", lambda *_: "Full.")
+    said = []
+    for stored in (0, 30):
+        monkeypatch.setattr(BarStore, "days", lambda *_, n=stored, **__: [TODAY] * n)
+        await fetch(AlpacaHistory("k", "s"), BarStore(tmp_path), TODAY, [TODAY], lambda **m: said.append(m))
+    assert said == [{"error": "Full. No more days were loaded."}, {"done": True, "full": True}]
