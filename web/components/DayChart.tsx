@@ -24,9 +24,9 @@ export function DayChart({ c }: { c: ChartOf }) {
   const line = (vs: number[]) => vs.map((v, i) => `${i ? "L" : "M"}${X(i + 1).toFixed(1)} ${Y(v).toFixed(1)}`).join("");
   const minute = (ts: number) => (ts - c.open_ts) / 60;
   const i = at === null ? null : Math.min(at, n);
-  const hit = i === null ? null : c.trades.flatMap((t) => [{ m: minute(t.enter), text: `${t.side > 0 ? "Bought" : "Sold short"} at ${price(t.entry)}: ${t.why}` }, ...(t.leave && t.exit !== null ? [{ m: minute(t.leave), text: `Closed at ${price(t.exit)}, ${signedPct((t.exit / t.entry - 1) * 100 * t.side)}` }] : [])]).find((x) => Math.abs(x.m - i - 1) < 5);
+  const hit = i === null ? null : c.trades.flatMap((t) => [{ m: minute(t.enter), text: `${t.side > 0 ? "Bought" : "Sold short"} at ${price(t.entry)}: ${t.why}` }, ...(t.leave && t.exit !== null ? [{ m: minute(t.leave), text: `Closed at ${price(t.exit)}, ${signedPct((t.exit / t.entry - 1) * 100 * t.side)}` }] : [])]).map((x) => ({ ...x, d: Math.abs(x.m - i - 1) })).filter((x) => x.d < 5).sort((a, b) => a.d - b.d)[0];
   const turn = i === null ? null : c.turns.find((t) => Math.abs(t.minute - i) < 4);
-  const last = c.price[n];
+  const last = c.price[n], k = c.trades.length > 6 ? 0.6 : 1; // many trades of a few minutes each need smaller marks
   return (
     <>
       <div className="chart" style={{ height: 340 }} ref={box}>
@@ -38,9 +38,9 @@ export function DayChart({ c }: { c: ChartOf }) {
           <path d={line(c.balance)} fill="none" stroke="var(--ink-3)" strokeWidth="1.5" strokeDasharray="2 4" strokeLinecap="round" />
           <path d={line(c.price)} fill="none" stroke="var(--series)" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
           {c.turns.map((t) => <circle key={`${t.minute}-${t.side}`} cx={X(t.minute + 1)} cy={Y(t.price)} r="4.5" fill="var(--surface)" stroke="var(--ink)" strokeWidth="1.75" />)}
-          {c.trades.map((t) => <g key={t.enter} stroke="var(--surface)" strokeWidth="4" paintOrder="stroke">
-            <path d={triangle(X(minute(t.enter)), Y(t.entry), t.side)} fill="var(--ink)" />
-            {t.leave && t.exit !== null && <><circle cx={X(minute(t.leave))} cy={Y(t.exit)} r="6" fill={(t.exit - t.entry) * t.side > 0 ? "var(--good-mark)" : "var(--bad-mark)"} /><path d={sign(X(minute(t.leave)), Y(t.exit), (t.exit - t.entry) * t.side > 0)} stroke="#fff" strokeWidth="1.5" /></>}</g>)}
+          {c.trades.map((t) => <g key={t.enter} stroke="var(--surface)" strokeWidth={4 * k} paintOrder="stroke">
+            <path d={triangle(X(minute(t.enter)), Y(t.entry), t.side, k)} fill="var(--ink)" />
+            {t.leave && t.exit !== null && <><circle cx={X(minute(t.leave))} cy={Y(t.exit)} r={6 * k} fill={(t.exit - t.entry) * t.side > 0 ? "var(--good-mark)" : "var(--bad-mark)"} /><path d={sign(X(minute(t.leave)), Y(t.exit), (t.exit - t.entry) * t.side > 0, k)} stroke="#fff" strokeWidth={1.5 * k} /></>}</g>)}
           {i === null && <circle cx={X(n + 1)} cy={Y(last)} r="4.5" fill="var(--series)" stroke="var(--surface)" strokeWidth="2" />}
           <text x={w - R + 8} y={Y(last) + 4} fontSize="12" fontWeight="600" fill="var(--ink)">{price(last)}</text>
           {i !== null && <><line x1={X(i + 1)} x2={X(i + 1)} y1={T} y2={H - B} stroke="var(--line-strong)" /><circle cx={X(i + 1)} cy={Y(c.price[i])} r="4.5" fill="var(--series)" stroke="var(--surface)" strokeWidth="2" /></>}
@@ -60,5 +60,5 @@ export function DayChart({ c }: { c: ChartOf }) {
   );
 }
 
-const triangle = (x: number, y: number, side: number) => `M${x} ${y - side * 7}L${x + 7} ${y + side * 5.5}H${x - 7}Z`;
-const sign = (x: number, y: number, gain: boolean) => `M${x - 3} ${y}H${x + 3}${gain ? `M${x} ${y - 3}V${y + 3}` : ""}`;
+const triangle = (x: number, y: number, side: number, k: number) => `M${x} ${y - side * 7 * k}L${x + 7 * k} ${y + side * 5.5 * k}H${x - 7 * k}Z`;
+const sign = (x: number, y: number, gain: boolean, k: number) => `M${x - 3 * k} ${y}H${x + 3 * k}${gain ? `M${x} ${y - 3 * k}V${y + 3 * k}` : ""}`;

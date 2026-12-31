@@ -5,7 +5,7 @@ An automated trader for US stocks, built from the "Micro-trading system" design 
 It trades in two ways:
 
 - **The day and the night strategy**, the main part of Mock. They hold from half an hour to one night, learned from ten years of prices, and try to improve themselves every evening.
-- **Chart reading**, another way of deciding, without a model. It reads turning points, support, resistance and shapes in 27 charts live. On the Mock and the Test screen you choose which of the two you look at.
+- **Chart reading**, another way of deciding, without a model. It reads turning points, support, resistance and shapes in 27 charts live. On the Mock and the Test screen you choose which of the two you look at, and whether chart reading holds until the close or for five minutes.
 - **The five-minute trades** of the design document, in twenty large stocks, decided once a second. They lost money in Test and in Mock even before costs, so in Mock they are off unless you turn them on.
 
 > **Neither has been shown to make money with real orders.** Good past years are no promise. The prices made by `yaniv demo` are invented, and any profit on them means nothing.
@@ -69,7 +69,7 @@ They never trade real money. They run only while Mock uses Alpaca's late prices,
 
 ## Chart reading
 
-The second way of deciding in Mock and in a test (`engine/yaniv/plays/chart*.py`). It uses no model. Both trade every day, each with $10,000 of its own, so the switch “Who decides” can be moved at any time and the same day can be compared.
+The second way of deciding in Mock and in a test (`engine/yaniv/plays/chart*.py`). It uses no model. All trade every day, each with $10,000 of its own, so the switch “Who decides” can be moved at any time and the same day can be compared.
 
 **What it reads** (`charts.py`), in 27 charts, once for every minute:
 
@@ -89,7 +89,16 @@ The second way of deciding in Mock and in a test (`engine/yaniv/plays/chart*.py`
 
 This is a small edge, about that of the day strategy alone and far below the model as a whole. It is also a fragile one: when only 75% must agree, the second row becomes a loss of 0.9% a year. On six of ten days it makes no trade, and on most others four to six.
 
-**Speed.** What matters is worked out ahead, when a chart turns, so a new minute only has to be compared with it. A decision over all 27 charts takes about 0.04 milliseconds, and the Mock screen shows the time that was measured today. The free prices arrive 17 minutes late, which no speed can change. Real-time prices need a broker, and chart reading is not connected to one: it only runs in Mock.
+**Five-minute trades.** The same charts can be traded in two more styles, live in Mock and on past days in Test. Each has $10,000 of its own, closes every trade after five minutes, or earlier when the price goes back through the level, and does not ask whether the charts agree:
+
+| After costs | 2016 to 2022, a year | 2023 to 2026, a year | Trades a day | Before costs, per trade | Costs, per trade |
+| --- | --- | --- | --- | --- | --- |
+| Strong breaks: at least four times the usual volume, all 27 charts | −2.9% | −0.6% | 3 | 0.021% | 0.029% |
+| Many trades: every break of QQQ and SPY, at most 50 a day | −22.2% | −21.3% | 29 | 0.000% | 0.013% |
+
+So both lost money. Five minutes after a break the price is on average almost where it was, whatever kind of break it is. Only a rush of volume adds something, and not enough for the costs. They are there to be watched and compared, not because they are expected to win.
+
+**Speed.** What matters is worked out ahead, when a chart turns, so a new minute only has to be compared with it. A decision over all 27 charts and all styles takes well under a millisecond, and the Mock screen shows the time that was measured today. The free prices arrive 17 minutes late, which no speed can change. Real-time prices need a broker, and chart reading is not connected to one: it only runs in Mock.
 
 **Past days.** The first evening after an update, or right after the start, the engine loads every minute of the 27 charts since the end of 2018 once (about 25 minutes, 300 MB) and reads them. After that a test takes seconds. Mock does not wait for it.
 

@@ -22,11 +22,9 @@ RANGE_DAYS = 14  # that say how far a chart usually moves in a day
 LOOK_BACK = 5  # days whose turning points still count
 KEEP = 60  # turning points
 RIPE = 30  # minutes until a turning point is a level that can be broken
-AGAIN = 30  # minutes until the same kind of break counts again
 OPENING = 30  # minutes of the opening range
-FIRST, LAST = 60, 330  # it opens trades between these minutes of the day
-END = 380  # and closes everything at 15:50
-AGREE = 0.8  # of the charts, those that point one way less those that point the other
+END = 380  # everything is closed at 15:50
+EARLIEST = 5  # minutes after the open, before which nothing counts as broken
 PLACES = 4  # trades at the same time, each with the same part of the money
 SPLIT = 0.3  # a night that moves a price this much is a split
 NEEDS = RANGE_DAYS + 1  # days before the first one that it can trade
@@ -41,6 +39,30 @@ KINDS = {
     "level": ("support or resistance", "broke through resistance", "broke through support"),
 }
 RANK = {k: i for i, k in enumerate(KINDS)}
+
+
+@dataclass(frozen=True)
+class Style:
+    """A way to trade what the charts show."""
+
+    first: int  # it opens trades between these minutes of the day
+    last: int
+    again: int  # minutes until the same kind of break of a chart counts again
+    agree: float | None = None  # of the charts, those that point one way less those that point the other
+    rush: float | None = None  # × the volume of a usual minute of today, in the minute of the break
+    hold: int | None = None  # minutes until a trade is closed, whatever happened
+    markets: tuple[str, ...] = ()  # none means all
+    most: int = MINUTES  # trades a day
+
+
+# Each has pretend money of its own. The first holds until the end of the day. The other two hold for five minutes: one
+# waits for a break with a rush of volume, about 3 a day. The other trades every break of the two funds that cost least
+# to trade, about 30 a day
+STYLES = {
+    "charts": Style(60, 330, 30, agree=0.8),
+    "rush": Style(6, 374, 30, rush=4.0, hold=5),
+    "many": Style(6, 374, 5, hold=5, markets=("QQQ", "SPY"), most=50),
+}
 
 
 @dataclass(slots=True)
@@ -73,6 +95,7 @@ class Chart:
     balance: float = 0.0  # the average price paid today
     high: float = 0.0
     low: float = 0.0
+    rush: float = 0.0  # the volume of the last minute, against a usual one of today
     turn: float = 0.0  # how far a move must go back, as a price
     ready: bool = False
     split: bool = False
@@ -83,7 +106,6 @@ class Chart:
     _shares: float = 0.0
     _levels: dict[int, list[tuple[float, int, str, float]]] = field(default_factory=dict)  # for each side, what can be broken: price, from when on, kind, stop
     _fixed: dict[int, list[tuple[float, int, str, float]]] = field(default_factory=dict)
-    _said: dict[tuple[str, int], int] = field(default_factory=dict)
 
     def begin(self, open_: float) -> None:
         """A new day."""
@@ -105,7 +127,6 @@ class Chart:
         self.minute, self.price, self.high, self.low = -1, open_, open_, open_
         self._usd = self._shares = 0.0
         self.balance = open_
-        self._said = {}
         self._prepare()
 
     def add(self, minute: int, o: float, h: float, l: float, c: float, v: float, vw: float) -> list[Break]:  # noqa: E741
@@ -117,6 +138,7 @@ class Chart:
         self.high, self.low = max(self.high, h), min(self.low, l)
         self._usd += vw * v
         self._shares += v
+        self.rush = v * (minute + 1) / self._shares if self._shares else 0.0
         if self._shares:
             self.balance = self._usd / self._shares
         if self._turned(now, h, l, c):
@@ -126,7 +148,7 @@ class Chart:
             self._fixed[1].append((self.high, 0, "opening", middle))
             self._fixed[-1].append((-self.low, 0, "opening", -middle))
             self._prepare()
-        if not FIRST - 1 <= minute < LAST or not self.ready:
+        if minute < EARLIEST or not self.ready:
             return []
         out = []
         for side in (1, -1):
@@ -136,8 +158,7 @@ class Chart:
             for level, ripe, kind, stop in self._levels[side]:
                 if level >= is_:
                     break  # sorted, so nothing further is broken
-                if level >= was and now >= ripe and minute - self._said.get((kind, side), -AGAIN) >= AGAIN:
-                    self._said[kind, side] = minute
+                if level >= was and now >= ripe:
                     out.append(Break(kind, side, level * side, min(stop, is_ - 0.05 * self.turn) * side))
         return out
 
@@ -210,29 +231,47 @@ class Trade:
     agree: float
     leave: int | None = None
     exit: float | None = None
-    why: str = ""  # "end", "wrong", "charts" or "stopped"
+    why: str = ""  # "end", "time", "wrong", "charts" or "stopped"
+
+
+class Reader:
+    """All charts of one day side by side."""
+
+    def __init__(self, markets: tuple[str, ...]):
+        self.charts = {m: Chart() for m in markets}  # in the order in which they get a place
+        self.markets: list[str] = []  # that have prices today
+        self.agree = 0.0
+
+    def begin(self, opens: dict[str, float]) -> None:
+        for m, o in opens.items():
+            self.charts[m].begin(o)
+        self.markets, self.agree = [m for m in self.charts if m in opens], 0.0
+
+    def add(self, minute: int, bars: dict[str, tuple[float, ...]]) -> list[tuple[str, Break]]:
+        """One finished minute of all charts, and what it broke, the clearest shape first."""
+        broken = [(m, b) for m in self.markets for b in self.charts[m].add(minute, *bars[m])]
+        way = [self.charts[m].points for m in self.markets]
+        self.agree = sum(way) / len(way) if way else 0.0
+        return sorted(broken, key=lambda x: RANK[x[1].kind])  # this keeps the order of the markets
 
 
 class Desk:
-    """All charts of one day side by side, and the trades that follow from them."""
+    """The trades of one day that follow from the charts in one style."""
 
-    def __init__(self, charts: dict[str, Chart]):
-        self.charts = charts  # in the order in which they get a place
+    def __init__(self, reader: Reader, style: Style):
+        self.reader, self.style = reader, style
+        self.begin()
+
+    def begin(self) -> None:
         self.open: dict[str, Trade] = {}
         self.done: list[Trade] = []
-        self.agree = 0.0
         self.stopped = False  # by the kill switch: what is open is closed, and nothing is opened any more
         self._in: list[Trade] = []  # decided, and done at the first price of the next minute
         self._out: list[tuple[str, str]] = []
+        self._said: dict[tuple[str, str, int], int] = {}  # when a kind of break last counted
 
-    def begin(self, opens: dict[str, float]) -> None:
-        self.open, self.done, self._in, self._out, self.agree, self.stopped = {}, [], [], [], 0.0, False
-        for m, o in opens.items():
-            self.charts[m].begin(o)
-        self.markets = [m for m in self.charts if m in opens]
-
-    def add(self, minute: int, bars: dict[str, tuple[float, ...]]) -> None:
-        """One finished minute of all charts. What the minute before decided happens at its first price."""
+    def add(self, minute: int, bars: dict[str, tuple[float, ...]], broken: list[tuple[str, Break]]) -> None:
+        """Decide after the charts have read this minute. What the minute before decided happens at its first price."""
         for m, why in self._out:
             t = self.open.pop(m)
             t.leave, t.exit, t.why = minute, bars[m][0], why
@@ -241,28 +280,50 @@ class Desk:
             t.enter, t.entry = minute, bars[t.market][0]
             self.open[t.market] = t
         self._in, self._out = [], []
-        broken = [(m, b) for m in self.markets for b in self.charts[m].add(minute, *bars[m])]
-        way = [self.charts[m].points for m in self.markets]
-        self.agree = sum(way) / len(way) if way else 0.0
         for m, t in self.open.items():
-            if minute >= END - 1 or self.stopped:
-                self._out.append((m, "end" if minute >= END - 1 else "stopped"))
-            elif (self.charts[m].price - t.stop) * t.side < 0:
-                self._out.append((m, "wrong"))
-            elif self.agree * t.side < 0:
-                self._out.append((m, "charts"))
-        free = PLACES - len(self.open) + len(self._out)
-        if not broken or free <= 0 or self.stopped or minute >= LAST:
+            if why := self._leaves(t, minute):
+                self._out.append((m, why))
+        s = self.style
+        if not broken or self.stopped or not s.first - 1 <= minute < s.last:
             return
-        for m, b in sorted(broken, key=lambda x: RANK[x[1].kind]):  # the sort keeps the order of the markets
-            if free and b.side * self.agree >= AGREE and m not in self.open and all(t.market != m for t in self._in):
-                self._in.append(Trade(m, b.side, b.kind, minute + 1, 0.0, b.level, b.stop, round(self.agree, 2)))
+        free = min(PLACES - len(self.open) + len(self._out), s.most - len(self.done) - len(self.open))
+        taken = set(self.open)
+        for m, b in broken:
+            key = m, b.kind, b.side
+            if minute - self._said.get(key, -s.again) < s.again:
+                continue
+            self._said[key] = minute
+            if free > 0 and m not in taken and self._wants(m, b):
+                self._in.append(Trade(m, b.side, b.kind, minute + 1, 0.0, b.level, b.stop, round(self.reader.agree, 2)))
+                taken.add(m)
                 free -= 1
 
+    def _wants(self, market: str, b: Break) -> bool:
+        s = self.style
+        return ((not s.markets or market in s.markets) and (s.agree is None or b.side * self.reader.agree >= s.agree)
+                and (s.rush is None or self.reader.charts[market].rush >= s.rush))
 
-def day(desk: Desk, bars: dict[str, list[tuple[float, ...]]]) -> list[Trade]:
-    """A whole past day: for each market 390 minutes of o, h, l, c, v, vw."""
-    desk.begin({m: rows[0][0] for m, rows in bars.items()})
+    def _leaves(self, t: Trade, minute: int) -> str | None:
+        if minute >= END - 1:
+            return "end"
+        if self.stopped:
+            return "stopped"
+        if (self.reader.charts[t.market].price - t.stop) * t.side < 0:
+            return "wrong"
+        if self.style.agree is not None and self.reader.agree * t.side < 0:
+            return "charts"
+        return "time" if self.style.hold and minute + 1 >= t.enter + self.style.hold else None
+
+
+def day(reader: Reader, bars: dict[str, list[tuple[float, ...]]], desks: dict[str, Desk] | None = None) -> dict[str, list[Trade]]:
+    """A whole past day: for each market 390 minutes of o, h, l, c, v, vw. Without desks the charts are only read."""
+    desks = desks or {}
+    reader.begin({m: rows[0][0] for m, rows in bars.items()})
+    for d in desks.values():
+        d.begin()
     for minute in range(MINUTES):
-        desk.add(minute, {m: rows[minute] for m, rows in bars.items()})
-    return desk.done
+        now = {m: rows[minute] for m, rows in bars.items()}
+        broken = reader.add(minute, now)
+        for d in desks.values():
+            d.add(minute, now, broken)
+    return {k: d.done for k, d in desks.items()}

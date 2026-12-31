@@ -9,16 +9,21 @@ from collections.abc import Callable
 from typing import Any
 
 from ..clock import ny_datetime
+from .charts import STYLES
 
-PLAYS = ("night", "day")
 NEWEST = 200  # trades that are listed
 GROUPS = 12  # best and worst stocks that are listed
 YEAR = 252  # trading days
 Parts = dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]]  # the days and the finished trades of each strategy
 LONG = 200  # days from which a result is also said for a year
-CHARTS = """Everything below was made with pretend money. Times are New York time.
-The chart reader follows the turning points of 27 charts minute by minute. It trades when a price breaks through support, resistance or a known shape,
-but only while nearly all charts point the same way. It closes everything ten minutes before the market does. No model is involved."""
+_CHARTS = """Everything below was made with pretend money. Times are New York time.
+The chart reader follows the turning points of 27 charts minute by minute, and trades when a price breaks through support, resistance or a known shape.
+{} No model is involved."""
+CHARTS = {
+    "charts": _CHARTS.format("It trades only while nearly all charts point the same way, and closes everything ten minutes before the market does."),
+    "rush": _CHARTS.format("Here it trades only breaks with at least four times the usual volume, and closes every trade after five minutes."),
+    "many": _CHARTS.format("Here it trades every break of QQQ and SPY, up to 50 a day, and closes every trade after five minutes."),
+}
 ABOUT = """Everything below was made with pretend money. Times are New York time.
 The night strategy buys the stocks that its model likes best at the closing price and sells them at the next opening price.
 The day strategy follows unusually strong moves of a few funds and stocks and closes everything ten minutes before the market does.
@@ -90,7 +95,7 @@ def stats(days: list[dict[str, Any]], trades: list[dict[str, Any]], money: float
         "best": best and {"symbol": best["symbol"], "net": best["net"]}, "worst": worst and {"symbol": worst["symbol"], "net": worst["net"]},
         "drop": round(drop, 2), "drop_pct": round(share * 100, 2), "years": {y: round(b / a * 100, 1) for y, (a, b) in years.items()},
         "by": {"stock": stock if len(stock) <= 2 * GROUPS else stock[:GROUPS] + stock[-GROUPS:], "side": _by(trades, lambda t: t["side"]), "exit": _by(trades, lambda t: t["exit_reason"]),
-               "strategy": _by(trades, lambda t: t["setup"]), "reason": _by([t for t in trades if t["setup"] == "charts"], lambda t: t["reason"])},
+               "strategy": _by(trades, lambda t: t["setup"]), "reason": _by([t for t in trades if t["setup"] in STYLES], lambda t: t["reason"])},
     }
 
 
@@ -141,7 +146,7 @@ def log_text(title: str, facts: dict[str, Any], parts: Parts, money: float, note
     out += [f"## {whole}\n" + json.dumps({k: v for k, v in stats(views["both"], every, money).items() if k != "by"}, indent=1),
             "### Days\n" + _csv([{k: d[k] for k in ("day", "start_equity", "end_equity", "net")} for d in views["both"]])]
     for p, (days, trades) in parts.items():
-        out += [f"## The {'chart reader' if p == 'charts' else p + ' strategy'}\n" + json.dumps({k: v for k, v in stats(views[p], trades, money, len(parts) == 1).items() if k != "by"}, indent=1),
+        out += [f"## The {'chart reader' if p in STYLES else p + ' strategy'}\n" + json.dumps({k: v for k, v in stats(views[p], trades, money, len(parts) == 1).items() if k != "by"}, indent=1),
                 "### Days\n" + _csv([{k: d[k] for k in ("day", "start_equity", "end_equity", "net", "cost", "trades", "wins")} for d in days]),
                 "### Trades\n" + _csv([{"stock": t["symbol"], "side": t["side"], "shares": t["qty"], "opened": _time(t["entry_ts"]), "closed": _time(t["exit_ts"]), "open_price": t["entry_price"],
                                         "close_price": t["exit_price"], "before_costs": t["gross"], "costs": t["cost"], "after_costs": t["net"], "why": t["reason"], "closed_because": t["exit_reason"]}

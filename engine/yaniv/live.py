@@ -117,7 +117,7 @@ class LiveEngine:
         self.chart_study = ChartStudy(repo, store, cfg, lambda _result, _runs: None, alpaca=self.nightly.alpaca, now=self.now)
         self.charts = ChartMock(repo, self.chart_study.folder, self.chart_study.alpaca if self.delay_s else None, self.now, self._plays_say, lambda: self.killed)
         self.charts.on = self.plays.on
-        self.brain: str = repo.get("play:brain") or "model"  # whose money the screens show. Both trade every day, each with money of its own
+        self.brain: str = repo.get("play:brain") or "model"  # whose money the screens show: the model, or a style of the chart reader. All trade every day, each with money of its own
         self._report_before: dict[str, Any] | None = None
         self.trader: Trader | None = None
         self.broker: SimBroker | TastyBroker | None = None
@@ -907,7 +907,7 @@ class LiveEngine:
         """What the chosen way of deciding made today."""
         if not self.plays.alpaca or self.mode != "paper":
             return None
-        return self.charts.made_today() if self.brain == "charts" else self.plays.today()
+        return self.charts.books[self.brain].made_today() if self.brain in self.charts.books else self.plays.today()
 
     def _from_records(self) -> dict[str, Any]:
         _, info = self.repo.active_weights()

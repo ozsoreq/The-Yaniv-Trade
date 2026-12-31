@@ -1,17 +1,18 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { count, day, dayMonth, hourInIsrael, il, ny, nyDay, num, price, signed, tone, usd } from "@/lib/format";
 import { useAction, useData } from "@/lib/hooks";
-import { BRAINS, type Brain, type Play, type PlayResults, type Plays } from "@/lib/plays";
+import { nameOfBrain, resultsOf, type Brain, type Other, type Play, type PlayResults, type Plays, type Style } from "@/lib/plays";
 import { ChartReading } from "./ChartReading";
 import { LearningNow } from "./Learning";
 import { MoneyDialog } from "./MoneyDialog";
 import { PlayPerformance, PlayTrades } from "./PlayPerformance";
 import { useStatus } from "./Shell";
 import { Failed, Icon, Info, Notice, Seg } from "./ui";
+import { WhoDecides } from "./WhoDecides";
 
 type Period = "0" | "30" | "90" | "all";
 
@@ -22,10 +23,10 @@ export function Strategies({ children }: { children?: ReactNode }) {
   if (!p) return error === "Not Found" ? <Notice kind="warn">The engine still runs an older version without the day and night strategies. In Fly, open the app and choose “Deploy now”.</Notice> : <Failed text={error} />;
   if (!p.on && !p.learning.waits_for?.keys) return null;
   const today = status ? nyDay(status.now) : "";
-  if (p.on && p.brain === "charts") return <><BrainPanel brain="charts" reload={reload} /><ChartReading /><PlayResultsPanel p={p} />{children}</>;
+  if (p.on && p.brain && p.brain !== "model") return <><BrainPanel p={p} reload={reload} /><ChartReading key={p.brain} style={p.brain} /><PlayResultsPanel p={p} /></>;
   return (
     <>
-      {p.on && (p.brain ? <BrainPanel brain={p.brain} reload={reload} /> : <Notice>Chart reading is a second way of deciding that you can choose here. The engine does not have it yet: in Fly, open the app and choose “Deploy now”.</Notice>)}
+      {p.on && (p.brain ? <BrainPanel p={p} reload={reload} /> : <Notice>Chart reading is a second way of deciding that you can choose here. The engine does not have it yet: in Fly, open the app and choose “Deploy now”.</Notice>)}
       {p.error && <Notice kind="warn">{p.error}</Notice>}
       {!p.ready && <LearningNow v={p.learning} first />}
       {p.on && <MoneyPanel p={p} reload={reload} />}
@@ -39,16 +40,18 @@ export function Strategies({ children }: { children?: ReactNode }) {
   );
 }
 
-/** Who decides. Both trade every day, so the same day can be seen both ways. */
-export function BrainPanel({ brain, reload }: { brain: Brain; reload: () => Promise<void> }) {
+/** Who decides in Mock. All trade every day, so the same day can be seen in each way. */
+function BrainPanel({ p, reload }: { p: Plays; reload: () => Promise<void> }) {
   const { reload: status } = useStatus();
   const { run, busy, error } = useAction();
   return (
-    <section className="panel" aria-label="Who decides"><div className="panel-head"><h2>Who decides <Info label="Model or chart reading"><p>The model learned from ten years of prices which stocks tend to rise overnight, and follows strong moves by day.</p><p>Chart reading uses no model. It reads highs and lows, support, resistance and shapes in 27 charts, live, minute by minute, and trades only during the day.</p></Info></h2>
-        <Seg label="Who decides" value={brain} options={BRAINS} onChange={(b) => { if (!busy) void run(async () => { await api.post("/plays/brain", { brain: b }); await Promise.all([reload(), status()]); }); }} /></div>
-      <p className="muted">Each has pretend money of its own and trades every day, whichever you look at. So you can switch at any time and compare them on the very same day.</p>
-      <Failed text={error} />
-    </section>
+    <>
+      <WhoDecides brain={p.brain!} styles={p.styles ?? ["charts"]} onChange={(brain) => { if (!busy && brain !== p.brain) void run(async () => { await api.post("/plays/brain", { brain }); await Promise.all([reload(), status()]); }); }}>
+        <p className="muted">Each choice has pretend money of its own and trades every day, whichever you look at. So you can switch at any time and compare them on the very same day.</p>
+        <Failed text={error} />
+      </WhoDecides>
+      {!p.styles && <Notice>Five-minute trades with chart reading are a new choice here. The engine does not have them yet: in Fly, open the app and choose “Deploy now”.</Notice>}
+    </>
   );
 }
 
@@ -56,25 +59,40 @@ export function BrainPanel({ brain, reload }: { brain: Brain; reload: () => Prom
 export function PlayResultsPanel({ p }: { p: Plays | null }) {
   const { status } = useStatus();
   const [period, setPeriod] = useState<Period>("all");
-  const start = period === "all" ? "" : `?start=${nyDay((status?.now ?? Date.now() / 1000) - Number(period) * 86400)}`;
-  const brain = p?.brain ?? "model", model = brain === "model", of = (b: Brain) => `/${b === "model" ? "plays" : "charts"}/results${start}`;
-  const { data: r, error } = useData<PlayResults>(of(brain), 30_000);
-  const { data: other } = useData<PlayResults>(p?.brain ? of(model ? "charts" : "model") : null, 60_000);
+  const start = period === "all" ? "" : `start=${nyDay((status?.now ?? Date.now() / 1000) - Number(period) * 86400)}`;
+  const brain = p?.brain ?? "model", model = brain === "model";
+  const { data: r, error } = useData<PlayResults>(resultsOf(brain) + start, 30_000);
+  const all: Brain[] = p?.brain ? ["model", ...(p.styles ?? ["charts" as Style])] : [];
+  const { data: others } = useOthers(all.filter((b) => b !== brain), start);
   return (
     <>
       {error && !r && <Failed text={error} />}
-      <PlayPerformance r={r} brain={brain} other={other?.both} open={model && p?.day.open.length ? p.day.open.reduce((s, x) => s + x.pnl, 0) : null} tools={<Seg label="Period" value={period} onChange={setPeriod} options={[["0", "Today"], ["30", "30 days"], ["90", "90 days"], ["all", "All"]]} />}
+      <PlayPerformance r={r} brain={brain} others={others} open={model && p?.day.open.length ? p.day.open.reduce((s, x) => s + x.pnl, 0) : null} tools={<Seg label="Period" value={period} onChange={setPeriod} options={[["0", "Today"], ["30", "30 days"], ["90", "90 days"], ["all", "All"]]} />}
         empty={!r ? "Loading…" : period === "0" ? "No finished trades today yet." : "No finished trades yet. The numbers fill in with the first one. To see numbers now, run a test on past days on the Test screen."} />
       {r && <PlayTrades trades={r.trades} total={r.both.count} />}
     </>
   );
 }
 
+/** What the other ways of deciding made in the same period. */
+function useOthers(brains: Brain[], start: string) {
+  const [data, set] = useState<Other[]>([]);
+  const key = brains.join() + start;
+  useEffect(() => {
+    let on = true;
+    const load = () => void Promise.all(brains.map((b) => api.get<PlayResults>(resultsOf(b) + start).then((r) => ({ name: nameOfBrain(b), s: r.both }), () => null))).then((x) => { if (on) set(x.filter((o) => o !== null)); });
+    load();
+    const t = setInterval(load, 60_000);
+    return () => { on = false; clearInterval(t); };
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  return { data };
+}
+
 /** The Results screen in Mock, for either of them. */
 export function MockResults() {
   const { data: p, error, reload } = useData<Plays>("/plays", 30_000);
   if (!p) return <Failed text={error} />;
-  return <>{p.brain && <BrainPanel brain={p.brain} reload={reload} />}<PlayResultsPanel p={p} /></>;
+  return <>{p.brain && <BrainPanel p={p} reload={reload} />}<PlayResultsPanel p={p} /></>;
 }
 
 /** The money that both strategies share, and where it is right now. */
@@ -156,7 +174,7 @@ export function FiveMinutes({ on }: { on: boolean }) {
   const { reload } = useStatus();
   const { run, busy, error } = useAction();
   return (
-    <section className="panel"><div className="panel-head"><h2>Five-minute trades</h2>
+    <section className="panel"><div className="panel-head"><h2>Five-minute trades of the older model</h2>
         <label className="switch"><input type="checkbox" checked={on} disabled={busy} onChange={(e) => void run(async () => { await api.post("/five-minutes", { on: e.target.checked }); await reload(); })} /><i aria-hidden /><span>{on ? "On" : "Off"}</span></label></div>
       <p className="muted">The older way: many trades a day in twenty stocks, each held for some minutes. {on ? "It trades with pretend money of its own, and its numbers are below." : "It is off, because its trades lost money before costs, and the costs came on top. The model and chart reading replace it."}</p>
       <Failed text={error} />
@@ -167,9 +185,9 @@ export function FiveMinutes({ on }: { on: boolean }) {
 export function PlaysLog() {
   const { run, busy, error } = useAction();
   const { data: p } = useData<Plays>("/plays", 10_000);
-  const charts = p?.brain === "charts";
+  const style = p?.brain && p.brain !== "model" ? p.brain : null, charts = style !== null;
   return <>{error && <span className="small down" role="alert"><Icon name="warn" size={14} /> {error}</span>}
-    <button className="btn" disabled={busy} title={`Every trade of ${charts ? "the chart reader" : "both strategies"} and what the engine said, in one file. Send it to Claude when something looks wrong.`} onClick={() => void run(() => api.download(charts ? "/charts/log" : "/plays/log", `mock-log-${charts ? "charts-" : ""}${nyDay(Date.now() / 1000)}.txt`))}>{busy ? "Preparing…" : "Download log"}</button></>;
+    <button className="btn" disabled={busy} title={`Every trade of ${charts ? "the chart reader" : "both strategies"} and what the engine said, in one file. Send it to Claude when something looks wrong.`} onClick={() => void run(() => api.download(style ? `/charts/log?style=${style}` : "/plays/log", `mock-log-${style ? `${style}-` : ""}${nyDay(Date.now() / 1000)}.txt`))}>{busy ? "Preparing…" : "Download log"}</button></>;
 }
 
 export const TestLink = () => <Link className="btn" href="/test"><Icon name="play" />Test past days</Link>;

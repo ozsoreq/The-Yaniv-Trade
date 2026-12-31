@@ -2,7 +2,7 @@
 
 import { useMemo, useState, type ReactNode } from "react";
 import { cents, count, day, dayMonth, num, ny, nyDay, il, pct, price, signed, signedPct, tone, usd } from "@/lib/format";
-import { BRAINS, PART, worthOf, type Brain, type Part, type PlayResults, type PlayStats } from "@/lib/plays";
+import { PART, nameOfBrain, worthOf, type Brain, type Other, type Part, type PlayResults, type PlayStats } from "@/lib/plays";
 import type { Trade } from "@/lib/types";
 import { DayBars, HBars } from "./charts";
 import { FigureRow, Figures, Icon, Seg } from "./ui";
@@ -16,7 +16,7 @@ const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 const nameOf = (dim: Dim, key: string) => (dim === "strategy" ? PART[key] ?? key : dim === "side" ? (key === "long" ? "Bought" : "Sold short") : dim === "exit" || dim === "reason" ? cap(key) : key);
 
 /** How the model with its strategies did, or the chart reader: the same panel in Mock and in a test of past days. */
-export function PlayPerformance({ r, brain, other = null, tools, empty, note, open = null }: { r: PlayResults | null; brain: Brain; /** What the other one made in the same time. */ other?: PlayStats | null; tools?: ReactNode; empty: string; note?: ReactNode; /** Profit of what is held right now. */ open?: number | null }) {
+export function PlayPerformance({ r, brain, others = [], tools, empty, note, open = null }: { r: PlayResults | null; brain: Brain; /** What the other ways of deciding made in the same time. */ others?: Other[]; tools?: ReactNode; empty: string; note?: ReactNode; /** Profit of what is held right now. */ open?: number | null }) {
   const [picked, setPart] = useState<Part>("both");
   const model = brain === "model", part: Part = model ? picked : "both";
   const [look, setLook] = useState<Look>("worth");
@@ -58,7 +58,7 @@ export function PlayPerformance({ r, brain, other = null, tools, empty, note, op
             </dl>
           </div>
         </div>
-        <Compare r={r} brain={brain} other={other} />
+        <Compare r={r} brain={brain} others={others} />
       </>}
       {note && <p className="tiny">{note}</p>}
     </section>
@@ -96,12 +96,12 @@ function Headline({ s, open, alone }: { s: PlayStats | null; open: number | null
   );
 }
 
-/** Beside the other way of deciding, and an index fund, which is what doing nothing would have earned. */
-function Compare({ r, brain, other }: { r: PlayResults; brain: Brain; other: PlayStats | null }) {
+/** Beside the other ways of deciding, and an index fund, which is what doing nothing would have earned. */
+function Compare({ r, brain, others }: { r: PlayResults; brain: Brain; others: Other[] }) {
   const total = (s: PlayStats) => (s.end_money / s.start_money - 1) * 100;
   const row = (name: string, s: PlayStats) => ({ name, net: total(s), year: s.year_pct, drop: s.drop_pct, trades: s.count as number | null, cost: s.cost as number | null });
-  const rows = [...(r.night && r.day ? [row("Night strategy", r.night), row("Day strategy", r.day), row("Model, both together", r.both)] : [row("Chart reading", r.both)]),
-    ...(other?.days ? [row(brain === "model" ? BRAINS[1][1] : "Model, day and night", other)] : []),
+  const rows = [...(r.night && r.day ? [row("Night strategy", r.night), row("Day strategy", r.day), row("Model, both together", r.both)] : [row(nameOfBrain(brain), r.both)]),
+    ...others.filter((o) => o.s.days).map((o) => row(o.name, o.s)),
     ...(r.fund ? [{ name: "S&P 500 index fund, bought once and kept", net: r.fund.net_pct, year: r.fund.year_pct, drop: r.fund.drop_pct, trades: null, cost: null }] : [])];
   return <div className="scroll"><table className="fold three"><thead><tr><th>Side by side</th><th className="n">Result</th><th className="n">A year</th><th className="n">Largest drop</th><th className="n">Trades</th><th className="n">Costs</th></tr></thead>
     <tbody>{rows.map((x) => <tr key={x.name}><td>{x.name}</td><td className={`n strong ${tone(x.net)}`} data-k="Result">{signedPct(x.net, 1)}</td><td className="n" data-k="A year">{x.year === null ? "–" : signedPct(x.year, 1)}</td><td className="n" data-k="Largest drop">{pct(x.drop, x.drop < 1 ? 2 : 1)}</td>
@@ -127,7 +127,7 @@ const when = (ts: number) => `${dayMonth(nyDay(ts))}, ${ny(ts, false)}`;
 export function PlayTrades({ trades, total }: { trades: Trade[]; total: number }) {
   const [all, setAll] = useState(false);
   if (!trades.length) return null;
-  const rows = all ? trades : trades.slice(0, 40), charts = trades[0].setup === "charts";
+  const rows = all ? trades : trades.slice(0, 40), charts = trades[0].setup !== "night" && trades[0].setup !== "day";
   return (
     <section className="panel"><h2>Trades</h2>
       {total > trades.length && <p className="muted">The newest {num(trades.length)} of {num(total)} trades. The log has all of them.</p>}

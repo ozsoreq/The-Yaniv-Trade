@@ -14,7 +14,7 @@ import numpy as np
 
 from ..clock import iso_utc, previous_trading_day, session, trading_days
 from ..feed.alpaca import AlpacaHistory
-from .charts import FIELDS, MINUTES, Chart, Desk, day
+from .charts import FIELDS, MINUTES, STYLES, Desk, Reader, day
 from .minutes import MARKETS, split
 
 SINCE = date(2019, 1, 1)  # the first day that is shown, the same as for the model
@@ -150,10 +150,6 @@ class Bars:
         tmp.replace(self._file(month))
 
 
-def fresh(markets: tuple[str, ...] = MARKETS) -> Desk:
-    return Desk({m: Chart() for m in markets})
-
-
 class Record:
     """What the chart reader did on every past day, one file for each month."""
 
@@ -179,14 +175,16 @@ class Record:
             old = self._read(month)
             if old and len(old["days"]) == len(days):
                 continue
-            desk = fresh(bars.markets)
+            reader = Reader(bars.markets)
+            desks = {k: Desk(reader, s) for k, s in STYLES.items()}
             warm = set(days_before(days[0], WARM))
             for m in sorted({d.strftime("%Y-%m") for d in warm} - {month}):
                 for _, charts in bars.read(m, warm):
-                    day(desk, charts)
-            out = []
+                    day(reader, charts)
+            out: dict[str, list[list[Any]]] = {k: [] for k in STYLES}
             for d, charts in bars.read(month):
-                out += [[d.isoformat(), t.market, t.side, t.kind, t.enter, t.leave, t.entry, t.exit, t.why, t.agree] for t in day(desk, charts)]
+                for k, trades in day(reader, charts, desks).items():
+                    out[k] += [[d.isoformat(), t.market, t.side, t.kind, t.enter, t.leave, t.entry, t.exit, t.why, t.agree] for t in trades]
             tmp = self.folder / f"new-{month}.tmp"
             tmp.write_text(json.dumps({"code": CODE, "days": [d.isoformat() for d in days], "trades": out}))
             tmp.replace(self._file(month))
@@ -205,12 +203,12 @@ class Record:
             first, last = date.fromisoformat(doc["days"][0]), last or date.fromisoformat(doc["days"][-1])
         return (first, last) if first and last else None
 
-    def days(self, start: date, end: date) -> dict[date, list[list[Any]]]:
+    def days(self, start: date, end: date, style: str = "charts") -> dict[date, list[list[Any]]]:
         out: dict[date, list[list[Any]]] = {}
         for p in sorted(self.folder.glob("2*.json")):
             if start.strftime("%Y-%m") <= p.stem <= end.strftime("%Y-%m") and (doc := self._read(p.stem)):
                 out |= {date.fromisoformat(d): [] for d in doc["days"] if start.isoformat() <= d <= end.isoformat()}
-                for t in doc["trades"]:
+                for t in doc["trades"][style]:
                     if start.isoformat() <= t[0] <= end.isoformat():
                         out[date.fromisoformat(t[0])].append(t)
         return out
