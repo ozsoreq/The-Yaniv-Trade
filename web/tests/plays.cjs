@@ -117,19 +117,25 @@ async function check(name, fn) {
     await page.click('button:text-is("All years")');
     await page.click('button:has-text("Run test")');
     await page.waitForSelector('td:text-is("Model, day and night")');
-    await page.waitForSelector('td:text-is("Chart reading, until the close")');
+    await page.waitForSelector('td:text-is("Chart reading, until the close, and night")');
     await page.click('button:text-is("What it saw")');
-    return /The chart reader follows/.test(await read('button:has-text("Download log")')) && (await page.locator('button:text-is("Night strategy")').count()) === 0;
+    const r = await get(`/charts/test?start=${await page.inputValue('input[type="date"] >> nth=0')}&end=${await page.inputValue('input[type="date"] >> nth=1')}&doubled=true`); // as chosen in the check before
+    if (!r.night.count || r.night.count + r.charts.count !== r.both.count || Math.abs(r.night.net + r.charts.net - r.both.net) > 0.02) return false;
+    for (const [part, key] of [["Night strategy", "night"], ["Chart reading by day", "charts"], ["Both together", "both"]]) {
+      await page.click(`button:text-is("${part}")`);
+      await page.waitForSelector(`.figure:has-text("Finished trades") >> text="${r[key].count.toLocaleString("en-US")}"`);
+    }
+    return /The chart reader follows/.test(await read('button:has-text("Download log")'));
   });
   await check("five-minute trades by chart reading on past days", async () => {
     await page.click('button:text-is("Five-minute trades")');
-    for (const [name, style, row] of [["Five minutes, many trades", "many", "Chart reading, 5 minutes, many trades"], ["Five minutes, strong breaks", "rush", "Chart reading, 5 minutes, strong breaks"]]) {
+    for (const [name, style, row] of [["Five minutes, many trades", "many", "Chart reading, 5 minutes, many trades, and night"], ["Five minutes, strong breaks", "rush", "Chart reading, 5 minutes, strong breaks, and night"]]) {
       await decide(name);
       await page.fill('input[type="date"] >> nth=0', "2026-10-01");
       await page.fill('input[type="date"] >> nth=1', "2026-10-31");
       await page.click('button:has-text("Run test")');
       await page.waitForSelector(`td:text-is("${row}")`);
-      await page.waitForSelector('td:text-is("Chart reading, until the close")'); // the others come after it, to compare
+      await page.waitForSelector('td:text-is("Chart reading, until the close, and night")'); // the others come after it, to compare
       const want = (await get(`/charts/test?start=2026-10-01&end=2026-10-31&style=${style}`)).both.count;
       await page.waitForSelector(`.figure:has-text("Finished trades") >> text="${want}"`);
       if (style === "many" && (want < 100 || !/after five minutes/.test(await read('button:has-text("Download log")')))) return false;
@@ -144,11 +150,13 @@ async function check(name, fn) {
     await page.selectOption('section[aria-label="Chart"] select', "SPY");
     await page.waitForSelector('svg[aria-label^="SPY today"]');
     await card("Agreement of the charts").locator("text=/charts point up/").waitFor();
-    if (await card("Night strategy").count()) return false;
+    if (!(await get("/charts")).night.made) return false;
+    await card("Night strategy").locator("text=/Made so far/").waitFor();
     const s = await get("/status"), c = await get("/charts"), today = (await get("/charts/results?start=2026-12-16")).both.net + c.open.reduce((a, x) => a + x.pnl, 0);
     return (await get("/plays")).brain === "charts" && Math.abs(s.plays_today - today) < 0.011;
   });
   await check("the chart says what was read at any minute", async () => {
+    await page.locator('svg[aria-label^="SPY today"]').scrollIntoViewIfNeeded();
     const box = await page.locator('svg[aria-label^="SPY today"]').boundingBox();
     await page.mouse.move(box.x + box.width / 3, box.y + 80);
     await page.locator(".tip", { hasText: "Balance point" }).waitFor();
@@ -162,6 +170,17 @@ async function check(name, fn) {
     await page.waitForSelector(`.figure:has-text("Finished trades") >> text="${r.both.count}"`);
     return /The chart reader follows/.test(await read('button:has-text("Download log")'));
   });
+  await check("at night the money of chart reading is in the stocks of the night strategy", async () => {
+    let c;
+    for (let i = 0; i < 120 && !(c = await get("/charts")).night.holding; i++) await new Promise((r) => setTimeout(r, 500));
+    const held = c.night.holding.stocks.reduce((a, x) => a + x.qty * x.price, 0);
+    if (Math.abs(held - c.overnight) > 0.011 || held > c.money) return false;
+    await open("/mock");
+    await card("Money").locator(`text=${c.overnight.toLocaleString("en-US", { style: "currency", currency: "USD" })}`).waitFor();
+    await card("Night strategy").locator("text=/Holds \\d+ stocks/").waitFor();
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/charts-night.png`, fullPage: true });
+    return (await card("Night strategy").locator(".names li").count()) === c.night.holding.stocks.length;
+  });
   await check("five-minute trades live in Mock, with money of their own", async () => {
     for (const [name, style] of [["Five minutes, strong breaks", "rush"], ["Five minutes, many trades", "many"]]) {
       await decide(name);
@@ -174,7 +193,7 @@ async function check(name, fn) {
     await card("Trades of today").locator(`b:text-is("${c.finished}")`).waitFor();
     if (c.finished < 5 || !/after five minutes/.test(await read('button:has-text("Download log")'))) return false;
     await card("Who decides").locator("text=/its own|of its own/").first().waitFor();
-    for (const row of ["Chart reading, until the close", "Chart reading, 5 minutes, strong breaks"]) await page.waitForSelector(`td:text-is("${row}")`);
+    for (const row of ["Chart reading, until the close, and night", "Chart reading, 5 minutes, strong breaks, and night"]) await page.waitForSelector(`td:text-is("${row}")`);
   });
   await check("nothing of the chart hides to the side on a phone", async () => {
     await page.setViewportSize({ width: 360, height: 780 });

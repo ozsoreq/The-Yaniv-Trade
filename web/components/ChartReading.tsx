@@ -1,15 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { count, dayMonth, il, num, ny, pct, price, signed, signedPct, tone, usd } from "@/lib/format";
 import { useData } from "@/lib/hooks";
-import type { ChartOf, ChartsNow, Style } from "@/lib/plays";
+import type { ChartOf, ChartsNow, Plays, Style } from "@/lib/plays";
 import { DayChart } from "./DayChart";
 import { MoneyDialog } from "./MoneyDialog";
 import { Failed, Info, Notice } from "./ui";
 
 /** The chart reader in Mock: its money, what the charts say, and any chart of today with what it read from it. */
-export function ChartReading({ style }: { style: Style }) {
+export function ChartReading({ style, night }: { style: Style; /** How the nights of its money are shown. */ night: (n: Plays["night"]) => ReactNode }) {
   const { data: c, error, reload } = useData<ChartsNow>(`/charts?style=${style}`, 5_000);
   const [picked, pick] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
@@ -23,17 +23,19 @@ export function ChartReading({ style }: { style: Style }) {
       {c.error && <Notice kind="warn">{c.error}</Notice>}
       <div className="cols">
         <section className="panel" aria-label="Money">
-          <div className="panel-head"><h2>Money <Info label="How chart reading uses its money"><p>It divides its money into {c.places} equal parts, and each trade gets one of them. {c.hold ? `It closes every trade after ${c.hold} minutes.` : "It closes everything ten minutes before the market does, so it never holds anything overnight."}</p></Info></h2>
+          <div className="panel-head"><h2>Money <Info label="How chart reading uses its money"><p>It divides its money into {c.places} equal parts, and each trade gets one of them. {c.hold ? `It closes every trade after ${c.hold} minutes.` : "It closes everything ten minutes before the market does."}</p>{c.night && <p>At night all of the money works in the night strategy, which buys the same stocks as for the model. It sells them at the next open, before the first trade of the day. No dollar is ever used twice at the same time.</p>}</Info></h2>
             <button className="btn small" onClick={() => setAsking(true)}>Set money</button></div>
           <div><b className="play-money">{usd(c.money)}</b><br /><span className="small muted">Pretend money of this choice. <span className={tone(change)}>{signed(change)}</span> since it started with {usd(c.began, 0)}</span></div>
           <dl className="facts thirds">
-            <div><dt>In trades</dt><dd>{usd(used)}{c.open.length > 0 && <> <span className={tone(open)}>{signed(open)}</span></>}</dd></div>
-            <div><dt>Free</dt><dd>{usd(Math.max(0, c.money - used))}</dd></div>
-            <div><dt>Time for a decision</dt><dd>{c.speed ? `${num(c.speed.usual_ms, 2)} ms` : "–"}</dd></div>
+            {c.night && <div><dt>In stocks overnight</dt><dd>{usd(c.overnight ?? 0)}</dd></div>}
+            <div><dt>{c.night ? "In trades of the day" : "In trades"}</dt><dd>{usd(used)}{c.open.length > 0 && <> <span className={tone(open)}>{signed(open)}</span></>}</dd></div>
+            <div><dt>Free</dt><dd>{usd(Math.max(0, c.money - used - (c.overnight ?? 0)))}</dd></div>
+            {!c.night && <div><dt>Time for a decision</dt><dd>{c.speed ? `${num(c.speed.usual_ms, 2)} ms` : "–"}</dd></div>}
           </dl>
         </section>
         {c.needs === null ? <Breaks c={c} /> : <Agreement c={c} needs={c.needs} />}
       </div>
+      {c.night ? night(c.night) : <Notice>At night the money of chart reading can work in the night strategy too. The engine does not do that yet: in Fly, open the app and choose “Deploy now”.</Notice>}
       <section className="panel" aria-label="Chart">
         <div className="panel-head"><h2>{market} {c.today && <span className="muted">on {dayMonth(c.today)}</span>} <Info label="How the chart is read"><p><b>Balance point:</b> the average price that was paid today. Above it buyers have the upper hand, below it sellers.</p><p><b>Turning points:</b> highs and lows after which the price went back by a good part of what it usually moves in a day.</p><p><b>Support and resistance:</b> the nearest price below and above at which it turned before, or the edge of yesterday or of the first half hour.</p><p>From the turning points it also reads double tops and bottoms, head and shoulders, and triangles.</p></Info></h2>
           <label className="field inline"><span className="sr">Chart to show</span><select value={market} onChange={(e) => pick(e.target.value)}>{c.markets.map((m) => <option key={m}>{m}</option>)}</select></label></div>

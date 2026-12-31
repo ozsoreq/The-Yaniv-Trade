@@ -25,6 +25,7 @@ from .lab import key
 from .minutes import loss
 from .night import read
 
+Nights = dict[date, tuple[date, float, list[tuple[str, float, float]]]]
 PARTS = 4  # of the money, one for each trade of the day strategy
 
 
@@ -57,7 +58,7 @@ def _fund(folder: Path, of: Callable[[np.ndarray], np.ndarray]) -> tuple[np.ndar
         return np.zeros(0, "datetime64[D]"), np.zeros(0)
 
 
-def _nights(folder: Path, start: date, end: date) -> dict[date, tuple[date, float, list[tuple[str, float, float]]]]:
+def nights_of(folder: Path, start: date, end: date) -> Nights:
     """For each evening whose stocks are sold on one of these days: the next morning, the share of the money that is used,
     and the picks with their price and what they made. The first one is the evening before `start`."""
     found = night_records(folder)
@@ -121,9 +122,19 @@ def run(folder: Path, start: date, end: date, money: float, table: dict[str, Any
     """The days and trades of both strategies, which share the money: what the night made is there for the day, and the
     other way round. A night belongs to the day on which it is sold."""
     fees = FeeTable(table, stress=2.0 if doubled else 1.0)
-    nights = _nights(folder, start, end) if "night" in plays else {}
+    nights = nights_of(folder, start, end) if "night" in plays else {}
     moves = _moves(folder, start, end) if "day" in plays else {}
-    out: dict[str, tuple[list[dict], list[dict]]] = {p: ([], []) for p in ("night", "day")}
+
+    def of(d: date) -> Callable[[float], list[dict[str, Any]]]:
+        order, todays = moves[d]
+        return lambda money: [t for _, t in of_day(todays, order, d, money, fees)]
+
+    return share(nights, "day", {d: of(d) for d in moves}, money, fees)
+
+
+def share(nights: Nights, play: str, days: dict[date, Callable[[float], list[dict[str, Any]]]], money: float, fees: FeeTable) -> dict[str, tuple[list[dict], list[dict]]]:
+    """One pot of money that works by day in one strategy and at night in the other. `days` makes the trades of a day from the money."""
+    out: dict[str, tuple[list[dict], list[dict]]] = {p: ([], []) for p in ("night", play)}
 
     def book(play: str, d: date, trades: list[dict[str, Any]]) -> None:
         nonlocal money
@@ -132,13 +143,12 @@ def run(folder: Path, start: date, end: date, money: float, table: dict[str, Any
         money = out[play][0][-1]["end_equity"]
 
     held: list[dict[str, Any]] | None = None
-    for d in sorted({*nights, *moves, *(morning for morning, _, _ in nights.values())}):
+    for d in sorted({*nights, *days, *(morning for morning, _, _ in nights.values())}):
         if held is not None:
             book("night", d, held)
             held = None
-        if d in moves:
-            order, todays = moves[d]
-            book("day", d, [t for _, t in of_day(todays, order, d, money, fees)])
+        if d in days:
+            book(play, d, days[d](money))
         if d in nights:
             morning, share, picks = nights[d]
             held = _night(d, morning, picks, money * share, fees)

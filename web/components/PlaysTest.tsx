@@ -44,14 +44,14 @@ export function PlaysTest({ brain, model, charts, tabs }: { brain: Brain; model:
           const span = b === "model" ? model : charts;
           if (!span?.from || !span.to || span.from > from || span.to < to) continue;
           const other = await api.get<PlayResults>(testOf(b) + query(asked), SLOW_MS).catch(() => null);
-          if (other) setDone((d) => d && { ...d, others: [...d.others, { name: nameOfBrain(b), s: other.both }] });
+          if (other) setDone((d) => d && { ...d, others: [...d.others, { name: nameOfBrain(b, !!other.night), s: other.both }] });
         }
       }); }}>
         <div className="row quick" role="group" aria-label="Quick choice of days">{QUICK.map(([text, months]) => <button key={text} type="button" className="btn small" aria-pressed={from === start(months) && to === last} onClick={() => { setFrom(start(months)); setTo(last); }}>{text}</button>)}</div>
         <div className="test-form">
           <label className="field"><span>First day</span><input type="date" required min={first} max={to || last} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
           <label className="field"><span>Last day</span><input type="date" required min={from || first} max={last} value={to} onChange={(e) => setTo(e.target.value)} /></label>
-          <label className="field"><span>{brain === "model" ? "Pretend money that both share, $" : "Pretend money, $"}</span><input type="number" min={1000} max={1000000} step={500} required value={money} onChange={(e) => setMoney(e.target.value)} /></label>
+          <label className="field"><span>{brain === "model" ? "Pretend money that both share, $" : "Pretend money for day and night, $"}</span><input type="number" min={1000} max={1000000} step={500} required value={money} onChange={(e) => setMoney(e.target.value)} /></label>
           <div className="field"><span>Trading costs</span><Seg label="Trading costs" value={doubled ? "2" : "1"} onChange={(v) => setDoubled(v === "2")} options={[["1", "Normal"], ["2", "Doubled"]]} /></div>
         </div>
         <Failed text={test.error} />
@@ -61,7 +61,7 @@ export function PlaysTest({ brain, model, charts, tabs }: { brain: Brain; model:
       {done && done.asked.brain === brain && <>
         <PlayPerformance r={done.r} brain={done.asked.brain} others={done.others} empty="No trades on these days." tools={<div className="row"><span className="small muted">{dayRange(done.r.curve[0].date, done.r.curve[done.r.curve.length - 1].date)}{done.asked.doubled && ", doubled costs"}</span>
           <button className="btn small" disabled={log.busy} title="Every day and every trade in one file" onClick={() => void log.run(() => api.download(testOf(done.asked.brain).replace("/test?", "/test/log?") + query(done.asked), `test-${done.asked.brain === "model" ? "" : `${done.asked.brain}-`}${done.asked.from}-${done.asked.to}.txt`, SLOW_MS))}>{log.busy ? "Preparing…" : "Download log"}</button></div>}
-          note={done.asked.brain !== "model" ? "Every minute was decided with only the minutes before it. The rules were chosen by looking at 2016 to 2022, so the years from 2023 on are the more honest ones." : "Every year was decided by a model that knew only the years before it. The recipe itself was found by people who had seen these years, which makes the past look better than the future will be."} />
+          note={done.asked.brain !== "model" ? "By day, every minute was decided with only the minutes before it, by rules that were chosen by looking at 2016 to 2022. At night, every year was decided by a model that knew only the years before it, but the recipe was found by people who had seen these years. So expect less than this from now on." : "Every year was decided by a model that knew only the years before it. The recipe itself was found by people who had seen these years, which makes the past look better than the future will be."} />
         <Failed text={log.error} />
         <PlayTrades trades={done.r.trades} total={done.r.both.count} />
       </>}

@@ -23,7 +23,7 @@ export function Strategies({ children }: { children?: ReactNode }) {
   if (!p) return error === "Not Found" ? <Notice kind="warn">The engine still runs an older version without the day and night strategies. In Fly, open the app and choose “Deploy now”.</Notice> : <Failed text={error} />;
   if (!p.on && !p.learning.waits_for?.keys) return null;
   const today = status ? nyDay(status.now) : "";
-  if (p.on && p.brain && p.brain !== "model") return <><BrainPanel p={p} reload={reload} /><ChartReading key={p.brain} style={p.brain} /><PlayResultsPanel p={p} /></>;
+  if (p.on && p.brain && p.brain !== "model") return <><BrainPanel p={p} reload={reload} /><ChartReading key={p.brain} style={p.brain} night={(night) => <NightCard p={{ ...p, night }} today={today} />} /><PlayResultsPanel p={p} /></>;
   return (
     <>
       {p.on && (p.brain ? <BrainPanel p={p} reload={reload} /> : <Notice>Chart reading is a second way of deciding that you can choose here. The engine does not have it yet: in Fly, open the app and choose “Deploy now”.</Notice>)}
@@ -80,7 +80,7 @@ function useOthers(brains: Brain[], start: string) {
   const key = brains.join() + start;
   useEffect(() => {
     let on = true;
-    const load = () => void Promise.all(brains.map((b) => api.get<PlayResults>(resultsOf(b) + start).then((r) => ({ name: nameOfBrain(b), s: r.both }), () => null))).then((x) => { if (on) set(x.filter((o) => o !== null)); });
+    const load = () => void Promise.all(brains.map((b) => api.get<PlayResults>(resultsOf(b) + start).then((r) => ({ name: nameOfBrain(b, !!r.night), s: r.both }), () => null))).then((x) => { if (on) set(x.filter((o) => o !== null)); });
     load();
     const t = setInterval(load, 60_000);
     return () => { on = false; clearInterval(t); };

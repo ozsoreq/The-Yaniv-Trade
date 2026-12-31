@@ -18,7 +18,8 @@ Parts = dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]]  # the days
 LONG = 200  # days from which a result is also said for a year
 _CHARTS = """Everything below was made with pretend money. Times are New York time.
 The chart reader follows the turning points of 27 charts minute by minute, and trades when a price breaks through support, resistance or a known shape.
-{} No model is involved."""
+{} No model is involved in that.
+At night its money works in the night strategy, which buys the stocks that a model likes best at the close and sells them at the next open."""
 CHARTS = {
     "charts": _CHARTS.format("It trades only while nearly all charts point the same way, and closes everything ten minutes before the market does."),
     "rush": _CHARTS.format("Here it trades only breaks with at least four times the usual volume, in the 19 charts that cost least to trade, and closes every trade after five minutes."),

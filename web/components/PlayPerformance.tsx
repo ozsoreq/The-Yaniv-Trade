@@ -2,7 +2,7 @@
 
 import { useMemo, useState, type ReactNode } from "react";
 import { cents, count, day, dayMonth, num, ny, nyDay, il, pct, price, signed, signedPct, tone, usd } from "@/lib/format";
-import { PART, nameOfBrain, worthOf, type Brain, type Other, type Part, type PlayResults, type PlayStats } from "@/lib/plays";
+import { PART, nameOfBrain, nameOfPart, partsOf, worthOf, type Brain, type Other, type Part, type PlayResults, type PlayStats } from "@/lib/plays";
 import type { Trade } from "@/lib/types";
 import { DayBars, HBars } from "./charts";
 import { FigureRow, Figures, Icon, Seg } from "./ui";
@@ -18,7 +18,7 @@ const nameOf = (dim: Dim, key: string) => (dim === "strategy" ? PART[key] ?? key
 /** How the model with its strategies did, or the chart reader: the same panel in Mock and in a test of past days. */
 export function PlayPerformance({ r, brain, others = [], tools, empty, note, open = null }: { r: PlayResults | null; brain: Brain; /** What the other ways of deciding made in the same time. */ others?: Other[]; tools?: ReactNode; empty: string; note?: ReactNode; /** Profit of what is held right now. */ open?: number | null }) {
   const [picked, setPart] = useState<Part>("both");
-  const model = brain === "model", part: Part = model ? picked : "both";
+  const model = brain === "model", parts = partsOf(r, brain), part: Part = parts.includes(picked) ? picked : "both";
   const [look, setLook] = useState<Look>("worth");
   const [dim, setDim] = useState<Dim>("stock");
   const [table, setTable] = useState(false);
@@ -28,12 +28,12 @@ export function PlayPerformance({ r, brain, others = [], tools, empty, note, ope
   const years = Object.entries(s?.years ?? {});
   const looks: [Look, string][] = [["worth", "Balance"], ["drop", "Drop from peak"], ...(days.length > 1 && days.length <= FEW_DAYS ? [["days", "By day"] as [Look, string]] : []), ...(years.length > 1 ? [["years", "By year"] as [Look, string]] : [])];
   const shown = looks.some(([k]) => k === look) ? look : "worth";
-  const by: Dim = (dim === "strategy" && (part !== "both" || !model)) || (dim === "reason" && model) ? "stock" : dim;
+  const by: Dim = (dim === "strategy" && (part !== "both" || !parts.length)) || (dim === "reason" && (model || part === "night")) ? "stock" : dim;
   const groups = s?.by[by] ?? [];
   return (
     <section className="panel perf" aria-label="Performance">
       <div className="panel-head"><h2>Performance</h2>{tools}</div>
-      {model && <Seg label="Strategy" value={part} onChange={setPart} options={[["both", "Both together"], ["night", "Night strategy"], ["day", "Day strategy"]]} />}
+      {parts.length > 0 && <Seg label="Strategy" value={part} onChange={setPart} options={[["both", "Both together"], ...parts.map((p) => [p, nameOfPart(p)] as [Part, string])]} />}
       <div className="perf-head"><Headline s={s} open={part === "both" ? open : null} alone={part !== "both"} />{!s?.count && <p className="perf-empty"><Icon name="chart" size={20} />{empty}</p>}</div>
       {r && s && s.count > 0 && <>
         <p className="verdict"><Icon name="info" size={15} /><span>{verdict(s)}</span></p>
@@ -44,7 +44,7 @@ export function PlayPerformance({ r, brain, others = [], tools, empty, note, ope
           </div>
           <div className="perf-side">
             <h3>Profit after costs by {by === "exit" ? "reason for closing" : by === "reason" ? "what it saw" : by}</h3>
-            <Seg label="Group by" value={by} onChange={setDim} options={[["stock", "Stock"], ...(!model ? [["reason", "What it saw"] as [Dim, string]] : part === "both" ? [["strategy", "Strategy"] as [Dim, string]] : []), ["side", "Side"], ["exit", "Exit"]]} />
+            <Seg label="Group by" value={by} onChange={setDim} options={[["stock", "Stock"], ...(!model && part !== "night" ? [["reason", "What it saw"] as [Dim, string]] : []), ...(parts.length && part === "both" ? [["strategy", "Strategy"] as [Dim, string]] : []), ["side", "Side"], ["exit", "Exit"]]} />
             <HBars rows={groups.map((g) => ({ key: g.key, label: nameOf(by, g.key), value: g.net, tip: `${count(g.trades, "trade")}, ${pct((g.wins / g.trades) * 100, 0)} won, ${usd(g.cost)} in costs` }))} format={(v) => signed(v, Math.abs(v) >= 10_000 ? 0 : 2)} />
             {by === "stock" && s.by.stock.length >= 24 && <p className="tiny">The 12 best and the 12 worst stocks.</p>}
             <dl className="facts">
@@ -100,7 +100,7 @@ function Headline({ s, open, alone }: { s: PlayStats | null; open: number | null
 function Compare({ r, brain, others }: { r: PlayResults; brain: Brain; others: Other[] }) {
   const total = (s: PlayStats) => (s.end_money / s.start_money - 1) * 100;
   const row = (name: string, s: PlayStats) => ({ name, net: total(s), year: s.year_pct, drop: s.drop_pct, trades: s.count as number | null, cost: s.cost as number | null });
-  const rows = [...(r.night && r.day ? [row("Night strategy", r.night), row("Day strategy", r.day), row("Model, both together", r.both)] : [row(nameOfBrain(brain), r.both)]),
+  const rows = [...partsOf(r, brain).map((p) => row(nameOfPart(p), r[p]!)), row(nameOfBrain(brain, !!r.night), r.both),
     ...others.filter((o) => o.s.days).map((o) => row(o.name, o.s)),
     ...(r.fund ? [{ name: "S&P 500 index fund, bought once and kept", net: r.fund.net_pct, year: r.fund.year_pct, drop: r.fund.drop_pct, trades: null, cost: null }] : [])];
   return <div className="scroll"><table className="fold three"><thead><tr><th>Side by side</th><th className="n">Result</th><th className="n">A year</th><th className="n">Largest drop</th><th className="n">Trades</th><th className="n">Costs</th></tr></thead>
@@ -109,7 +109,7 @@ function Compare({ r, brain, others }: { r: PlayResults; brain: Brain; others: O
 }
 
 function Years({ r, part, table }: { r: PlayResults; part: Part; table: boolean }) {
-  const rows = Object.entries(r[part]?.years ?? {}), parts = (["night", "day", "both"] as const).filter((p) => r[p]);
+  const rows = Object.entries(r[part]?.years ?? {}), parts = (["night", "day", "charts", "rush", "many", "both"] as const).filter((p) => r[p]);
   if (!table) return <HBars rows={rows.map(([y, v]) => ({ key: y, label: y, value: v, tip: `${signedPct(v, 1)} after costs in ${y}` }))} format={(v) => signedPct(v, 1)} />;
   return <div className="perf-table"><table><thead><tr><th>Year</th>{parts.map((p) => <th key={p} className="n">{parts.length > 1 ? PART[p] : "After costs"}</th>)}</tr></thead>
     <tbody>{[...rows].reverse().map(([y]) => <tr key={y}><td>{y}</td>{parts.map((p) => { const v = r[p]!.years[y]; return <td key={p} className={`n ${v === undefined ? "" : tone(v)}`}>{v === undefined ? "–" : signedPct(v, 1)}</td>; })}</tr>)}</tbody></table></div>;
@@ -127,14 +127,14 @@ const when = (ts: number) => `${dayMonth(nyDay(ts))}, ${ny(ts, false)}`;
 export function PlayTrades({ trades, total }: { trades: Trade[]; total: number }) {
   const [all, setAll] = useState(false);
   if (!trades.length) return null;
-  const rows = all ? trades : trades.slice(0, 40), charts = trades[0].setup !== "night" && trades[0].setup !== "day";
+  const rows = all ? trades : trades.slice(0, 40), charts = trades.every((t) => t.setup !== "night" && t.setup !== "day");
   return (
     <section className="panel"><h2>Trades</h2>
       {total > trades.length && <p className="muted">The newest {num(trades.length)} of {num(total)} trades. The log has all of them.</p>}
       <div className="scroll"><table className="fold three">
         <thead><tr><th>Opened</th><th>Stock</th><th>{charts ? "Side" : "Strategy"}</th><th className="n">Shares</th><th className="n">In</th><th className="n">Out</th><th>Closed</th><th className="n">Costs</th><th className="n">After costs</th><th>Why</th></tr></thead>
         <tbody>{rows.map((t) => <tr key={t.id}>
-          <td className="nowrap" title={`${il(t.entry_ts)} Israel`}>{when(t.entry_ts)}</td><td className="strong" data-k="Stock">{t.symbol}</td><td className="nowrap" data-k={charts ? "Side" : "Strategy"}>{charts ? (t.side === "short" ? "Short" : "Bought") : <>{PART[t.setup] ?? t.setup}{t.side === "short" && ", short"}</>}</td>
+          <td className="nowrap" title={`${il(t.entry_ts)} Israel`}>{when(t.entry_ts)}</td><td className="strong" data-k="Stock">{t.symbol}</td><td className="nowrap" data-k={charts ? "Side" : "Strategy"}>{charts ? (t.side === "short" ? "Short" : "Bought") : <>{t.setup === "night" ? "Night" : t.setup === "day" ? "Day" : t.setup === "charts" ? "Chart" : PART[t.setup] ? "5 minutes" : t.setup}{t.side === "short" && ", short"}</>}</td>
           <td className="n" data-k="Shares">{num(t.qty)}</td><td className="n" data-k="In">{price(t.entry_price)}</td><td className="n" data-k="Out">{price(t.exit_price)}</td><td className="nowrap" data-k="Closed" title={`${il(t.exit_ts)} Israel`}>{when(t.exit_ts)}</td>
           <td className="n" data-k="Costs">{usd(t.cost)}</td><td className={`n strong corner ${tone(t.net)}`}>{signed(t.net)}</td><td className="wide rest small muted" data-k="Why">{cap(t.reason)}. {t.exit_text}.</td></tr>)}</tbody></table></div>
       {!all && trades.length > rows.length && <button className="link" onClick={() => setAll(true)}>Show {num(trades.length)} trades</button>}

@@ -2,7 +2,7 @@ import type { Trade } from "./types";
 
 /** The two strategies of Mock. Night buys at the close and sells at the next open. Day follows strong moves and ends every day with nothing. */
 export type Play = "night" | "day";
-export type Part = Play | "both";
+export type Part = Play | Style | "both";
 /** How the chart reader trades: until the close, or for five minutes, with only the strong breaks or with many trades. */
 export type Style = "charts" | "rush" | "many";
 /** Who decides: the model with both strategies, or the chart reader in one of its styles. Each has pretend money of its own, and all trade every day. */
@@ -14,8 +14,8 @@ export type PlayStats = {
   best: { symbol: string; net: number } | null; worst: { symbol: string; net: number } | null; drop: number; drop_pct: number; years: Record<string, number>;
   by: Record<"stock" | "side" | "exit" | "strategy", Group[]> & { /** What the chart reader saw. */ reason?: Group[] };
 };
-export type Worth = { date: string; /** All of the money. */ both: number; /** The money it began with and the profits of this strategy alone. */ night?: number; day?: number; /** What the same money would be in a fund of the 500 largest US companies. */ fund?: number };
-export type PlayResults = { curve: Worth[]; fund: { net_pct: number; year_pct: number | null; drop_pct: number } | null; trades: Trade[]; both: PlayStats; /** Only of the model. */ night?: PlayStats; day?: PlayStats };
+export type Worth = { date: string; /** All of the money. */ both: number; /** The money it began with and the profits of this strategy alone. */ night?: number; day?: number; charts?: number; rush?: number; many?: number; /** What the same money would be in a fund of the 500 largest US companies. */ fund?: number };
+export type PlayResults = { curve: Worth[]; fund: { net_pct: number; year_pct: number | null; drop_pct: number } | null; trades: Trade[]; both: PlayStats; /** Each part alone: the nights, and the days of the model or of a style of the chart reader. An older engine has no nights for the chart reader. */ night?: PlayStats; day?: PlayStats; charts?: PlayStats; rush?: PlayStats; many?: PlayStats };
 
 export type LearningView = { running: boolean; step?: string; done?: number; total?: number; minutes_left?: number; error: string | null; waits_for: { keys?: boolean; off?: boolean; close?: boolean; next?: boolean; /** A test of the five-minute trades runs. */ test?: boolean } | null };
 type Past = { from: string; to: string; days: number; year_pct: number; worst_fall_pct: number; won_pct: number; worst_day_pct: number; by_year: Record<string, number> };
@@ -39,7 +39,7 @@ export type PlayTestOptions = { from: string | null; to: string | null; money: n
 
 /** The chart reader right now. */
 export type ChartsNow = {
-  on: boolean; error: string | null; delay_s: number; money: number; began: number; since: string | null; /** The day whose prices are here. */ today: string | null; over: boolean; minutes: number;
+  on: boolean; error: string | null; delay_s: number; money: number; began: number; since: string | null; /** What it holds at night, and what that cost. An older engine does not have it. */ night?: Plays["night"]; overnight?: number; /** The day whose prices are here. */ today: string | null; over: boolean; minutes: number;
   /** From -1, all charts point down, to 1, all point up. */ agree: number | null; /** How much of that a trade needs, if it needs it. */ needs: number | null; places: number;
   /** × the usual volume that a break needs, the minutes that a trade lasts, the markets it trades (none are all), the most trades a day, and those of today that are over. */ rush?: number | null; hold?: number | null; trades?: string[]; most?: number; finished?: number; /** Minutes after the open until its first trade. */ first: number;
   open: { symbol: string; side: "long" | "short"; qty: number; entry_ts: number; entry_price: number; reason: string; price: number; pnl: number; stop: number; level: number }[];
@@ -53,9 +53,12 @@ export type ChartOf = {
 
 export const PART: Record<string, string> = { both: "Both", night: "Night", day: "Day", charts: "Chart reading", rush: "Chart reading, 5 minutes, strong breaks", many: "Chart reading, 5 minutes, many trades" };
 export const WHO: ["model" | "charts", string][] = [["model", "Model"], ["charts", "Chart reading"]];
-export const nameOfBrain = (b: Brain) => (b === "model" ? "Model, day and night" : b === "charts" ? "Chart reading, until the close" : PART[b]);
+export const nameOfBrain = (b: Brain, nights = false) => (b === "model" ? "Model, day and night" : `${b === "charts" ? "Chart reading, until the close" : PART[b]}${nights ? ", and night" : ""}`);
 export const resultsOf = (b: Brain) => (b === "model" ? "/plays/results?" : `/charts/results?style=${b}&`);
 export const testOf = (b: Brain) => (b === "model" ? "/plays/test?" : `/charts/test?style=${b}&`);
 export type Other = { name: string; s: PlayStats };
+/** The parts of a result: the nights, and what works by day. */
+export const partsOf = (r: PlayResults | null, b: Brain): Part[] => { const byDay: Part = b === "model" ? "day" : b; return r?.night && r[byDay] ? ["night", byDay] : []; };
+export const nameOfPart = (p: Part) => (p === "both" ? "Day and night together" : p === "night" ? "Night strategy" : p === "day" ? "Day strategy" : p === "charts" ? "Chart reading by day" : "Five-minute trades");
 /** What a part is worth on one day, and what the index fund would be worth with the same money. */
 export const worthOf = (r: PlayResults, part: Part) => r.curve.map((c) => ({ date: c.date, worth: c[part] ?? c.both, fund: c.fund }));

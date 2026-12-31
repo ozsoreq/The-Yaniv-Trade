@@ -117,6 +117,7 @@ class LiveEngine:
         self.chart_study = ChartStudy(repo, store, cfg, lambda _result, _runs: None, alpaca=self.nightly.alpaca, now=self.now)
         self.charts = ChartMock(repo, self.chart_study.folder, self.chart_study.alpaca if self.delay_s else None, self.now, self._plays_say, lambda: self.killed)
         self.charts.on = self.plays.on
+        self.plays.purses += [b.purse for b in self.charts.books.values()]
         self.brain: str = repo.get("play:brain") or "model"  # whose money the screens show: the model, or a style of the chart reader. All trade every day, each with money of its own
         self._report_before: dict[str, Any] | None = None
         self.trader: Trader | None = None

@@ -1,5 +1,6 @@
 """The chart reader in Mock. Each of its styles has pretend money of its own, so that they and the model can be compared
-on the same days.
+on the same days. By day the money works in the trades of the charts. At night it works in the night strategy, which buys
+the same stocks as for the model (`runner.Purse`).
 
 Every finished minute of all charts is read once, and decided on at once. Before the open it reads the days before. After
 a restart it reads today again from the open, which gives the same decisions, and saves only trades that were not saved.
@@ -27,13 +28,16 @@ from .chart_bars import WARM, Bars, Rows, days_before, grid
 from .chart_replay import of_trade
 from .charts import END, KINDS, MINUTES, PLACES, STYLES, Desk, Reader, day
 from .minutes import iso
-from .runner import MONEY, Loop, StartedAgain, first_day
+from .runner import MONEY, Loop, Purse, StartedAgain, first_day
 
 EARLY_S = 3600  # before the open it reads the days before
 SETTLED_S = 5  # after a minute ends, until its prices are complete
 PATIENCE = 5  # minutes that a chart may be late with its first trade
+SELLING_S = 1860  # after the open, by which the stocks of the night are sold, or known not to have opened
+CATCH_UP_S = 300  # after a start, in which the day and the night wait for each other
 OVER = END + 2  # by then everything is closed
 NAMES = {"charts": "The chart reader", "rush": "The five-minute chart reader", "many": "The five-minute chart reader with many trades"}
+NIGHTS = {"charts": "nightc", "rush": "nightr", "many": "nightm"}  # under what the nights of each are saved
 
 
 def fresh_state() -> dict[str, Any]:
@@ -49,10 +53,19 @@ class Book:
         self.desk: Desk | None = None
         self.unsaved = False
         self.turn = 0  # rises when the money is set
+        self.purse = Purse(mock.repo, NIGHTS[style], lambda: self.money, f"{NAMES[style]}, at night,", self.day_over)
 
     @property
     def money(self) -> float:
-        return round(self.state["began"] + self.state["made"], 2)
+        """All of it, with the profits of the day and the night."""
+        return round(self.state["began"] + self.state["made"] + self.purse.state["made"], 2)
+
+    def day_over(self, day: date, now: float) -> bool:
+        """Whether the money is free for the night. A day whose charts never came is not waited for."""
+        s, end = self.state, session(day)
+        if end.is_early_close or (s["last"] or "") >= day.isoformat():
+            return True
+        return s["day"] != day.isoformat() and now >= end.close_ts + SELLING_S and not self.mock.just_started
 
     def unfinished(self) -> str | None:
         """The day that was begun and not ended."""
@@ -63,7 +76,7 @@ class Book:
         """The state to go on from, which is a new one on a new day."""
         s = dict(self.state)
         if s["day"] != today.isoformat():
-            s |= {"day": today.isoformat(), "done": [], "stop": None, "start": self.money, "before": s["made"], "since": s["since"] or today.isoformat()}
+            s |= {"day": today.isoformat(), "done": [], "stop": None, "start": round(self.money - (self.purse.late or self.purse.held), 2), "before": s["made"], "since": s["since"] or today.isoformat()}
         return s
 
     async def save(self, today: date, state: dict[str, Any]) -> None:
@@ -108,7 +121,7 @@ class Book:
 
     def made_today(self) -> float:
         d = ny_datetime(self.mock.now()).date().isoformat()
-        return round(self.state["made"] - self.state["before"] + sum(x["pnl"] for x in self.open()), 2) if self.state["day"] == d else 0.0
+        return round(self.purse.made_on(d) + (self.state["made"] - self.state["before"] + sum(x["pnl"] for x in self.open()) if self.state["day"] == d else 0.0), 2)
 
     def set_money(self, money: float) -> None:
         """Start again with other pretend money, from the next whole day on."""
@@ -118,6 +131,7 @@ class Book:
         self.state = {**fresh_state(), "began": money, "start": money, "counts": first.isoformat(), "last": today if begun else self.state["last"], "day": today if begun else None}
         self.turn += 1
         self.mock.repo.set(self.key, self.state)
+        self.purse.reset()
 
 
 class ChartMock(Loop):
@@ -125,6 +139,7 @@ class ChartMock(Loop):
         self.repo, self.alpaca, self.now, self.tell, self.killed = repo, alpaca, now, tell, killed
         self.bars = Bars(folder / "bars", alpaca)
         self.on = lambda: True
+        self._began_at = time.monotonic()
         self.books = {k: Book(self, k) for k in STYLES}
         self.reader = Reader(())  # with all days before `today` read
         self.today: date | None = None
@@ -135,6 +150,10 @@ class ChartMock(Loop):
         self.asked_ms: float | None = None  # how long Alpaca took to answer the last time
         self.fees = FeeTable(repo.fees())
 
+    @property
+    def just_started(self) -> bool:
+        return time.monotonic() - self._began_at < CATCH_UP_S
+
     async def step(self) -> None:
         now = self.now()
         today = ny_datetime(now).date()
@@ -143,6 +162,8 @@ class ChartMock(Loop):
         if not is_trading_day(today) or (at := session(today)).is_early_close or now < at.open_ts - EARLY_S:
             return
         await self._ready(today)
+        if any(b.purse.unsold(today) for b in self.books.values()) and (now < at.open_ts + SELLING_S or self.just_started):
+            return  # first the night strategy sells, because its money is that of the day
         if now >= at.open_ts + 60 + SETTLED_S:
             with contextlib.suppress(StartedAgain):
                 await self._go_on(today, at, now)
@@ -230,7 +251,7 @@ class ChartMock(Loop):
             x = c.seen()
             charts.append({"market": m, **{k: x[k] for k in ("price", "balance", "points", "above", "below")}, "change_pct": round((c.price / c.close - 1) * 100, 2) if c.close and not c.split else None})
         took = list(self.took)
-        return {"on": self.alpaca is not None and self.on(), "error": self.error, "style": style, "money": b.money, "began": b.state["began"], "since": b.state["since"], "today": live and live.isoformat(),
+        return {"on": self.alpaca is not None and self.on(), "error": self.error, "style": style, "money": b.money, "began": b.state["began"], "since": min((x for x in (b.state["since"], b.purse.state["since"]) if x), default=None), "night": b.purse.view(), "overnight": b.purse.held, "today": live and live.isoformat(),
                 "over": b.state["last"] is not None and b.state["last"] == b.state["day"], "minutes": self.seen, "agree": self.reader.agree if live else None, "places": PLACES,
                 "needs": rules.agree, "rush": rules.rush, "hold": rules.hold, "trades": list(rules.markets), "first": rules.first, "most": rules.most, "finished": len(b.state["done"]) if live and b.state["day"] == live.isoformat() else 0,
                 "open": b.open(), "charts": charts, "markets": list(self.bars.markets),

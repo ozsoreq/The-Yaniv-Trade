@@ -17,6 +17,7 @@ from ..plays.charts import STYLES
 from ..plays.runner import MONEY
 from ..store.repo import Repo
 
+ONE = threading.Lock()  # a replay of all years needs memory, so there is one at a time
 LEAST, MOST = 1_000.0, 1_000_000.0
 Style = Literal["charts", "rush", "many"]  # of the chart reader
 Money = Annotated[float, Query(ge=LEAST, le=MOST, allow_inf_nan=False)]
@@ -34,13 +35,14 @@ class BrainIn(BaseModel):
     brain: Literal["model"] | Style
 
 
-def saved(repo: Repo, start: date | None, counts: str | None, pot: float, plays: dict[str, dict[str, Any]]) -> tuple[show.Parts, float]:
-    """The saved days and trades since the money was set, and the money before them. A night belongs to the day on which it is sold."""
+def saved(repo: Repo, start: date | None, counts: str | None, pot: float, plays: dict[str, tuple[str, dict[str, Any]]]) -> tuple[show.Parts, float]:
+    """The saved days and trades since the money was set, and the money before them. A night belongs to the day on which it is sold.
+    `plays` has for each part under what it is saved, and its state."""
     out: show.Parts = {}
     first = max((d for d in (start, counts and date.fromisoformat(counts)) if d), default=None)
-    for play, state in plays.items():
-        days = repo.daily(play, first)
-        trades = [t for t in repo.trades(play, first and first - timedelta(days=7)) if not first or t["exit_ts"] >= _midnight(first)]
+    for play, (mode, state) in plays.items():
+        days = repo.daily(mode, first)
+        trades = [t for t in repo.trades(mode, first and first - timedelta(days=7)) if not first or t["exit_ts"] >= _midnight(first)]
         if play != "night" and state["day"] and state["last"] != state["day"] and state["done"]:  # today is not over
             today = date.fromisoformat(state["day"])
             if not first or today >= first:
@@ -51,7 +53,6 @@ def saved(repo: Repo, start: date | None, counts: str | None, pot: float, plays:
 
 def add_plays(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
     folder = engine.nightly.folder
-    one = threading.Lock()  # a replay of all years needs memory, so there is one at a time
 
     def learning() -> dict[str, Any]:
         v = {**engine.nightly.view(), "result": None}
@@ -60,7 +61,7 @@ def add_plays(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
         return v
 
     def mock(start: date | None) -> tuple[show.Parts, float]:
-        return saved(repo, start, engine.plays.pot["counts"], engine.plays.money, {"night": engine.plays.night, "day": engine.plays.day})
+        return saved(repo, start, engine.plays.pot["counts"], engine.plays.money, {"night": ("night", engine.plays.night), "day": ("day", engine.plays.day)})
 
     @api.get("/plays")
     def now(_: Any = me) -> dict:
@@ -111,7 +112,7 @@ def add_plays(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
             raise EngineError("The first day must be before the last one.")
         if end < span[0] or start > min(span[1], ny_today()):
             raise EngineError(f"There are results from {span[0]} to {span[1]}. Choose days in between.")
-        with one, engine.nightly.quiet():  # next to the learning it took a minute
+        with ONE, engine.nightly.quiet():  # next to the learning it took a minute
             parts = replay.run(folder, start, end, money, repo.fees(), doubled)
         return {p: ([{**d, "day": d["day"].isoformat()} for d in days], trades) for p, (days, trades) in parts.items()}
 
@@ -134,7 +135,7 @@ def add_charts(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
 
     def mock(style: str, start: date | None) -> tuple[show.Parts, float]:
         book = charts.books[style]
-        return saved(repo, start, book.state["counts"], book.money, {style: book.state})
+        return saved(repo, start, book.state["counts"], book.money, {"night": (book.purse.mode, book.purse.state), style: (style, book.state)})
 
     @api.get("/charts")
     def now(style: Style = "charts", _: Any = me) -> dict:
@@ -178,7 +179,8 @@ def add_charts(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
             raise EngineError("The first day must be before the last one.")
         if end < span[0] or start > span[1]:
             raise EngineError(f"There are charts from {span[0]} to {span[1]}. Choose days in between.")
-        parts = chart_replay.run(study.record, max(start, span[0]), min(end, span[1]), money, repo.fees(), doubled, style)
+        with ONE, engine.nightly.quiet():
+            parts = chart_replay.run(study.record, max(start, span[0]), min(end, span[1]), money, repo.fees(), doubled, style, fund)
         return {p: ([{**d, "day": d["day"].isoformat()} for d in days], trades) for p, (days, trades) in parts.items()}
 
     @api.get("/charts/test")

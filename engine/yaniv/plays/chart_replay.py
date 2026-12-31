@@ -1,13 +1,16 @@
-"""What the chart reader decided on past days, as trades of an amount of money."""
+"""What the chart reader decided on past days, as trades of an amount of money that works in the night strategy at night."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 from ..clock import session
 from ..costs import FeeTable
-from .account import finished, summary
+from . import replay
+from .account import finished
 from .chart_bars import Record
 from .charts import KINDS, PLACES
 from .minutes import loss
@@ -31,13 +34,14 @@ def of_trade(style: str, d: date, market: str, side: int, kind: str, enter: int,
                     exit_reason=WHY[why][0], exit_text=WHY[why][1], signals={"agree": agree})
 
 
-def run(record: Record, start: date, end: date, money: float, table: dict[str, Any], doubled: bool = False, style: str = "charts") -> dict[str, tuple[list[dict], list[dict]]]:
+def run(record: Record, start: date, end: date, money: float, table: dict[str, Any], doubled: bool = False, style: str = "charts", nights: Path | None = None) -> dict[str, tuple[list[dict], list[dict]]]:
+    """`nights` is the folder of the night strategy. Without what it learned there are only the trades of the day."""
     fees = FeeTable(table, stress=2.0 if doubled else 1.0)
-    days: list[dict[str, Any]] = []
-    trades: list[dict[str, Any]] = []
-    for d, rows in record.days(start, end, style).items():
-        mine = [t for _, *x in rows if (t := of_trade(style, d, *x, money, fees))]
-        days.append(summary(d, money, mine))
-        trades += mine
-        money = days[-1]["end_equity"]
-    return {style: (days, trades)}
+
+
+    def of(d: date, rows: list[list[Any]]) -> Callable[[float], list[dict[str, Any]]]:
+        return lambda money: [t for _, *x in rows if (t := of_trade(style, d, *x, money, fees))]
+
+    held = replay.nights_of(nights, start, end) if nights else {}
+    out = replay.share(held, style, {d: of(d, rows) for d, rows in record.days(start, end, style).items()}, money, fees)
+    return out if held else {style: out[style]}

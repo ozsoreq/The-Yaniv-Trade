@@ -28,8 +28,9 @@ def shares(prices: Sequence[float], money: float) -> list[int]:
 
 
 def finished(play: str, symbol: str, side: int, qty: int, entry: tuple[int, float], exit: tuple[int, float], fees: FeeTable, *,
-             loss: float, reason: str, exit_reason: str, exit_text: str, signals: dict[str, float] | None = None, version: int = 0) -> dict[str, Any]:
-    """A trade that is over, with what it cost. `loss` is what each of its two orders loses against its price, as a share of it."""
+             loss: float, reason: str, exit_reason: str, exit_text: str, signals: dict[str, float] | None = None, version: int = 0, mode: str = "") -> dict[str, Any]:
+    """A trade that is over, with what it cost. `loss` is what each of its two orders loses against its price, as a share of it.
+    `mode` is under what it is saved, when that is not the strategy."""
     (t0, p0), (t1, p1) = entry, exit
     buy, sell = fees.side_fees(p0, qty, side < 0), fees.side_fees(p1, qty, side > 0)
     known = {k: buy[k] + sell[k] for k in buy}
@@ -37,7 +38,7 @@ def finished(play: str, symbol: str, side: int, qty: int, entry: tuple[int, floa
     cost = sum(costs.values())
     gross = side * (p1 - p0) * qty
     return {
-        "id": f"{play}-{t0}-{symbol}", "symbol": symbol, "side": "long" if side > 0 else "short", "setup": play, "qty": qty, "entry_ts": t0, "exit_ts": t1,
+        "id": f"{mode or play}-{t0}-{symbol}", "symbol": symbol, "side": "long" if side > 0 else "short", "setup": play, "qty": qty, "entry_ts": t0, "exit_ts": t1,
         "entry_price": round(p0, 4), "exit_price": round(p1, 4), "exit_reason": exit_reason, "reason": reason, "exit_text": exit_text, "gross": round(gross, 4),
         "costs": {k: round(v, 5) for k, v in costs.items()}, "cost": round(cost, 4), "net": round(gross - cost, 4), "expected_bps": 0.0, "cost_bps": round(cost / (p0 * qty) * 1e4, 2),
         "signals": signals or {}, "settings_version": version, "instructions_version": 0, "weights_version": 0, "stop": None, "target": None,

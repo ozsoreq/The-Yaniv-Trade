@@ -73,7 +73,7 @@ They never trade real money. They run only while Mock uses Alpaca's late prices,
 
 ## Chart reading
 
-The second way of deciding in Mock and in a test (`engine/yaniv/plays/chart*.py`). It uses no model. All trade every day, each with $10,000 of its own, so the switch “Who decides” can be moved at any time and the same day can be compared.
+The second way of deciding in Mock and in a test (`engine/yaniv/plays/chart*.py`). It uses no model for that. Reading charts is what it does by day; at night its money works in the night strategy, as that of the model does. All trade every day, each with $10,000 of its own, so the switch “Who decides” can be moved at any time and the same day can be compared.
 
 **What it reads** (`charts.py`), in 27 charts, once for every minute:
 
@@ -103,6 +103,18 @@ This is a small edge, about that of the day strategy alone and far below the mod
 So neither earned anything. Five minutes after a break the price is on average almost where it was, whatever kind of break it is. Only a rush of volume adds something, and not enough for the costs. They are there to be watched and compared, not because they are expected to win.
 
 A learned filter was tried on 2.5 million breaks and turns, with 38 numbers about each, and every year judged by a model of the years before. With average costs it seemed to earn up to 5% a year. But it chose wild minutes, in which the real gap was two to four times as wide. With the gap that was measured on 340 of its trades, 2023 to 2026 came out between −4% and +0.4% a year in all variants. So it was not built.
+
+**With the nights.** After its last trade of the day, the money of each style buys the same stocks as that of the model, as many as it can pay for, and sells them at the next open (`runner.Purse`). From 2019 to 2026, in a replay with whole shares and after costs:
+
+| Money that works by day in | A year | Largest fall | A year with doubled costs |
+| --- | --- | --- | --- |
+| Chart reading until the close | 42% | 22% | 22% |
+| Five minutes, strong breaks | 35% | 19% | 18% |
+| Five minutes, many trades | 19% | 33% | −5% |
+| The day strategy, which is the model | 50% | 23% | 24% |
+| Nothing: the nights alone | 35% | 19% | |
+
+So nearly all of this is made at night, by the same stocks. The choices now differ only in what they do by day, and a bad night hits all of them at once.
 
 **Speed.** What matters is worked out ahead, when a chart turns, so a new minute only has to be compared with it. A decision over all 27 charts and all styles takes well under a millisecond, and the Mock screen shows the time that was measured today. The free prices arrive 17 minutes late, which no speed can change. Real-time prices need a broker, and chart reading is not connected to one: it only runs in Mock.
 
