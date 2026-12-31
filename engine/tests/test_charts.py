@@ -604,3 +604,42 @@ def test_the_evening_loads_and_reads_the_new_charts(past, tmp_path):
     study._not_before = 0
     asyncio.run(night())
     assert study.record.span()[1] == MONDAY
+
+
+def test_the_records_of_every_day_can_be_traced_back(client):
+    c, e, d = client
+    r = c.get("/mock/days").json()
+    assert [p["key"] for p in r["pots"]] == ["charts", "rush", "many"], "only what has records"
+    row = next(x for x in r["days"] if x["pot"] == "charts")
+    assert row["date"] == d.isoformat() and row["over"] and row["counts"] and row["night"] is None and row["date"] == r["days"][0]["date"]
+    assert row["balance"] == c.get("/charts").json()["money"] == pytest.approx(10_000 + row["all"]["net"], abs=0.02)
+    one = c.get(f"/mock/days/{d}", params={"pot": "charts"}).json()
+    assert len(one["trades"]) == row["all"]["trades"] > 0 and sum(t["net"] for t in one["trades"]) == pytest.approx(row["all"]["net"], abs=0.02)
+    assert not one["held"] and any("done for today" in s["text"] for s in one["said"]) and not any("many trades" in s["text"] for s in one["said"])
+    assert c.get(f"/mock/days/{d}", params={"pot": "no"}).status_code == 422
+    text = c.get("/mock/trades.csv").text.splitlines()
+    assert len(text) - 1 == sum(x["all"]["trades"] for x in r["days"]) and text[0].startswith("\ufeffday,decided_by,strategy,stock")
+
+    assert c.post("/charts/money", json={"money": 5_000}).json() == {"ok": True}
+    after = next(x for x in c.get("/mock/days").json()["days"] if x["pot"] == "charts" and x["date"] == d.isoformat())
+    assert not after["counts"] and after["all"] == row["all"], "what was made before stays, and is marked"
+    assert any("was set to 5,000 dollars" in s["text"] for s in c.get(f"/mock/days/{d}", params={"pot": "charts"}).json()["said"])
+
+
+def test_the_records_have_nights_and_what_is_still_held(both):
+    from yaniv.plays import records
+
+    b, tuesday = both, date(2026, 12, 15)
+    b.go(*through(MONDAY, 60), at(MONDAY, "16:05"))
+    rows = {(x["date"], x["pot"]): x for x in records.days(b.repo, b.plays, b.mock)["days"]}
+    coming = rows[tuesday.isoformat(), "many"]
+    held = records.of_day(b.repo, b.plays, b.mock, tuesday, "many")["held"]
+    assert not coming["over"] and coming["held"] == len(held) > 0 and coming["all"]["trades"] == 0 and coming["balance"] == b.mock.books["many"].money
+    assert sum(x["qty"] * x["entry_price"] for x in held) == pytest.approx(b.mock.books["many"].purse.held, abs=0.01)
+    b.go(*through(tuesday, 60), at(tuesday, "16:05"))
+    for pot, money in (("model", b.plays.money), ("many", b.mock.books["many"].money)):
+        mine = [x for x in records.days(b.repo, b.plays, b.mock)["days"] if x["pot"] == pot]
+        row = next(x for x in mine if x["date"] == tuesday.isoformat())
+        assert row["over"] and row["night"]["trades"] > 0 and row["balance"] == pytest.approx(money, abs=0.02)
+        assert money == pytest.approx(10_000 + sum(x["all"]["net"] for x in mine), abs=0.05)
+        assert {t["part"] for t in records.of_day(b.repo, b.plays, b.mock, tuesday, pot)["trades"]} >= {"night"}

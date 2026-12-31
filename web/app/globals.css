@@ -575,3 +575,14 @@ dialog > div > .row.between { flex-wrap: nowrap; align-items: flex-start; }
 .agree i { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--line-strong); }
 .agree b { position: absolute; top: -4px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%; background: var(--series); box-shadow: 0 0 0 2px var(--surface); transition: left .4s; }
 .agree-l { display: flex; justify-content: space-between; margin-top: 2px; }
+
+/* Records of every day */
+.pivot { margin-top: 14px; }
+.pivot .first { padding-left: 14px; border-left: 1px solid var(--line); }
+.pivot tfoot th, .pivot tfoot td { border-top: 1px solid var(--line-2, var(--line)); border-bottom: 0; padding: 11px 18px 2px 0; color: var(--ink); font-size: 13px; }
+.pivot tfoot td.first { padding-left: 14px; }
+.records .field.inline select { max-width: 420px; }
+.pivot tfoot tr > :last-child { padding-right: 0; }
+.pivot .inside > td { padding: 6px 0 18px 18px; background: var(--sunken); }
+.pivot .inside table { margin-top: 8px; }
+.said { display: grid; gap: 4px; margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; }

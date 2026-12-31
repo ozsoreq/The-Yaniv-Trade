@@ -124,7 +124,7 @@ def panel(parts: Parts, money: float, fund: dict[str, float] | None = None) -> d
     return {"curve": curve, "fund": kept, **{p: stats(views[p], ts, money, len(parts) == 1) for p, (_, ts) in parts.items()}, "both": stats(views["both"], trades, money), "trades": trades[-NEWEST:][::-1]}
 
 
-def _csv(rows: list[dict[str, Any]]) -> str:
+def table(rows: list[dict[str, Any]]) -> str:
     if not rows:
         return "None.\n"
     out = io.StringIO()
@@ -145,11 +145,11 @@ def log_text(title: str, facts: dict[str, Any], parts: Parts, money: float, note
     every = sorted((t for _, ts in parts.values() for t in ts), key=lambda t: t["exit_ts"])
     whole = "All of it" if len(parts) == 1 else "Both together"
     out += [f"## {whole}\n" + json.dumps({k: v for k, v in stats(views["both"], every, money).items() if k != "by"}, indent=1),
-            "### Days\n" + _csv([{k: d[k] for k in ("day", "start_equity", "end_equity", "net")} for d in views["both"]])]
+            "### Days\n" + table([{k: d[k] for k in ("day", "start_equity", "end_equity", "net")} for d in views["both"]])]
     for p, (days, trades) in parts.items():
         out += [f"## The {'chart reader' if p in STYLES else p + ' strategy'}\n" + json.dumps({k: v for k, v in stats(views[p], trades, money, len(parts) == 1).items() if k != "by"}, indent=1),
-                "### Days\n" + _csv([{k: d[k] for k in ("day", "start_equity", "end_equity", "net", "cost", "trades", "wins")} for d in days]),
-                "### Trades\n" + _csv([{"stock": t["symbol"], "side": t["side"], "shares": t["qty"], "opened": _time(t["entry_ts"]), "closed": _time(t["exit_ts"]), "open_price": t["entry_price"],
+                "### Days\n" + table([{k: d[k] for k in ("day", "start_equity", "end_equity", "net", "cost", "trades", "wins")} for d in days]),
+                "### Trades\n" + table([{"stock": t["symbol"], "side": t["side"], "shares": t["qty"], "opened": _time(t["entry_ts"]), "closed": _time(t["exit_ts"]), "open_price": t["entry_price"],
                                         "close_price": t["exit_price"], "before_costs": t["gross"], "costs": t["cost"], "after_costs": t["net"], "why": t["reason"], "closed_because": t["exit_reason"]}
                                        for t in trades])]
     if notes:

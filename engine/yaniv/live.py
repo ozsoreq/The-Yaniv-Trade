@@ -35,6 +35,7 @@ from .model import Sec
 from .modes import NAMES, Modes
 from .modes import in_words as modes_in_words
 from .pace import limits
+from .plays import records
 from .plays.chart_mock import ChartMock
 from .plays.chart_study import ChartStudy
 from .plays.nightly import READY_S, Nightly
@@ -669,6 +670,10 @@ class LiveEngine:
 
     def _plays_say(self, play: str, text: str, alert: bool) -> None:
         self._say(play, text, alert=alert)
+        try:
+            records.say(self.repo, self.now(), play, text)
+        except Exception:  # it is only a note, and must not stop a trade
+            log.exception("A note of Mock could not be kept")
 
     def _day_news_done(self, result: dict[str, Any], _runs: int) -> None:
         if said := news_in_words(result):

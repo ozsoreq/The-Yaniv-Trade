@@ -287,6 +287,11 @@ class Repo:
             q = q.where(x.day <= end)
         return [r["doc"] for r in self._rows(q)]
 
+    def trade_lines(self, modes: tuple[str, ...]) -> list[dict]:
+        """The numbers of every trade of these, without the rest of what was saved about them."""
+        x = t.trades.c
+        return self._rows(select(x.mode, x.exit_ts, x.qty, x.entry_price, x.gross, x.cost, x.net).where(x.mode.in_(modes)))
+
     def decisions(self, mode: str, day: date, limit: int = 200) -> list[dict]:
         x = t.decisions.c
         return [r["doc"] for r in self._rows(select(x.doc).where(x.mode == mode, x.day == day).order_by(desc(x.ts)).limit(limit))]

@@ -195,6 +195,25 @@ async function check(name, fn) {
     await card("Who decides").locator("text=/its own|of its own/").first().waitFor();
     for (const row of ["Chart reading, until the close, and night", "Chart reading, 5 minutes, strong breaks, and night"]) await page.waitForSelector(`td:text-is("${row}")`);
   });
+  await check("every recorded day can be traced back to its trades", async () => {
+    await open("/mock");
+    const table = card("Records of every day"), r = await get("/mock/days");
+    await table.locator("select").selectOption("many");
+    const d = r.days.find((x) => x.pot === "many" && x.date === "2026-12-16");
+    if (!d.night.trades || !d.day.trades) return false;
+    await table.locator('button:has-text("16 Dec 2026")').click();
+    await table.locator(".inside tbody tr").nth(d.all.trades - 1).waitFor();
+    await table.locator("text=What the engine said").waitFor();
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/records.png`, fullPage: true });
+    if ((await table.locator(".inside tbody tr").count()) !== d.all.trades) return false;
+    await table.locator("select").selectOption("all");
+    await table.locator('th:text-is("Model")').waitFor();
+    if (process.env.SHOTS) await table.screenshot({ path: `${process.env.SHOTS}/records-all.png` });
+    await table.locator(`button[title="See every trade of Chart reading, until the close"]`).first().click();
+    await table.locator(".inside").waitFor();
+    const lines = (await read('button:has-text("Download for Excel")')).trim().split("\n");
+    return lines.length - 1 === r.days.reduce((n, x) => n + x.all.trades, 0);
+  });
   await check("nothing of the chart hides to the side on a phone", async () => {
     await page.setViewportSize({ width: 360, height: 780 });
     await page.waitForTimeout(500);

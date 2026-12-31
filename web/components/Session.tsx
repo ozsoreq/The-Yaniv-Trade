@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { LivePerformance } from "./LivePerformance";
+import { Records } from "./Records";
 import { RunView } from "./RunView";
 import { useLive, useStatus } from "./Shell";
 import { FiveMinutes, PlaysLog, Strategies, TestLink } from "./Strategies";
@@ -35,6 +36,7 @@ export function Session({ mode }: { mode: Mode }) {
     <>
       <Head title={title} actions={<><PlaysLog /><TestLink /></>}>{about} It trades by itself; you do not have to keep this page open.</Head>
       <Strategies><FiveMinutes on={false} /></Strategies>
+      <Records />
     </>
   );
   const v = live.view;
@@ -74,6 +76,7 @@ export function Session({ mode }: { mode: Mode }) {
           <span className={`tag ${status.connections[k] ? "good" : ""}`}>{status.connections[k] ? "Connected" : "Not set up"}</span></li>)}</ul></section>
         <section className="panel"><h2>Limits that are always on</h2><ul className="check-list">{limits.map((x) => <li key={x}><Icon name="control" color="var(--ink-3)" /><span>{x}</span></li>)}</ul></section>
       </div>}
+      {both && <Records />}
     </>
   );
 }

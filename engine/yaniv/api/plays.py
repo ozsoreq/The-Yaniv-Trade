@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from ..clock import ny_today, ny_ts
 from ..live import EngineError, LiveEngine
-from ..plays import chart_replay, replay, show
+from ..plays import chart_replay, records, replay, show
 from ..plays.account import summary
 from ..plays.charts import STYLES
 from ..plays.runner import MONEY
@@ -90,6 +90,7 @@ def add_plays(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
     def set_money(body: MoneyIn, who: Any = me) -> dict:
         with engine.changing:
             engine._on_loop(lambda: engine.plays.set_money(body.money))
+            engine._plays_say("day", f"The money of the model was set to {body.money:,.0f} dollars. It starts again from there.", False)
             repo.audit(who, "pretend money of both strategies set", {"money": body.money})
         return {"ok": True}
 
@@ -160,6 +161,7 @@ def add_charts(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
     def set_money(body: MoneyIn, style: Style = "charts", who: Any = me) -> dict:
         with engine.changing:
             engine._on_loop(lambda: charts.set_money(style, body.money))
+            engine._plays_say(style, f"The money of chart reading was set to {body.money:,.0f} dollars. It starts again from there.", False)
             repo.audit(who, "pretend money of the chart reader set", {"money": body.money, "style": style})
         return {"ok": True}
 
@@ -194,6 +196,20 @@ def add_charts(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
     def test_log(start: date, end: date, money: Money = MONEY, doubled: bool = False, style: Style = "charts", _: Any = me) -> Response:
         facts = {"from": start, "to": end, "money": money, "costs": "doubled" if doubled else "normal", "note": "Every minute was decided with only the minutes before it. The rules were chosen on 2016 to 2022."}
         return _file(show.log_text("Test log of the chart reader", facts, again(style, start, end, money, doubled), money, [], about=show.CHARTS[style]), f"test-charts-{start}-{end}.txt")
+
+
+def add_records(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
+    @api.get("/mock/days")
+    def days(_: Any = me) -> dict:
+        return records.days(repo, engine.plays, engine.charts)
+
+    @api.get("/mock/days/{day}")
+    def one(day: date, pot: Literal["model", "older"] | Style = "model", _: Any = me) -> dict:
+        return records.of_day(repo, engine.plays, engine.charts, day, pot)
+
+    @api.get("/mock/trades.csv")
+    def trades(_: Any = me) -> Response:
+        return Response("\ufeff" + records.as_table(repo), media_type="text/csv; charset=utf-8", headers={"content-disposition": 'attachment; filename="mock-trades.csv"'})
 
 
 def _midnight(d: date) -> int:

@@ -257,7 +257,7 @@ class Plays(Loop):
         if self.killed():
             if now >= s.close_ts + SETTLED_S:
                 await p.keep(turn, {**p.state, "picked": None, "last": evening.isoformat()}, [], None)
-                self.tell("night", f"{p.name} bought nothing, because the kill switch is on.", False)
+                self.tell(p.mode, f"{p.name} bought nothing, because the kill switch is on.", False)
             return
         if not picked or picked["day"] != evening.isoformat():
             picked = next((x for x in (self._ranked, *(q.state["picked"] for q in self.purses)) if x and x["day"] == evening.isoformat()), None)
@@ -265,7 +265,7 @@ class Plays(Loop):
                 if not self.ready:
                     return
                 self._ranked = picked = await self._pick(evening, s)
-                self.tell("night", f"The night strategy ranked {picked['ranked']} stocks and will buy the {picked['stocks']} best at the close.", False)
+                self.tell("picks", f"The night strategy ranked {picked['ranked']} stocks and will buy the {picked['stocks']} best at the close.", False)
             await p.keep(turn, {**p.state, "picked": picked}, [], None)
         if now >= s.close_ts + SETTLED_S and p.over(evening, now):
             await self._buy(p, turn, picked, evening, s)
@@ -344,7 +344,7 @@ class Plays(Loop):
         await p.keep(turn, state, [], None)
         why = " and ".join(text for k, text in (("weak", "the market is below its average of 200 days"), ("wild", "the market swings more than usual")) if picked.get(k))
         less = f" It used {picked['share']:.0%} of the money, because {why}." if why else ""
-        self.tell("night", f"{p.name} bought {len(stocks)} stocks at the close for {sum(x['qty'] * x['price'] for x in stocks):,.0f} dollars.{less}", False)
+        self.tell(p.mode, f"{p.name} bought {len(stocks)} stocks at the close for {sum(x['qty'] * x['price'] for x in stocks):,.0f} dollars.{less}", False)
 
     async def _sell(self, p: Purse, held: dict[str, Any], morning: date, now: float) -> None:
         """At the official opening price, which is the price of the opening auction."""
@@ -371,7 +371,7 @@ class Plays(Loop):
         state = {**p.state, "holding": None, "made": round(p.state["made"] + line["net"], 2), "sold": {"day": b, "net": line["net"]}}
         await p.keep(turn, state, trades, line)
         p.late = 0.0
-        self.tell("night", f"{p.name} sold {len(trades)} stocks at the open: {line['net']:+,.2f} dollars after costs, {line['wins']} of them won.", p is self.purse)
+        self.tell(p.mode, f"{p.name} sold {len(trades)} stocks at the open: {line['net']:+,.2f} dollars after costs, {line['wins']} of them won.", p is self.purse)
 
     # -- day -----------------------------------------------------------------------------------------------------------
 
