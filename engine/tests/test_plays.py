@@ -19,7 +19,8 @@ from yaniv.costs import FeeTable
 from yaniv.plays import features, ideas, lab, nightly, ranker, replay, runner, show, tonight, trend
 from yaniv.plays.account import shares
 from yaniv.plays.calm import DAYS, calm
-from yaniv.plays.minutes import KEPT, MARKETS, Inside, Minutes, day_values
+from yaniv.plays.charts import CHEAP
+from yaniv.plays.minutes import KEPT, LOSS, MARKETS, Inside, Minutes, day_values
 from yaniv.plays.night import Past
 from yaniv.plays.prices import Prices
 from yaniv.store import db
@@ -524,6 +525,10 @@ def test_money_can_be_changed_and_starts_a_new_count(folder, repo):
     assert b.plays.money == 5_000 and b.plays.night["picked"] is None and repo.get("play:night")["picked"] is None, "what was under way no longer counts"
 
 
+def test_every_market_has_a_measured_cost():
+    assert set(LOSS) == set(MARKETS) and set(CHEAP) == {m for m in MARKETS if LOSS[m] < 2}
+
+
 def test_whole_shares_for_the_same_money_in_each():
     assert shares([100.0, 50.0, 300.0], 900) == [3, 6, 1]
     n = shares([333.0, 7.0, 95.0], 1000)
@@ -567,11 +572,39 @@ def test_a_replay_adds_up_and_knows_its_limits(folder):
     assert "## The night strategy" in text and text.count("\n") > len(parts["night"][1])
 
 
+def test_one_day_has_the_night_that_ended_on_it(folder):
+    """The stocks were bought on the evening before, which is not one of the days that were asked for."""
+    fees = FeeTable().table
+    d = date(2025, 3, 4)
+    one = replay.run(folder, d, d, 10_000, fees)
+    assert [x["day"] for x in one["night"][0]] == [d] and len(one["night"][1]) > 5
+    assert {t["entry_ts"] for t in one["night"][1]} == {session(date(2025, 3, 3)).close_ts}
+    assert [x["day"] for x in one["day"][0]] == [d]
+    two = replay.run(folder, date(2025, 3, 3), d, 10_000, fees)["night"]
+    assert [x["day"] for x in two[0]] == [date(2025, 3, 3), d]
+
+
+def test_a_trade_of_the_day_strategy_gets_a_quarter_or_what_is_free():
+    move = lambda side, enter, leave, price, end, open_=False: trend.Move(0, side, enter, leave, price, end, open_)  # noqa: E731
+    fees, order = FeeTable(), ["A", "B", "C", "D", "E", "F"]
+    five = [(m, move(1, 5, 60, 100.0, 101.0)) for m in "EDCBA"]
+    got = replay.of_day(five, order, MONDAY, 10_000, fees)
+    assert [(t["symbol"], t["qty"]) for _, t in got] == [("A", 25), ("B", 25), ("C", 25), ("D", 25)], "nothing is free for the fifth"
+    lost = [*five, ("F", move(1, 60, 70, 100.0, 100.0))]
+    lost[-2] = "A", move(1, 5, 60, 100.0, 50.0)
+    got = replay.of_day(lost, order, MONDAY, 10_000, fees)
+    assert got[-1][1]["symbol"] == "F" and got[-1][1]["qty"] == 25, "what was closed at that mark is free again"
+    held = [("A", move(1, 5, 9, 30.0, 31.0, True)), ("B", move(-1, 9, 9, 7_000.0, 7_000.0, True)), ("C", move(1, 9, 9, 20.0, 20.0, True))]
+    got = replay.of_day(held, order, MONDAY, 10_000, fees)
+    assert [(t["symbol"], t["qty"]) for _, t in got] == [("A", 83), ("C", 125)], "an open trade keeps its money, and a share that is too dear is left out"
+    assert [t["qty"] for _, t in replay.of_day(five, order, MONDAY, 10_000, fees, 8)] == [12] * 5
+
+
 def test_a_replay_agrees_with_what_the_learning_measured(folder):
     """The returns that decide about recipes, and the trades with whole shares and real fees, tell the same story."""
     recipe, r = replay.night_records(folder)
     days, _ = replay.run(folder, date(2024, 1, 2), date(2024, 12, 31), 1_000_000, FeeTable().table, plays=("night",))["night"]
-    ok = (r["days"] >= np.datetime64("2024-01-02")) & (r["days"] < np.datetime64("2024-12-31"))
+    ok = (r["days"] >= np.datetime64("2023-12-29")) & (r["days"] < np.datetime64("2024-12-31"))  # the first is sold on January 2
     want = np.nancumsum(np.log1p(r["returns"][ok] * replay.shares_of_money(folder, r)[ok]))[-1]
     assert np.log(days[-1]["end_equity"] / 1_000_000) == pytest.approx(want, abs=0.02)
     assert next_trading_day(r["days"][ok][0].item()) == days[0]["day"]

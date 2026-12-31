@@ -21,7 +21,7 @@ The chart reader follows the turning points of 27 charts minute by minute, and t
 {} No model is involved."""
 CHARTS = {
     "charts": _CHARTS.format("It trades only while nearly all charts point the same way, and closes everything ten minutes before the market does."),
-    "rush": _CHARTS.format("Here it trades only breaks with at least four times the usual volume, and closes every trade after five minutes."),
+    "rush": _CHARTS.format("Here it trades only breaks with at least four times the usual volume, in the 19 charts that cost least to trade, and closes every trade after five minutes."),
     "many": _CHARTS.format("Here it trades every break of QQQ and SPY, up to 50 a day, and closes every trade after five minutes."),
 }
 ABOUT = """Everything below was made with pretend money. Times are New York time.

@@ -72,7 +72,7 @@ function Breaks({ c }: { c: ChartsNow }) {
     <section className="panel play" aria-label="Trades of today">
       <div className="panel-head"><h2>Trades of today</h2><span className={`tag ${c.open.length ? "good" : ""}`}>{state}</span></div>
       <div><b className="play-money">{num((c.finished ?? 0) + c.open.length)}</b><br /><span className="small muted">{c.open.length ? `${num(c.finished ?? 0)} of them are over` : "All of them are over"}</span></div>
-      <p>It trades {c.trades?.length ? c.trades.join(" and ") : `all ${c.markets.length} charts`}, from {c.first} minutes after the open, when a price breaks through support, resistance or a shape{c.rush ? ` in a minute with at least ${c.rush} times the usual volume` : ""}. It leaves after {c.hold} minutes, or at once when the price goes back through the level.</p>
+      <p>It trades {c.trades?.length ? (c.trades.length > 3 ? `the ${c.trades.length} charts that cost least to trade` : c.trades.join(" and ")) : `all ${c.markets.length} charts`}, from {c.first} minutes after the open, when a price breaks through support, resistance or a shape{c.rush ? ` in a minute with at least ${c.rush} times the usual volume` : ""}. It leaves after {c.hold} minutes, or at once when the price goes back through the level.</p>
     </section>
   );
 }

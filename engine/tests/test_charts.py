@@ -154,11 +154,12 @@ def test_five_minute_trades_last_five_minutes():
     done = Room(("QQQ", "SPY", "NVDA"), "many").day(dict.fromkeys(("QQQ", "SPY", "NVDA"), up))
     assert done and {t.market for t in done} == {"QQQ", "SPY"}, "only the two that cost least"
     assert all(t.leave - t.enter == 5 and t.why == "time" for t in done if t.why != "wrong")
-    assert not Room(style="rush").day(dict.fromkeys("ABC", up)), "no minute with much volume"
+    assert not Room(("QQQ", "SPY", "NVDA"), "rush").day(dict.fromkeys(("QQQ", "SPY", "NVDA"), up)), "no minute with much volume"
     level = next(t for t in done if t.market == "QQQ")
     loud = [(*x[:4], 1000.0 if i == level.enter - 1 else x[4], x[5]) for i, x in enumerate(up)]
-    first = Room(style="rush").day({"A": loud, "B": up, "C": up})
-    assert [(t.market, t.enter) for t in first] == [("A", level.enter)]
+    names = ("COIN", "NVDA", "SPY")
+    first = Room(names, "rush").day({"COIN": loud, "NVDA": loud, "SPY": up})
+    assert [(t.market, t.enter) for t in first] == [("NVDA", level.enter)], "COIN costs too much for five minutes"
 
 
 def test_no_more_than_fifty_trades_a_day():

@@ -38,7 +38,7 @@ from . import tonight, trend
 from .account import NIGHT_LOSS, finished, shares, summary
 from .minutes import BAR_MIN, KEPT, as_minutes, day_values, iso, split
 from .prices import Prices, tie
-from .replay import day_rules, of_move
+from .replay import PARTS, day_rules, of_day
 from .version import CODE
 
 log = logging.getLogger(__name__)
@@ -332,7 +332,7 @@ class Plays(Loop):
             known = await asyncio.to_thread(day_rules, self.folder)
             if not known or not (chosen := known["chosen"].get(str(today.year))):
                 return  # nothing was learned yet
-            state |= {"day": today.isoformat(), "done": [], "stop": None, "start": round(self.money - self.late, 2), "before": state["made"], "since": state["since"] or today.isoformat(), "rules": known["rules"], "markets": chosen}
+            state |= {"day": today.isoformat(), "done": [], "stop": None, "start": round(self.money - self.late, 2), "before": state["made"], "since": state["since"] or today.isoformat(), "rules": known["rules"], "markets": chosen, "parts": PARTS}
         stopping = self.killed() and state["stop"] is None and now < s.close_ts
         if not over and time.monotonic() - self._read_at < FRESH_S and not stopping:
             return
@@ -361,7 +361,7 @@ class Plays(Loop):
         past = await self._before(today, markets, rules["days"] + 6)
         # A minute counts once it is over
         got = await self.alpaca.bars(markets, "1Min", iso(s.open_ts), iso(min(now, s.close_ts) // 60 * 60 - 1))
-        trades, still, seen = [], [], {}
+        moves, seen = [], {}
         for m in markets:
             days = [*past[m], day_values(got[m], s.open_ts, over, 1)]
             x = as_minutes(np.array([d["open"] for d in days]), np.array([d["close"] for d in days]), *(np.stack([d[k] for d in days]) for k in KEPT))
@@ -371,15 +371,15 @@ class Plays(Loop):
                 k = int(here[-1])
                 seen[m] = {"price": float(x.price[-1, k]), "up": _known(up[-1, k]), "down": _known(down[-1, k]), "open": _known(x.open[-1])}
             for move in trend.moves(x, rules, state["stop"] if state["stop"] is not None else trend.MARKS):
-                if move.day != len(days) - 1:
-                    continue
-                t = of_move(m, move, today, state["start"] / len(markets), fees)
-                if t is None:
-                    continue
-                if move.open:
-                    still.append({k: t[k] for k in ("symbol", "side", "qty", "entry_ts", "entry_price")} | {"price": move.exit, "pnl": t["net"]})
-                else:
-                    trades.append(t)
+                if move.day == len(days) - 1:
+                    moves.append((m, move))
+        trades, still = [], []
+        # A day that an older version began goes on with its smaller parts
+        for move, t in of_day(moves, list(markets), today, state["start"], fees, state.get("parts", len(markets))):
+            if move.open:
+                still.append({k: t[k] for k in ("symbol", "side", "qty", "entry_ts", "entry_price")} | {"price": move.exit, "pnl": t["net"]})
+            else:
+                trades.append(t)
         return sorted(trades, key=lambda t: t["exit_ts"]), still, seen
 
     async def _before(self, today: date, markets: tuple[str, ...], n: int) -> dict[str, list[dict[str, Any]]]:

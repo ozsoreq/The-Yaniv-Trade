@@ -55,12 +55,15 @@ class Style:
     most: int = MINUTES  # trades a day
 
 
+# The markets in which an order loses less than 0.02% of its price. A gain of five minutes does not pay for more
+CHEAP = ("SPY", "QQQ", "IWM", "SMH", "XLK", "ARKK", "XBI", "NVDA", "TSLA", "AMD", "AAPL", "AMZN", "MSFT", "GOOGL", "MU", "JPM", "C", "WMT", "XOM")
+
 # Each has pretend money of its own. The first holds until the end of the day. The other two hold for five minutes: one
-# waits for a break with a rush of volume, about 3 a day. The other trades every break of the two funds that cost least
+# waits for a break with a rush of volume, about 2 a day. The other trades every break of the two funds that cost least
 # to trade, about 30 a day
 STYLES = {
     "charts": Style(60, 330, 30, agree=0.8),
-    "rush": Style(6, 374, 30, rush=4.0, hold=5),
+    "rush": Style(6, 374, 30, rush=4.0, hold=5, markets=CHEAP),
     "many": Style(6, 374, 5, hold=5, markets=("QQQ", "SPY"), most=50),
 }
 

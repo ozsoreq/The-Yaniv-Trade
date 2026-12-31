@@ -6,8 +6,8 @@ import { Info, Seg } from "./ui";
 
 const HOW: Record<Style, { text: string; about: string }> = {
   charts: { text: "Until the close", about: "It trades a break only while nearly all 27 charts point the same way, and holds it until the close. One or two trades a day on average, and none on many days. From 2019 to 2026 this made about 5% a year after costs." },
-  rush: { text: "Five minutes, strong breaks", about: "It trades only breaks with at least four times the usual volume, in all 27 charts, and closes each after five minutes. About three trades a day. From 2019 to 2026 this lost about 1% a year after costs." },
-  many: { text: "Five minutes, many trades", about: "It trades every break of QQQ and SPY, the two that cost least to trade, and closes each after five minutes. About 30 trades a day, at most 50. From 2019 to 2026 this lost about 22% a year: the trades themselves came out even, and what was lost are the costs." },
+  rush: { text: "Five minutes, strong breaks", about: "It trades only breaks with at least four times the usual volume, in the 19 charts that cost least to trade, and closes each after five minutes. About two trades a day. From 2019 to 2026 this came out even after costs." },
+  many: { text: "Five minutes, many trades", about: "It trades every break of QQQ and SPY, the two that cost least to trade, and closes each after five minutes. About 30 trades a day, at most 50. From 2019 to 2026 this lost about 13% a year: the trades themselves came out even, and what was lost are the costs." },
 };
 
 /** The model or chart reading, and for chart reading how long it holds a trade. */

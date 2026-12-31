@@ -17,6 +17,10 @@ from . import trend
 
 FUNDS = ("QQQ", "SPY", "SMH", "XLK", "IWM", "ARKK", "XBI")
 MARKETS = (*FUNDS, *SYMBOLS)
+# What an order loses against the middle of the prices to buy and to sell, in hundredths of a percent. Measured on 52 random
+# moments of each market in 2023 to 2026, plus a quarter, because the gap was that much wider when a trade began or ended
+LOSS = {"SPY": 0.2, "QQQ": 0.25, "IWM": 0.3, "XLK": 0.45, "AAPL": 0.55, "GOOGL": 0.65, "AMZN": 0.75, "MSFT": 0.9, "WMT": 0.9, "XOM": 1.0, "SMH": 1.0, "NVDA": 1.05, "XBI": 1.05, "C": 1.25,
+        "ARKK": 1.25, "AMD": 1.25, "TSLA": 1.3, "JPM": 1.55, "MU": 1.85, "META": 2.1, "ORCL": 2.25, "PLTR": 2.4, "AVGO": 3.05, "HOOD": 3.45, "NFLX": 3.75, "LLY": 5.4, "COIN": 6.2}
 FIRST = date(2016, 1, 4)
 JUDGED = 2019  # the first year that is judged. What it trades is chosen from the years before
 SPLIT = 0.3  # a night that moves a price this much is a split
@@ -212,5 +216,5 @@ class Inside:
 
 
 def loss(market: str) -> float:
-    """What an order inside the day loses against the price it is measured by: half the gap between the prices to buy and to sell, and a little more."""
-    return 0.5e-4 if market in FUNDS[:2] else 1e-4 if market in FUNDS[2:4] else 1.5e-4
+    """What an order inside the day loses against the price it is measured by, as a share of it."""
+    return LOSS.get(market, 1.5) * 1e-4

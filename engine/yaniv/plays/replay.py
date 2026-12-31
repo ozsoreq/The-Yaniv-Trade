@@ -16,7 +16,7 @@ from typing import Any
 
 import numpy as np
 
-from ..clock import next_trading_day, session
+from ..clock import next_trading_day, previous_trading_day, session
 from ..costs import FeeTable
 from . import trend
 from .account import NIGHT_LOSS, finished, shares, summary
@@ -24,6 +24,8 @@ from .calm import calm
 from .lab import key
 from .minutes import loss
 from .night import read
+
+PARTS = 4  # of the money, one for each trade of the day strategy
 
 
 def day_rules(folder: Path) -> dict[str, Any] | None:
@@ -56,7 +58,8 @@ def _fund(folder: Path, of: Callable[[np.ndarray], np.ndarray]) -> tuple[np.ndar
 
 
 def _nights(folder: Path, start: date, end: date) -> dict[date, tuple[date, float, list[tuple[str, float, float]]]]:
-    """For each evening: the next morning, the share of the money that is used, and the picks with their price and what they made."""
+    """For each evening whose stocks are sold on one of these days: the next morning, the share of the money that is used,
+    and the picks with their price and what they made. The first one is the evening before `start`."""
     found = night_records(folder)
     if not found:
         return {}
@@ -64,7 +67,7 @@ def _nights(folder: Path, start: date, end: date) -> dict[date, tuple[date, floa
     share = shares_of_money(folder, r)
     price, made, names = (r[k].tolist() for k in ("price", "made", "names"))  # one number at a time is slow to take from an array
     out = {}
-    for i in np.flatnonzero((r["days"] >= np.datetime64(start)) & (r["days"] <= np.datetime64(end))).tolist():
+    for i in np.flatnonzero((r["days"] >= np.datetime64(previous_trading_day(start))) & (r["days"] < np.datetime64(end))).tolist():
         evening = r["days"][i].astype("datetime64[D]").item()
         morning = next_trading_day(evening)
         use = np.flatnonzero(np.isfinite(r["price"][i]))[:recipe["stocks"]]
@@ -73,15 +76,15 @@ def _nights(folder: Path, start: date, end: date) -> dict[date, tuple[date, floa
     return out
 
 
-def _moves(folder: Path, start: date, end: date) -> dict[date, tuple[int, list[tuple[str, trend.Move]]]]:
-    """For each day: among how many markets the money is divided, and the trades."""
+def _moves(folder: Path, start: date, end: date) -> dict[date, tuple[list[str], list[tuple[str, trend.Move]]]]:
+    """For each day: the markets that are traded, the best one first, and the moves."""
     rules = day_rules(folder)
     if not rules:
         return {}
     with np.load(folder / "day.npz") as z:
         r = {k: z[k] for k in z.files}
-    out: dict[date, tuple[int, list[tuple[str, trend.Move]]]] = {
-        d: (len(rules["chosen"][str(d.year)]), []) for d in r["days"][(r["days"] >= np.datetime64(start)) & (r["days"] <= np.datetime64(end))].tolist()}
+    out: dict[date, tuple[list[str], list[tuple[str, trend.Move]]]] = {
+        d: (rules["chosen"][str(d.year)], []) for d in r["days"][(r["days"] >= np.datetime64(start)) & (r["days"] <= np.datetime64(end))].tolist()}
     for i in np.flatnonzero((r["day"] >= np.datetime64(start)) & (r["day"] <= np.datetime64(end))).tolist():
         move = trend.Move(0, *(int(r[k][i]) for k in ("side", "enter", "leave")), float(r["entry"][i]), float(r["exit"][i]), False)
         out[r["day"][i].item()][1].append((str(r["market"][i]), move))
@@ -94,11 +97,19 @@ def _night(evening: date, morning: date, picks: list[tuple[str, float, float]], 
             for (name, p, made), n in zip(picks, shares([p for _, p, _ in picks], money), strict=True) if n and math.isfinite(made)]
 
 
-def of_move(market: str, x: trend.Move, d: date, money: float, fees: FeeTable) -> dict[str, Any] | None:
-    """One move of the day strategy as a trade for this much money."""
-    n = int(money // x.entry)
-    if not n:
-        return None
+def of_day(moves: list[tuple[str, trend.Move]], order: list[str], d: date, money: float, fees: FeeTable, parts: int = PARTS) -> list[tuple[trend.Move, dict[str, Any]]]:
+    """The moves of a day as trades. Each gets one of `parts` equal parts of the money, or what is free at that moment when
+    that is less. Of moves that begin together, the market in which the rules worked best comes first."""
+    out: list[tuple[trend.Move, dict[str, Any]]] = []
+    for market, x in sorted(moves, key=lambda m: (m[1].enter, order.index(m[0]))):
+        free = money + sum(t["net"] if not o.open and o.leave <= x.enter else -t["qty"] * t["entry_price"] for o, t in out)
+        if (n := int(min(money / parts, free) // x.entry)) > 0:
+            out.append((x, of_move(market, x, d, n, fees)))
+    return out
+
+
+def of_move(market: str, x: trend.Move, d: date, n: int, fees: FeeTable) -> dict[str, Any]:
+    """One move of the day strategy as a trade of `n` shares."""
     t = session(d).open_ts
     last = x.leave >= trend.LAST
     word = "rise" if x.side > 0 else "fall"
@@ -126,8 +137,8 @@ def run(folder: Path, start: date, end: date, money: float, table: dict[str, Any
             book("night", d, held)
             held = None
         if d in moves:
-            n, todays = moves[d]
-            book("day", d, sorted((t for m, x in todays if (t := of_move(m, x, d, money / n, fees))), key=lambda t: t["entry_ts"]))
+            order, todays = moves[d]
+            book("day", d, [t for _, t in of_day(todays, order, d, money, fees)])
         if d in nights:
             morning, share, picks = nights[d]
             held = _night(d, morning, picks, money * share, fees)
