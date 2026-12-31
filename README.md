@@ -5,6 +5,7 @@ An automated trader for US stocks, built from the "Micro-trading system" design 
 It trades in two ways:
 
 - **The day and the night strategy**, the main part of Mock. They hold from half an hour to one night, learned from ten years of prices, and try to improve themselves every evening.
+- **Chart reading**, another way of deciding, without a model. It reads turning points, support, resistance and shapes in 27 charts live. On the Mock and the Test screen you choose which of the two you look at.
 - **The five-minute trades** of the design document, in twenty large stocks, decided once a second. They lost money in Test and in Mock even before costs, so in Mock they are off unless you turn them on.
 
 > **Neither has been shown to make money with real orders.** Good past years are no promise. The prices made by `yaniv demo` are invented, and any profit on them means nothing.
@@ -65,6 +66,32 @@ The first time takes longer: about half an hour or more to load ten years of pri
 **Test** replays both, with one pot of money, on any days since 2019 in some seconds. **Coach** shows what was learned, tried and changed. A restart loses nothing: the engine catches up with the prices of the right moment. The kill switch keeps both out of the market.
 
 They never trade real money. They run only while Mock uses Alpaca's late prices, not with a tastytrade account.
+
+## Chart reading
+
+The second way of deciding in Mock and in a test (`engine/yaniv/plays/chart*.py`). It uses no model. Both trade every day, each with $10,000 of its own, so the switch “Who decides” can be moved at any time and the same day can be compared.
+
+**What it reads** (`charts.py`), in 27 charts, once for every minute:
+
+- **Turning points:** highs and lows after which the price went back by 0.4 of what it usually moves in a day.
+- **The balance point:** the average price that was paid today.
+- **Support and resistance:** older turning points, yesterday's high and low, and the range of the first half hour.
+- **Shapes:** double tops and bottoms, head and shoulders, triangles.
+
+**When it trades.** A price breaks through one of these, and at least 80% more of the charts point that way than the other way. A chart points up while it is above its balance point and yesterday's close. It starts an hour after the open, holds at most four trades with a quarter of the money each, and leaves when the price goes back through the level, when the charts turn, or at 15:50 New York time.
+
+**What was found.** On 2016 to 2026, breaks without the condition that the charts agree lost 34% and 27% a year in the two halves below, after costs. Bounces from support and patterns of daily charts were worth nothing either. With the condition:
+
+| After costs | A year | Largest fall | Trades a day |
+| --- | --- | --- | --- |
+| 2016 to 2022, on which the rules were chosen | 7.4% | 16.5% | 1.8 |
+| 2023 to 2026, looked at only afterwards | 3.9% | 9.3% | 1.3 |
+
+This is a small edge, about that of the day strategy alone and far below the model as a whole. It is also a fragile one: when only 75% must agree, the second row becomes a loss of 0.9% a year. On six of ten days it makes no trade, and on most others four to six.
+
+**Speed.** What matters is worked out ahead, when a chart turns, so a new minute only has to be compared with it. A decision over all 27 charts takes about 0.04 milliseconds, and the Mock screen shows the time that was measured today. The free prices arrive 17 minutes late, which no speed can change. Real-time prices need a broker, and chart reading is not connected to one: it only runs in Mock.
+
+**Past days.** The first evening after an update, or right after the start, the engine loads every minute of the 27 charts since the end of 2018 once (about 25 minutes, 300 MB) and reads them. After that a test takes seconds. Mock does not wait for it.
 
 ## From here to real money
 
@@ -196,7 +223,7 @@ cd engine && .venv/bin/pytest && .venv/bin/ruff check .
 
 Set `TEST_DATABASE_URL` to run the database tests on Postgres. That test **erases** the database it is given.
 
-`web/tests/e2e.cjs` and `web/tests/sign-in.cjs` check the screens in a browser. `web/tests/plays.cjs` does the same for the day and the night strategy, with `engine/tests/plays_server.py`: an engine on a made-up market whose clock can be moved. They need Playwright, which is not installed with the app; the first lines of each file say how to start them.
+`web/tests/e2e.cjs` and `web/tests/sign-in.cjs` check the screens in a browser. `web/tests/plays.cjs` does the same for the two strategies and chart reading, with `engine/tests/plays_server.py`: an engine on a made-up market whose clock can be moved. They need Playwright, which is not installed with the app; the first lines of each file say how to start them.
 
 ## Not proven yet
 

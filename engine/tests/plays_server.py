@@ -11,11 +11,11 @@ import shutil
 import sys
 import tempfile
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import uvicorn
-from plays_market import LEARNED, ready, small
+from plays_market import LEARNED, read_charts, ready, small
 
 from yaniv.api.app import create_app
 from yaniv.clock import NY
@@ -28,6 +28,7 @@ def main() -> None:
     root = Path(tempfile.mkdtemp())
     m = small()
     shutil.copytree(ready(m, LEARNED), root / "plays")
+    read_charts(m, root / "charts", date(2026, 9, 1), LEARNED)
     clock = [0.0, 0.0]  # a moment, and when it was set
 
     def to(day: str, hour: str) -> None:
@@ -38,7 +39,9 @@ def main() -> None:
     app = create_app(cfg, now=lambda: clock[0] + time.time() - clock[1])
     e = app.state.engine
     e.plays.alpaca = m.alpaca(e.now)
-    e.nightly.alpaca = None  # it learned before
+    e.nightly.alpaca = e.chart_study.alpaca = None  # they learned before
+    e.charts.alpaca = e.charts.bars.alpaca = m.alpaca(e.now)
+    e.charts.bars.markets = m.markets
     app.state.repo.set("jobs_after_close", "2999-01-01")
 
     @app.get("/_to")

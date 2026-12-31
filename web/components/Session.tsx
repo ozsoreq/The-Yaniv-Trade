@@ -33,7 +33,7 @@ export function Session({ mode }: { mode: Mode }) {
   const both = mode === "paper" && status.five_minutes !== undefined && late > 0;
   if (both && !status.five_minutes) return (
     <>
-      <Head title={title} actions={<><PlaysLog /><TestLink /></>}>{about} Two strategies run by themselves; you do not have to keep this page open.</Head>
+      <Head title={title} actions={<><PlaysLog /><TestLink /></>}>{about} It trades by itself; you do not have to keep this page open.</Head>
       <Strategies><FiveMinutes on={false} /></Strategies>
     </>
   );

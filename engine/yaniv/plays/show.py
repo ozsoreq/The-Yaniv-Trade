@@ -16,6 +16,9 @@ GROUPS = 12  # best and worst stocks that are listed
 YEAR = 252  # trading days
 Parts = dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]]  # the days and the finished trades of each strategy
 LONG = 200  # days from which a result is also said for a year
+CHARTS = """Everything below was made with pretend money. Times are New York time.
+The chart reader follows the turning points of 27 charts minute by minute. It trades when a price breaks through support, resistance or a known shape,
+but only while nearly all charts point the same way. It closes everything ten minutes before the market does. No model is involved."""
 ABOUT = """Everything below was made with pretend money. Times are New York time.
 The night strategy buys the stocks that its model likes best at the closing price and sells them at the next opening price.
 The day strategy follows unusually strong moves of a few funds and stocks and closes everything ten minutes before the market does.
@@ -87,7 +90,7 @@ def stats(days: list[dict[str, Any]], trades: list[dict[str, Any]], money: float
         "best": best and {"symbol": best["symbol"], "net": best["net"]}, "worst": worst and {"symbol": worst["symbol"], "net": worst["net"]},
         "drop": round(drop, 2), "drop_pct": round(share * 100, 2), "years": {y: round(b / a * 100, 1) for y, (a, b) in years.items()},
         "by": {"stock": stock if len(stock) <= 2 * GROUPS else stock[:GROUPS] + stock[-GROUPS:], "side": _by(trades, lambda t: t["side"]), "exit": _by(trades, lambda t: t["exit_reason"]),
-               "strategy": _by(trades, lambda t: t["setup"])},
+               "strategy": _by(trades, lambda t: t["setup"]), "reason": _by([t for t in trades if t["setup"] == "charts"], lambda t: t["reason"])},
     }
 
 
@@ -112,7 +115,7 @@ def panel(parts: Parts, money: float, fund: dict[str, float] | None = None) -> d
         top = max(top, v)
         fall = max(fall, 1 - v / top)
     kept = {"net_pct": round((held[-1] / held[0] - 1) * 100, 2), "year_pct": _a_year(held[-1] / held[0], len(held)), "drop_pct": round(fall * 100, 2)} if held else None
-    return {"curve": curve, "fund": kept, **{p: stats(views[p], ts, money, False) for p, (_, ts) in parts.items()}, "both": stats(views["both"], trades, money), "trades": trades[-NEWEST:][::-1]}
+    return {"curve": curve, "fund": kept, **{p: stats(views[p], ts, money, len(parts) == 1) for p, (_, ts) in parts.items()}, "both": stats(views["both"], trades, money), "trades": trades[-NEWEST:][::-1]}
 
 
 def _csv(rows: list[dict[str, Any]]) -> str:
@@ -129,15 +132,16 @@ def _time(ts: float) -> str:
     return f"{ny_datetime(ts):%Y-%m-%d %H:%M}"
 
 
-def log_text(title: str, facts: dict[str, Any], parts: Parts, money: float, notes: list[dict[str, Any]], learning: dict[str, Any] | None) -> str:
+def log_text(title: str, facts: dict[str, Any], parts: Parts, money: float, notes: list[dict[str, Any]], learning: dict[str, Any] | None = None, about: str = ABOUT) -> str:
     """Everything in one file that a person or an assistant can read to find out what to improve."""
-    out = [f"# {title}", ABOUT, json.dumps(facts, indent=1, default=str)]
+    out = [f"# {title}", about, json.dumps(facts, indent=1, default=str)]
     views = shared(parts, money)
     every = sorted((t for _, ts in parts.values() for t in ts), key=lambda t: t["exit_ts"])
-    out += ["## Both together\n" + json.dumps({k: v for k, v in stats(views["both"], every, money).items() if k != "by"}, indent=1),
+    whole = "All of it" if len(parts) == 1 else "Both together"
+    out += [f"## {whole}\n" + json.dumps({k: v for k, v in stats(views["both"], every, money).items() if k != "by"}, indent=1),
             "### Days\n" + _csv([{k: d[k] for k in ("day", "start_equity", "end_equity", "net")} for d in views["both"]])]
     for p, (days, trades) in parts.items():
-        out += [f"## The {p} strategy\n" + json.dumps({k: v for k, v in stats(views[p], trades, money, False).items() if k != "by"}, indent=1),
+        out += [f"## The {'chart reader' if p == 'charts' else p + ' strategy'}\n" + json.dumps({k: v for k, v in stats(views[p], trades, money, len(parts) == 1).items() if k != "by"}, indent=1),
                 "### Days\n" + _csv([{k: d[k] for k in ("day", "start_equity", "end_equity", "net", "cost", "trades", "wins")} for d in days]),
                 "### Trades\n" + _csv([{"stock": t["symbol"], "side": t["side"], "shares": t["qty"], "opened": _time(t["entry_ts"]), "closed": _time(t["exit_ts"]), "open_price": t["entry_price"],
                                         "close_price": t["exit_price"], "before_costs": t["gross"], "costs": t["cost"], "after_costs": t["net"], "why": t["reason"], "closed_because": t["exit_reason"]}

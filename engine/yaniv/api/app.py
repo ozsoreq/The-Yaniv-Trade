@@ -34,7 +34,7 @@ from ..universe import SETUP_LABELS, STOCKS, SYMBOLS
 from .auth import Auth
 from .hub import Hub
 from .limit import BodyLimit
-from .plays import add_plays
+from .plays import add_charts, add_plays
 
 log = logging.getLogger(__name__)
 Who = Any  # the signed-in user, from Depends
@@ -346,7 +346,7 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
 
     @app.get("/diagnostics")
     def diagnostics(_: Who = me) -> dict:
-        return {**diagnose.machine(cfg.data_dir), "learning": engine.nightly.look(), "log": diagnose.last_lines(cfg.data_dir)}
+        return {**diagnose.machine(cfg.data_dir), "learning": engine.nightly.look(), "charts": {**engine.chart_study.look(), "now": engine.charts.view()}, "log": diagnose.last_lines(cfg.data_dir)}
 
     @app.get("/feed-checks")
     def feed_checks(_: Who = me) -> list[dict]:
@@ -660,6 +660,7 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
             return {"ok": True}
 
     add_plays(app, engine, repo, me)
+    add_charts(app, engine, repo, me)
 
     # -- test tab ----------------------------------------------------------------------------------------------------------
 

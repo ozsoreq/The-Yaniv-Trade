@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import shutil
@@ -19,6 +20,7 @@ import numpy as np
 from yaniv.clock import iso_utc, session, trading_days
 from yaniv.feed.alpaca import AlpacaHistory
 from yaniv.plays import ranker
+from yaniv.plays.chart_bars import Bars, Record
 from yaniv.plays.minutes import KEPT, MARKETS, Minutes, day_values
 from yaniv.plays.prices import Prices
 
@@ -132,6 +134,15 @@ class Market:
                 np.savez(minutes._file(m, int(y)), days=np.array(ds, "datetime64[D]"), open=np.array([r["open"] for r in rows]), close=np.array([r["close"] for r in rows]),
                          **{k: np.array([r[k] for r in rows], np.float32) for k in KEPT})
         (minutes.folder / "until").write_text(until.isoformat())
+
+
+def read_charts(m: Market, folder: Path, first: date, until: date) -> Record:
+    """Load the charts of this market and have them read, as the evening does."""
+    bars = Bars(folder / "bars", m.alpaca(lambda: session(until).close_ts + 7200), markets=m.markets, first=first)
+    asyncio.run(bars.collect(until))
+    record = Record(folder / "read")
+    record.update(bars)
+    return record
 
 
 def quick(folder: Path) -> dict:

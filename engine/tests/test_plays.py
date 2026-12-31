@@ -618,7 +618,7 @@ def client(learned, tmp_path):
     app = create_app(Config(data_dir=tmp_path, no_login=True, alpaca_key="k", alpaca_secret="s", tasty_secret="", tasty_refresh="", tasty_account="", auto_stop=False), now=lambda: now)
     e = app.state.engine
     e.plays.alpaca = small().alpaca(e.now)
-    e.nightly.alpaca = None  # no learning in this test
+    e.nightly.alpaca = e.chart_study.alpaca = e.charts.alpaca = None  # no learning in this test
     app.state.repo.set("jobs_after_close", "2999-01-01")
     with TestClient(app) as c:
         yield c, e, app.state.repo

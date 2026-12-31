@@ -17,7 +17,7 @@ export default function TestPage() {
   if (!o && !error) return <Loading />;
   if (!o) return error === "Not Found" ? <FiveTest tabs={null} /> : <Loading error={error} />; // an older engine only knows the five-minute trades
   const kind = picked ?? (o.from || !o.learning.waits_for?.keys ? "plays" : "five"); // made-up prices have nothing to learn from
-  const tabs = <Seg label="What to test" value={kind} onChange={pick} options={[["plays", "Day and night strategies"], ["five", "Five-minute trades"]]} />;
+  const tabs = <Seg label="What to test" value={kind} onChange={pick} options={[["plays", "Model or chart reading"], ["five", "Five-minute trades"]]} />;
   return kind === "plays" ? <PlaysTest o={o} tabs={tabs} />
-    : <FiveTest tabs={<>{tabs}<Notice kind="warn">This tests the older five-minute trades, which lost money. It is not the model that Mock uses{status?.five_minutes ? " for the day and night strategies" : " now"}. To test that one, choose “Day and night strategies”.</Notice></>} />;
+    : <FiveTest tabs={<>{tabs}<Notice kind="warn">This tests the older five-minute trades, which lost money. It is not the model that Mock uses{status?.five_minutes ? " for the day and night strategies" : " now"}. To test that one, choose “Model or chart reading”.</Notice></>} />;
 }

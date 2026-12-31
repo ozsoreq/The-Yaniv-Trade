@@ -3,15 +3,17 @@ import type { Trade } from "./types";
 /** The two strategies of Mock. Night buys at the close and sells at the next open. Day follows strong moves and ends every day with nothing. */
 export type Play = "night" | "day";
 export type Part = Play | "both";
+/** Who decides: the model with both strategies, or the chart reader. Each has pretend money of its own, and both trade every day. */
+export type Brain = "model" | "charts";
 export type Group = { key: string; trades: number; wins: number; net: number; cost: number };
 export type PlayStats = {
   start_money: number; end_money: number; days: number; good_days: number; count: number; won: number; lost: number; /** Percent a year. Only from 200 trading days on. */ year_pct: number | null;
   net: number; gross: number; cost: number; win_rate: number | null; factor: number | null; avg_win: number | null; avg_loss: number | null; streak: number;
   best: { symbol: string; net: number } | null; worst: { symbol: string; net: number } | null; drop: number; drop_pct: number; years: Record<string, number>;
-  by: Record<"stock" | "side" | "exit" | "strategy", Group[]>;
+  by: Record<"stock" | "side" | "exit" | "strategy", Group[]> & { /** What the chart reader saw. */ reason?: Group[] };
 };
-export type Worth = { date: string; /** All of the money. */ both: number; /** The money it began with and the profits of this strategy alone. */ night: number; day: number; /** What the same money would be in a fund of the 500 largest US companies. */ fund?: number };
-export type PlayResults = { curve: Worth[]; fund: { net_pct: number; year_pct: number | null; drop_pct: number } | null; trades: Trade[] } & Record<Part, PlayStats>;
+export type Worth = { date: string; /** All of the money. */ both: number; /** The money it began with and the profits of this strategy alone. */ night?: number; day?: number; /** What the same money would be in a fund of the 500 largest US companies. */ fund?: number };
+export type PlayResults = { curve: Worth[]; fund: { net_pct: number; year_pct: number | null; drop_pct: number } | null; trades: Trade[]; both: PlayStats; /** Only of the model. */ night?: PlayStats; day?: PlayStats };
 
 export type LearningView = { running: boolean; step?: string; done?: number; total?: number; minutes_left?: number; error: string | null; waits_for: { keys?: boolean; off?: boolean; close?: boolean; next?: boolean; /** A test of the five-minute trades runs. */ test?: boolean } | null };
 type Past = { from: string; to: string; days: number; year_pct: number; worst_fall_pct: number; won_pct: number; worst_day_pct: number; by_year: Record<string, number> };
@@ -21,6 +23,7 @@ export type Lab = {
 };
 export type LearningReport = { newest: string; stocks_seen: number; model: { learned_to: string; stocks: number }; night: Past & { lab: Lab }; day: Past & { lab: Lab; chosen?: string[] }; fund: Past };
 export type Plays = {
+  /** Which of both is shown and counted in the top bar. An older engine only has the model, and does not send it. */ brain?: Brain;
   on: boolean; ready: boolean; error: string | null; delay_s: number; five_minutes: boolean; learning: LearningView; report: LearningReport | null;
   /** What both share. `night` and `day` say how much of it each has in the market now. An older engine does not send it. */
   pot?: { money: number; began: number; since: string | null; night: number; day: number };
@@ -32,6 +35,20 @@ export type Plays = {
 };
 export type PlayTestOptions = { from: string | null; to: string | null; money: number; learning: LearningView };
 
-export const PART: Record<Part, string> = { both: "Both", night: "Night", day: "Day" };
+/** The chart reader right now. */
+export type ChartsNow = {
+  on: boolean; error: string | null; delay_s: number; money: number; began: number; since: string | null; /** The day whose prices are here. */ today: string | null; over: boolean; minutes: number;
+  /** From -1, all charts point down, to 1, all point up. */ agree: number | null; /** How much of that a trade needs. */ needs: number; places: number; /** Minutes after the open until its first trade. */ first: number;
+  open: { symbol: string; side: "long" | "short"; qty: number; entry_ts: number; entry_price: number; reason: string; price: number; pnl: number; stop: number; level: number }[];
+  charts: { market: string; price: number; balance: number; points: -1 | 0 | 1; above: number | null; below: number | null; change_pct: number | null }[]; markets: string[];
+  speed: { usual_ms: number; slowest_ms: number; decisions: number; asked_ms: number | null } | null;
+};
+export type ChartOf = {
+  market: string; day: string; open_ts: number; /** Of every minute since the open. */ price: number[]; high: number[]; low: number[]; balance: number[]; yesterday: number | null; above: number | null; below: number | null;
+  turns: { minute: number; ts: number; price: number; side: 1 | -1 }[]; trades: { side: 1 | -1; enter: number; entry: number; leave: number | null; exit: number | null; level: number; stop: number; why: string }[];
+};
+
+export const PART: Record<string, string> = { both: "Both", night: "Night", day: "Day", charts: "Chart reading" };
+export const BRAINS: [Brain, string][] = [["model", "Model"], ["charts", "Chart reading"]];
 /** What a part is worth on one day, and what the index fund would be worth with the same money. */
-export const worthOf = (r: PlayResults, part: Part) => r.curve.map((c) => ({ date: c.date, worth: c[part] ?? c.night + c.day, fund: c.fund }));
+export const worthOf = (r: PlayResults, part: Part) => r.curve.map((c) => ({ date: c.date, worth: c[part] ?? c.both, fund: c.fund }));

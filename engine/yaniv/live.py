@@ -35,6 +35,8 @@ from .model import Sec
 from .modes import NAMES, Modes
 from .modes import in_words as modes_in_words
 from .pace import limits
+from .plays.chart_mock import ChartMock
+from .plays.chart_study import ChartStudy
 from .plays.nightly import READY_S, Nightly
 from .plays.nightly import in_words as plays_in_words
 from .plays.runner import Plays
@@ -112,6 +114,10 @@ class LiveEngine:
         self.nightly = Nightly(repo, store, cfg, self._nightly_done, now=self.now)
         self.plays = Plays(repo, self.nightly.folder, self.nightly.alpaca if self.delay_s else None, self.now, self._plays_say, lambda: self.killed)
         self.plays.on = lambda: self.mode == "paper"
+        self.chart_study = ChartStudy(repo, store, cfg, lambda _result, _runs: None, alpaca=self.nightly.alpaca, now=self.now)
+        self.charts = ChartMock(repo, self.chart_study.folder, self.chart_study.alpaca if self.delay_s else None, self.now, self._plays_say, lambda: self.killed)
+        self.charts.on = self.plays.on
+        self.brain: str = repo.get("play:brain") or "model"  # whose money the screens show. Both trade every day, each with money of its own
         self._report_before: dict[str, Any] | None = None
         self.trader: Trader | None = None
         self.broker: SimBroker | TastyBroker | None = None
@@ -125,7 +131,7 @@ class LiveEngine:
         self.slowest_ms = 0.0
         self.behind = 0
         self._reload = False
-        self._plays_task: asyncio.Task | None = None
+        self._plays_tasks: list[asyncio.Task] = []
         self.killed = bool(repo.get("killed"))  # known here first, so that no database is needed to stay stopped
         self._kills = 0
         self._known: dict[str, Any] = {"trial": {}, "weights": None, "live_cap": None, "stop_loss_off": [], "not_as_tested": [], "today": None}
@@ -154,7 +160,7 @@ class LiveEngine:
     async def run(self) -> None:
         self._loop, self._loop_thread = asyncio.get_running_loop(), threading.get_ident()
         await asyncio.to_thread(self.repo.close_stale_runs)
-        self._plays_task = asyncio.create_task(self.plays.run())
+        self._plays_tasks = [asyncio.create_task(x.run()) for x in (self.plays, self.charts)]
         while True:
             try:
                 now = self.now()
@@ -567,6 +573,7 @@ class LiveEngine:
         await self.wide.pause()
         await self.slow.pause()
         await self.nightly.pause()
+        await self.chart_study.pause()
 
     async def _background(self, today: date) -> None:
         """Learning and past prices share a small server, so only one of them works at a time: first the two strategies,
@@ -575,9 +582,17 @@ class LiveEngine:
         None of it runs next to a test: together they can fill the memory of the server and stop the engine."""
         if self.runs.busy():
             return
+        if self.chart_study.active:  # minutes, not hours, so it comes first
+            if self.chart_study.busy_time():
+                await self.chart_study.pause()
+            return
         if self.nightly.active:
             if self.nightly.busy_time():  # the choice of the evening needs the memory
                 await self.nightly.pause()
+            return
+        if self.delay_s and await self.chart_study.due() and not self.runs.busy():
+            await self._rest()
+            self.chart_study.start()
             return
         if self.delay_s and await self.nightly.due() and not self.runs.busy():
             await self._rest()
@@ -668,7 +683,7 @@ class LiveEngine:
 
     def _maybe_stop(self, now: float) -> None:
         """On a server that bills by the hour, stop when there is nothing to do."""
-        if self.viewers() or self.runs.busy() or self.job or self.history.active or self.coach.active or self.modes.active or self.day_news.active or self.wide.active or self.slow.active or self.nightly.active:
+        if self.viewers() or self.runs.busy() or self.job or self.history.active or self.coach.active or self.modes.active or self.day_news.active or self.wide.active or self.slow.active or self.nightly.active or self.chart_study.active:
             self.last_used = time.monotonic()
         today = ny_datetime(now).date()
         s = session(today) if is_trading_day(today) else None
@@ -880,13 +895,19 @@ class LiveEngine:
         return {
             "mode": self.mode, "delay_s": self.delay_s, "running": self.trader is not None, "why_not": why, "job": self.job,
             "next_open": s.open_ts, "next_close": s.close_ts, "early_close": s.is_early_close, "now": int(now),
-            "killed": self.killed, "five_minutes": self.five_minutes, "plays_today": self.plays.today() if self.plays.alpaca and self.mode == "paper" else None,
+            "killed": self.killed, "five_minutes": self.five_minutes, "plays_today": self.plays_today(),
             "feed": {"connected": bool(self.feed and self.feed.connected), "delayed": bool(self.feed and self.feed.delayed),
                      "error": self.feed.error if self.feed else None},
             "connections": self.cfg.connections(), "db_ok": db_ok, "records_waiting": self.recorder.waiting,
             "speed": {"slowest_ms": round(self.slowest_ms, 1), "behind_s": self.behind}, "coach_waiting": self.coach.waiting,
             **self._known,
         }
+
+    def plays_today(self) -> float | None:
+        """What the chosen way of deciding made today."""
+        if not self.plays.alpaca or self.mode != "paper":
+            return None
+        return self.charts.made_today() if self.brain == "charts" else self.plays.today()
 
     def _from_records(self) -> dict[str, Any]:
         _, info = self.repo.active_weights()
@@ -928,9 +949,10 @@ class LiveEngine:
         await self.wide.pause()
         await self.slow.pause()
         await self.nightly.pause()
-        if self._plays_task:
-            self._plays_task.cancel()
-            await asyncio.gather(self._plays_task, return_exceptions=True)
+        await self.chart_study.pause()
+        for task in self._plays_tasks:
+            task.cancel()
+        await asyncio.gather(*self._plays_tasks, return_exceptions=True)
         await self.runs.stop_all()
         if self.day and self.buffer:
             await asyncio.to_thread(self._checkpoint, self.day)

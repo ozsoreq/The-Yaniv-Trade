@@ -75,14 +75,47 @@ class StartedAgain(Exception):
     """The money was set while a step waited for prices, so what it worked out no longer counts."""
 
 
-class Plays:
+def first_day(now: float) -> tuple[bool, date]:
+    """Whether today's trading has begun, and the first whole day from now on."""
+    today = ny_datetime(now).date()
+    begun = is_trading_day(today) and now >= session(today).open_ts
+    return begun, next_trading_day(today) if begun or not is_trading_day(today) else today
+
+
+class Loop:
+    """Something in Mock that takes its next step every few seconds, and tries again when that fails."""
+
+    alpaca: AlpacaHistory | None
+    on: Callable[[], bool]  # only in Mock
+    error: str | None = None
+
+    async def step(self) -> None:
+        raise NotImplementedError
+
+    async def run(self) -> None:
+        while True:
+            wait = LOOK_S
+            try:
+                if self.alpaca and self.on():
+                    await self.step()
+                self.error = None
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.exception("%s could not go on", type(self).__name__)
+                self.error = "Alpaca did not answer as expected. It is tried again in half a minute." if isinstance(e, httpx.HTTPError | ConnectionError) else \
+                    "Alpaca did not accept the keys." if isinstance(e, PermissionError) else f"Something went wrong ({type(e).__name__}). It is tried again in half a minute."
+                wait = RETRY_S
+            await asyncio.sleep(wait)
+
+
+class Plays(Loop):
     def __init__(self, repo: Repo, folder: Path, alpaca: AlpacaHistory | None, now: Callable[[], float], tell: Callable[[str, str, bool], None], killed: Callable[[], bool] = lambda: False,
                  command: list[str] | None = None):
         self.repo, self.folder, self.alpaca, self.now, self.tell, self.killed = repo, folder, alpaca, now, tell, killed
         self.command = command or [sys.executable, "-m", "yaniv.plays.tonight"]
         self.prices = Prices(folder / "days", alpaca)
-        self.on: Callable[[], bool] = lambda: True  # only in Mock
-        self.error: str | None = None
+        self.on = lambda: True
         old = {"money": MONEY, "began": MONEY}
         self.night: dict[str, Any] = repo.get(NIGHT) or fresh_night()
         self.day: dict[str, Any] = repo.get(DAY) or fresh_day()
@@ -100,23 +133,7 @@ class Plays:
         self._lock = threading.Lock()
         self._proc: asyncio.subprocess.Process | None = None
 
-    # -- the loop ------------------------------------------------------------------------------------------------------
-
-    async def run(self) -> None:
-        while True:
-            wait = LOOK_S
-            try:
-                if self.alpaca and self.on():
-                    await self.step()
-                self.error = None
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                log.exception("the strategies could not go on")
-                self.error = "Alpaca did not answer as expected. It is tried again in half a minute." if isinstance(e, httpx.HTTPError | ConnectionError) else \
-                    "Alpaca did not accept the keys." if isinstance(e, PermissionError) else f"Something went wrong ({type(e).__name__}). It is tried again in half a minute."
-                wait = RETRY_S
-            await asyncio.sleep(wait)
+    # -- the steps ---------------------------------------------------------------------------------------------------------
 
     async def step(self) -> None:
         """In the order in which the money moves on."""
@@ -412,8 +429,7 @@ class Plays:
         """Start again with other pretend money. What is held is let go. Finished trades stay in the log, but the numbers count from here."""
         now = self.now()
         today = ny_datetime(now).date()
-        begun = is_trading_day(today) and now >= session(today).open_ts
-        first = next_trading_day(today) if begun or not is_trading_day(today) else today
+        begun, first = first_day(now)
         self.pot = {"began": money, "counts": first.isoformat()}
         self.night, self.day = fresh_night(), {**fresh_day(), "last": today.isoformat() if begun else self.day["last"]}  # the day strategy starts with a whole day
         self.now_open, self.late = [], 0.0

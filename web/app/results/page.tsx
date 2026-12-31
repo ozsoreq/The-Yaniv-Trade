@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { TradeTable } from "@/components/Trades";
 import { CostSplit, DayBars, HBars } from "@/components/charts";
-import { PlayResultsPanel } from "@/components/Strategies";
+import { MockResults } from "@/components/Strategies";
 import { useStatus } from "@/components/Shell";
 import { Failed, Figures, Head, Icon, Loading, Seg } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -28,8 +28,8 @@ export default function ResultsPage() {
   const days = r?.days.length ? r.days.map((d) => d.day) : [nyDay(Date.now() / 1000)];
   if (plays) return (
     <>
-      <Head title="Results" actions={<Seg label="Mode" value={mode} onChange={pick} options={[["paper", "Mock"], ["live", "Live"]]} />}>Both strategies in Mock, after costs. Tests never appear on this screen.</Head>
-      <PlayResultsPanel p={null} />
+      <Head title="Results" actions={<Seg label="Mode" value={mode} onChange={pick} options={[["paper", "Mock"], ["live", "Live"]]} />}>Mock, after costs. Tests never appear on this screen.</Head>
+      <MockResults />
     </>
   );
   const name = (s: Slice) => (dim === "setup" ? SETUPS[s.key] ?? s.key : s.key);

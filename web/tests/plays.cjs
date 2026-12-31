@@ -1,4 +1,4 @@
-/* Browser checks of the day and the night strategy.
+/* Browser checks of the two ways of deciding in Mock: the model with its day and night strategy, and chart reading.
 
    python engine/tests/plays_server.py 8100 3100      the engine on a made-up market
    node tests/plays.cjs http://localhost:3100 http://localhost:8100
@@ -111,6 +111,52 @@ async function check(name, fn) {
     await page.waitForSelector("text=doubled costs");
     return /"costs": "doubled"/.test(await read('button:has-text("Download log")'));
   });
+  const decide = (name) => card("Who decides").locator(`button:text-is("${name}")`).click();
+  await check("chart reading on past days, beside the model", async () => {
+    await decide("Chart reading");
+    await page.click('button:text-is("All years")');
+    await page.click('button:has-text("Run test")');
+    await page.waitForSelector('td:text-is("Model, day and night")');
+    await page.waitForSelector('td:text-is("Chart reading")');
+    await page.click('button:text-is("What it saw")');
+    return /The chart reader follows/.test(await read('button:has-text("Download log")')) && (await page.locator('button:text-is("Night strategy")').count()) === 0;
+  });
+  await check("Mock can be switched to chart reading, on the same day", async () => {
+    await to("2026-12-16", "15:00", (p) => p.on);
+    for (let i = 0; i < 120 && (await get("/charts")).today !== "2026-12-16"; i++) await new Promise((r) => setTimeout(r, 500));
+    await open("/mock");
+    await decide("Chart reading");
+    await page.waitForSelector('svg[aria-label^="QQQ today"]');
+    await page.selectOption('section[aria-label="Chart"] select', "SPY");
+    await page.waitForSelector('svg[aria-label^="SPY today"]');
+    await card("Agreement of the charts").locator("text=/charts point up/").waitFor();
+    if (await card("Night strategy").count()) return false;
+    const s = await get("/status"), c = await get("/charts"), today = (await get("/charts/results?start=2026-12-16")).both.net + c.open.reduce((a, x) => a + x.pnl, 0);
+    return (await get("/plays")).brain === "charts" && Math.abs(s.plays_today - today) < 0.011;
+  });
+  await check("the chart says what was read at any minute", async () => {
+    const box = await page.locator('svg[aria-label^="SPY today"]').boundingBox();
+    await page.mouse.move(box.x + box.width / 3, box.y + 80);
+    await page.locator(".tip", { hasText: "Balance point" }).waitFor();
+    await page.mouse.move(0, 0);
+  });
+  await check("chart reading keeps its own numbers", async () => {
+    await to("2026-12-16", "16:10", (p) => p.on);
+    for (let i = 0; i < 120 && !(await get("/charts")).over; i++) await new Promise((r) => setTimeout(r, 500));
+    const r = await get("/charts/results");
+    await open("/mock");
+    await page.waitForSelector(`.figure:has-text("Finished trades") >> text="${r.both.count}"`);
+    return /The chart reader follows/.test(await read('button:has-text("Download log")'));
+  });
+  await check("nothing of the chart hides to the side on a phone", async () => {
+    await page.setViewportSize({ width: 360, height: 780 });
+    await page.waitForTimeout(500);
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
+    await page.setViewportSize({ width: 1360, height: 900 });
+    return !wide;
+  });
+  await check("and back to the model", async () => { await decide("Model"); await card("Night strategy").waitFor(); return (await get("/plays")).brain === "model"; });
+  await open("/test");
   await check("the five-minute test is still there", async () => { await page.click('button:text-is("Five-minute trades")'); await page.waitForSelector("text=Start test"); });
   await check("the coach shows what was learned and tried", async () => { await open("/coach"); await page.waitForSelector("text=What it learned from the past"); await page.waitForSelector("text=How it improves itself"); });
   await check("Results shows both strategies", async () => { await open("/results"); await page.waitForSelector('button:text-is("Day strategy")'); });
