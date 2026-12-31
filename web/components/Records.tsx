@@ -56,7 +56,7 @@ function One({ pot, rows, dates, open, setOpen }: { pot: Pot; rows: DayRecord[];
       </thead>
       <tbody>{dates.map((date) => { const d = of[date], on = open === date; return (
         <Fragment key={date}><tr>
-          <td className="nowrap"><button className="link" aria-expanded={on} onClick={() => setOpen(on ? null : date)}><span aria-hidden>{on ? "▾" : "▸"}</span> {day(date)}</button><Star d={d} />{!d.over && <><br /><span className="small muted">{d.held ? `Holds ${count(d.held, "stock")}` : "Not finished"}</span></>}</td>
+          <td className="nowrap"><button className="link" aria-expanded={on} onClick={() => setOpen(on ? null : date)}><span aria-hidden>{on ? "▾" : "▸"}</span> {day(date)}</button><Star d={d} />{(d.held > 0 || (!d.over && date >= nyDay(Date.now() / 1000))) && <><br /><span className="small muted">{d.held ? `Holds ${count(d.held, "stock")}` : "Not finished"}</span></>}</td>
           {cells(d.night, d.day, d.all)}<td className="n">{d.balance === null ? "–" : usd(d.balance)}</td></tr>
           {on && <tr className="inside"><td colSpan={wide}><Details pot={pot} date={date} /></td></tr>}</Fragment>); })}</tbody>
       <tfoot><tr><th scope="row">{shown.length === rows.length ? "All days" : "Days without *"}</th>{cells(sums[0], sums[1], sums[2]!)}<td /></tr></tfoot>
