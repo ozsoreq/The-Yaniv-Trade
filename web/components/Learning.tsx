@@ -22,6 +22,7 @@ export function LearningNow({ v, first }: { v: LearningView; first: boolean }) {
   if (v.error) return <Notice kind="warn">{v.error}</Notice>;
   if (v.waits_for?.keys) return <Notice>Both strategies need real prices from Alpaca. Add your Alpaca keys to the engine’s secrets, and they start by themselves.</Notice>;
   if (v.waits_for?.off) return <Notice kind={first ? "warn" : ""}>The nightly learning is off. Turn on “Automatic coach” under <Link href="/capabilities">Capabilities</Link>.</Notice>;
+  if (v.waits_for?.test) return <Notice>The learning waits until the test of the five-minute trades is over. You can stop that test on the <Link href="/test">Test</Link> screen.</Notice>;
   if (!first) return null;
   return <Notice>{v.waits_for?.close ? "The learning goes on five minutes after the market closes." : "The first learning starts in a moment, when nothing else is busy."}</Notice>;
 }

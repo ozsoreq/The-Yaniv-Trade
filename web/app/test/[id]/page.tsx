@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { use, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Analytics } from "@/components/Analytics";
 import { CapabilityEditor } from "@/components/CapabilityEditor";
@@ -38,6 +39,7 @@ function Top({ run, actions }: { run: Run; actions?: ReactNode }) {
     <>
       <Head title={testName(run.kind, run.config.days, run.label)} back={["/test", "All tests"]} actions={actions}>
         {usd(run.config.start_money, 0)} pretend money, {run.config.stress > 1 ? "doubled" : "normal"} costs, {run.config.risk_mode && run.kind !== "compare" ? `${run.config.risk_mode} risk, ` : ""}{run.config.symbols.length === 10 ? "all ten stocks" : run.config.symbols.join(", ")}</Head>
+      <Notice kind="warn">This is a test of the older five-minute trades, which lost money. For what Mock does now, choose “Day and night strategies” on the <Link href="/test">Test</Link> screen.</Notice>
       <TestFacts madeUp={isMadeUp(run.source)} />
       {run.config.seen_in_tuning && <Notice kind="warn">The model was trained on some of these days, so the result looks better than it should.</Notice>}
     </>

@@ -5,6 +5,7 @@
     features.py  what is known about each stock on the evening of a day
     ranker.py    the model that ranks the thousand most traded stocks every evening
     night.py     the night strategy on past days, each year with a model that knew only the years before
+    calm.py      how much of the money it uses while the market is wild
     trend.py     the rules of the day strategy
     ideas.py     signals that the learning invents, and how good a change must be to be believed
     lab.py       the loop that tries changes, watches them on new days and takes over what holds

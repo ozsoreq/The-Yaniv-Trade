@@ -36,7 +36,7 @@ Open http://localhost:3000 and start a replay on the Test screen.
 
 Both run in Mock on Alpaca's free prices and share one pot of pretend money ($10,000 to start with). They use it one after the other: in the morning the night strategy sells, then the day strategy can use all of it, and ten minutes before the close it ends, so that the night strategy can. No dollar is in two trades at once. They start by themselves once `ALPACA_KEY_ID` and `ALPACA_SECRET_KEY` are set and the first learning is done. The code is in `engine/yaniv/plays/`.
 
-**Night** (`night.py`, `ranker.py`, `features.py`). Ten minutes before the close it ranks the thousand most traded stocks and buys the 30 best at the closing price. It sells them at the next opening price. Both trades happen while the market is open. The ranking comes from XGBoost models that learned, from every night since 2016, which stocks did better than the others until the next open. While the S&P 500 is below its average of 200 days, only half of the money is used.
+**Night** (`night.py`, `ranker.py`, `features.py`). Ten minutes before the close it ranks the thousand most traded stocks and buys the 30 best at the closing price. It sells them at the next opening price. Both trades happen while the market is open. The ranking comes from XGBoost models that learned, from every night since 2016, which stocks did better than the others until the next open. While the S&P 500 is below its average of 200 days, only half of the money is used. When it swung more than 1.25 times as much as usual in the last 20 days, the share falls further, in proportion (`calm.py`).
 
 **Day** (`trend.py`, `minutes.py`). It knows how far each market usually is from its opening price at each time of day. When one is clearly further away, it joins the move, up or down. It looks every half hour, leaves when the move fades, and closes everything at 15:50 New York time. It trades up to 8 of 27 markets: seven index funds and the twenty stocks. Each year's markets are chosen from the years before.
 
@@ -44,12 +44,12 @@ Both run in Mock on Alpaca's free prices and share one pot of pretend money ($10
 
 | | A year | Largest fall | Trades a day |
 | --- | --- | --- | --- |
-| Night alone | 35% | 25% | 30 |
+| Night alone | 34% | 18% | 29 |
 | Day alone | 5% | 10% | 6 |
-| Both with the same money | 43% | 29% | 36 |
+| Both with the same money | 41% | 19% | 35 |
 | S&P 500 fund, bought once and kept | 16% | 34% | |
 
-With doubled costs, both made 19% a year. Sharing the money earns more than giving each its own, and falls deeper too: in the crash of 2020, 29% in five weeks. Thirty stocks picked at random from the same thousand made nothing. Between October and December 2026 the night strategy lost 10%.
+With doubled costs, both made 19% a year. Without the rule for wild markets it was 43% a year with a largest fall of 29%. Nearly all of that difference comes from one crash, in 2020; between October and December 2026 the rule made the loss larger, 10% instead of 7%. Thirty stocks picked at random from the same thousand made nothing.
 
 Expect clearly less from now on. The recipes were chosen by people who had seen these years, and an edge that is known gets smaller. The night strategy made most of its money in four of the eight years and lost in one. It assumes 0.025% lost per order at the open and at the close besides the fees, and that short sales of the day strategy find shares to borrow.
 

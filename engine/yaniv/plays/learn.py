@@ -93,12 +93,12 @@ def of_lab(lab: Lab) -> dict[str, Any]:
             "watched": [{k: w[k] for k in ("words", "since", "role", "days", "gain_bps")} for w in d["watched"]]}
 
 
-def report(prices: Prices, night: NightLab, day: DayLab, model: dict[str, Any]) -> dict[str, Any]:
+def report(folder: Path, prices: Prices, night: NightLab, day: DayLab, model: dict[str, Any]) -> dict[str, Any]:
     r = read(night.folder / key(night.recipe))
     fund = prices.one(GUIDE, r["days"]).astype(float)
     held = np.append(np.nan, fund[1:] / fund[:-1] - 1)
     return {"newest": str(night.past.days[-1]), "stocks_seen": len(night.past.names), "model": {"learned_to": model["learned_to"], "stocks": model["recipe"]["stocks"]},
-            "night": {**replay.facts(r["days"], r["returns"] * r["brake"]), "lab": of_lab(night)},
+            "night": {**replay.facts(r["days"], r["returns"] * replay.shares_of_money(folder, r)), "lab": of_lab(night)},
             "day": {**replay.facts(day.days(), day.series(day.recipe)), "chosen": day.inside.chosen(day.recipe, int(str(night.past.days[-1])[:4])), "lab": of_lab(day)}, "fund": replay.facts(r["days"], held)}
 
 
@@ -125,7 +125,7 @@ def main() -> None:
     fund_record(folder, prices, night.days())
     say("Learning from all nights", 0)
     model = new_model(folder, past, night.recipe)
-    write(folder / "report.json", report(prices, night, day, model))
+    write(folder / "report.json", report(folder, prices, night, day, model))
     n = 0
     while (spent := time.monotonic() - t0) < job["seconds"] and n < job.get("most", MOST):
         done = max(spent / job["seconds"], n / job.get("most", MOST))
@@ -134,7 +134,7 @@ def main() -> None:
         if lab.experiment() is None and lab is night:
             break
         n += 1
-        write(folder / "report.json", report(prices, night, day, model))
+        write(folder / "report.json", report(folder, prices, night, day, model))
     print(json.dumps({"result": {"newest": str(past.days[-1]), "tried": n}}), flush=True)
 
 

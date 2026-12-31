@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from ..clock import next_trading_day, session
 from ..costs import FeeTable
 from . import trend
 from .account import NIGHT_LOSS, finished, shares, summary
+from .calm import calm
 from .lab import key
 from .minutes import loss
 from .night import read
@@ -39,12 +41,27 @@ def night_records(folder: Path) -> tuple[dict[str, Any], dict[str, np.ndarray]] 
     return (recipe, got) if got else None
 
 
+def shares_of_money(folder: Path, r: dict[str, np.ndarray]) -> np.ndarray:
+    """How much of the money each evening of a record uses: less while the market is weak or wild."""
+    wild = dict(zip(*(z.tolist() for z in _fund(folder, calm)), strict=True))
+    return r["brake"] * np.array([wild.get(d, 1.0) for d in r["days"].astype("datetime64[D]").tolist()])
+
+
+def _fund(folder: Path, of: Callable[[np.ndarray], np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    try:
+        with np.load(folder / "fund.npz") as z:
+            return z["days"].astype("datetime64[D]"), of(z["close"])
+    except OSError:
+        return np.zeros(0, "datetime64[D]"), np.zeros(0)
+
+
 def _nights(folder: Path, start: date, end: date) -> dict[date, tuple[date, float, list[tuple[str, float, float]]]]:
     """For each evening: the next morning, the share of the money that is used, and the picks with their price and what they made."""
     found = night_records(folder)
     if not found:
         return {}
     recipe, r = found
+    share = shares_of_money(folder, r)
     price, made, names = (r[k].tolist() for k in ("price", "made", "names"))  # one number at a time is slow to take from an array
     out = {}
     for i in np.flatnonzero((r["days"] >= np.datetime64(start)) & (r["days"] <= np.datetime64(end))).tolist():
@@ -52,7 +69,7 @@ def _nights(folder: Path, start: date, end: date) -> dict[date, tuple[date, floa
         morning = next_trading_day(evening)
         use = np.flatnonzero(np.isfinite(r["price"][i]))[:recipe["stocks"]]
         if morning <= end and len(use) and np.isfinite(r["made"][i, use]).any():
-            out[evening] = morning, float(r["brake"][i]), [(names[i][j], price[i][j], made[i][j]) for j in use.tolist()]
+            out[evening] = morning, float(share[i]), [(names[i][j], price[i][j], made[i][j]) for j in use.tolist()]
     return out
 
 
@@ -119,11 +136,8 @@ def run(folder: Path, start: date, end: date, money: float, table: dict[str, Any
 
 def fund(folder: Path) -> dict[str, float]:
     """The closes of an index fund, to compare with."""
-    try:
-        with np.load(folder / "fund.npz") as z:
-            return dict(zip(z["days"].astype(str).tolist(), z["close"].tolist(), strict=True))
-    except OSError:
-        return {}
+    days, close = _fund(folder, lambda c: c)
+    return dict(zip(days.astype(str).tolist(), close.tolist(), strict=True))
 
 
 def span(folder: Path) -> tuple[date, date] | None:

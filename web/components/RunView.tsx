@@ -11,7 +11,7 @@ const MARKET: Record<string, string> = { trend_up: "Trending up", trend_down: "T
 const at = (m: LogItem) => (m.t === "trade" ? m.r.exit_ts : m.r.ts);
 
 /** Why nothing is bought at the moment. The engine gives no reason while it only waits for a signal. */
-const reason = (t?: Tile) => (t?.why ? t.why[0].toUpperCase() + t.why.slice(1) : t ? "Waiting for a signal" : "");
+const reason = (t?: Tile) => (t?.why?.startsWith("new here") ? "The older five-minute model never learned this stock" : t?.why ? t.why[0].toUpperCase() + t.why.slice(1) : t ? "Waiting for a signal" : "");
 
 /** Markers for the trades of this session, from the messages of the engine. */
 function useMarkers(log: LogItem[]) {

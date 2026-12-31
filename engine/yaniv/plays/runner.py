@@ -265,10 +265,11 @@ class Plays:
         counts = shares([p for _, p in rows], self.money * picked["share"])
         stocks = [{"symbol": b["symbol"], "qty": n, "price": p, "rank": i + 1} for i, ((b, p), n) in enumerate(zip(rows, counts, strict=True)) if n]
         state = {**self.night, "since": self.night["since"] or evening.isoformat(), "last": evening.isoformat(), "picked": None,
-                 "holding": {"day": evening.isoformat(), "ts": s.close_ts, "share": picked["share"], "stocks": stocks}}
+                 "holding": {"day": evening.isoformat(), "ts": s.close_ts, **{k: picked[k] for k in ("share", "weak", "wild") if k in picked}, "stocks": stocks}}
         await self._keep(NIGHT, state, [], None)
-        half = " It used half of its money, because the market is below its average of 200 days." if picked["share"] < 1 else ""
-        self.tell("night", f"The night strategy bought {len(stocks)} stocks at the close for {sum(x['qty'] * x['price'] for x in stocks):,.0f} dollars.{half}", False)
+        why = " and ".join(text for k, text in (("weak", "the market is below its average of 200 days"), ("wild", "the market swings more than usual")) if picked.get(k))
+        less = f" It used {picked['share']:.0%} of the money, because {why}." if why else ""
+        self.tell("night", f"The night strategy bought {len(stocks)} stocks at the close for {sum(x['qty'] * x['price'] for x in stocks):,.0f} dollars.{less}", False)
 
     async def _sell(self, held: dict[str, Any], morning: date, now: float) -> None:
         """At the official opening price, which is the price of the opening auction."""
@@ -404,7 +405,7 @@ class Plays:
                 "pot": {"money": self.money, "began": self.pot["began"], "since": min((s["since"] for s in (n, d) if s["since"]), default=None),
                         "night": round(sum(x["qty"] * x["price"] for x in n["holding"]["stocks"]), 2) if n["holding"] else 0.0, "day": round(sum(x["qty"] * x["entry_price"] for x in self.now_open), 2)},
                 "night": {"made": n["made"], "since": n["since"], "holding": n["holding"],
-                          "picked": picked and {"day": picked["day"], "ranked": picked["ranked"], "share": picked["share"], "best": picked["best"][:picked["stocks"]]}},
+                          "picked": picked and {"day": picked["day"], "ranked": picked["ranked"], **{k: picked[k] for k in ("share", "weak", "wild") if k in picked}, "best": picked["best"][:picked["stocks"]]}},
                 "day": {"made": d["made"], "since": d["since"], "open": self.now_open, "seen": self.seen, "markets": d.get("markets") or [], "over": d["last"] == d["day"], "today": d["day"]}}
 
     def set_money(self, money: float) -> None:

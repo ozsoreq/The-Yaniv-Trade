@@ -18,6 +18,7 @@ from yaniv.config import Config
 from yaniv.costs import FeeTable
 from yaniv.plays import features, ideas, lab, nightly, ranker, replay, runner, show, tonight, trend
 from yaniv.plays.account import shares
+from yaniv.plays.calm import DAYS, calm
 from yaniv.plays.minutes import KEPT, MARKETS, Inside, Minutes, day_values
 from yaniv.plays.night import Past
 from yaniv.plays.prices import Prices
@@ -346,7 +347,8 @@ def test_the_evening_ranks_as_the_replay_does(folder, repo):
     s = ranker.score(models, past.rows.x[part], doc["recipe"])
     order = [str(past.names[past.rows.stock[part][i]]) for i in np.argsort(-s, kind="stable") if past.price[part][i] <= 1000]  # a tenth of the money must buy one
     assert [x["symbol"] for x in picked["best"][:10]] == order[:10]
-    assert picked["share"] == past.brake[-1]
+    fund = Prices(folder / "days").one("SPY", past.days)
+    assert picked["share"] == pytest.approx(past.brake[-1] * calm(fund)[-1], abs=1e-3) and picked["weak"] == (past.brake[-1] < 1)
 
 
 def fits(m, picked, day) -> list[str]:
@@ -533,6 +535,19 @@ def test_whole_shares_for_the_same_money_in_each():
 # -- replays and numbers -----------------------------------------------------------------------------------------------
 
 
+def test_less_money_while_the_market_is_wild():
+    rng = np.random.default_rng(3)
+    move = rng.normal(0, 0.01, 600)
+    move[400:430] *= 4
+    close = 100 * np.cumprod(1 + move)
+    s = calm(close)
+    assert s[:DAYS].min() == 1 and s[300:400].min() > 0.75 and s[425] < 0.5 and s[500:].min() > 0.75 and 0 < s.min() <= s.max() == 1
+    later = close.copy()
+    later[425:] *= 3
+    assert (calm(later)[:426] == s[:426]).all(), "the evening itself is not known yet"
+    assert (calm(np.full(50, 100.0)) == 1).all() and (calm(np.full(50, np.nan)) == 1).all()
+
+
 def test_a_replay_adds_up_and_knows_its_limits(folder):
     fees = FeeTable().table
     parts = replay.run(folder, date(2025, 3, 3), date(2025, 6, 30), 10_000, fees)
@@ -557,7 +572,7 @@ def test_a_replay_agrees_with_what_the_learning_measured(folder):
     recipe, r = replay.night_records(folder)
     days, _ = replay.run(folder, date(2024, 1, 2), date(2024, 12, 31), 1_000_000, FeeTable().table, plays=("night",))["night"]
     ok = (r["days"] >= np.datetime64("2024-01-02")) & (r["days"] < np.datetime64("2024-12-31"))
-    want = np.nancumsum(np.log1p(r["returns"][ok] * r["brake"][ok]))[-1]
+    want = np.nancumsum(np.log1p(r["returns"][ok] * replay.shares_of_money(folder, r)[ok]))[-1]
     assert np.log(days[-1]["end_equity"] / 1_000_000) == pytest.approx(want, abs=0.02)
     assert next_trading_day(r["days"][ok][0].item()) == days[0]["day"]
 
@@ -607,6 +622,17 @@ def client(learned, tmp_path):
     app.state.repo.set("jobs_after_close", "2999-01-01")
     with TestClient(app) as c:
         yield c, e, app.state.repo
+
+
+def test_the_screens_say_that_the_learning_waits_for_a_test(client, monkeypatch):
+    c, e, _ = client
+    seen = {"running": False, "error": None, "waits_for": None}
+    monkeypatch.setattr(e.nightly, "view", lambda: dict(seen))
+    assert c.get("/plays").json()["learning"]["waits_for"] is None
+    monkeypatch.setattr(e.runs, "busy", lambda: True)
+    assert c.get("/plays").json()["learning"]["waits_for"] == c.get("/plays/test/options").json()["learning"]["waits_for"] == {"test": True}
+    seen["running"] = True
+    assert c.get("/plays").json()["learning"]["waits_for"] is None
 
 
 def test_the_screens_get_what_they_show(client):

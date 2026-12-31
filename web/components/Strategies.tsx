@@ -106,17 +106,18 @@ function NightCard({ p, today }: { p: Plays; today: string }) {
   const { holding: h, picked, made } = p.night;
   const d = h?.day ?? picked?.day ?? (today || nyDay(Date.now() / 1000));
   const spent = h ? h.stocks.reduce((s, x) => s + x.qty * x.price, 0) : 0;
-  const share = h?.share ?? picked?.share ?? 1;
+  const now = h ?? picked, share = now?.share ?? 1;
+  const why = [(now?.weak ?? share < 1) && "is below its average of 200 days", now?.wild && "swings more than usual"].filter(Boolean).join(" and ");
   return (
     <Card play="night" title="Night strategy" made={made} good={!!h} state={h ? `Holds ${count(h.stocks.length, "stock")}` : picked ? "Has chosen" : p.ready ? "Waits for the close" : "Still learning"}
       about={`Buys ${p.report?.model?.stocks ?? 30} stocks just before the market closes and sells them right after it opens the next trading day. Both happen while the market is open.`}
-      info={<><p>Much of what stocks earn happens between the close and the next open. Every evening a model of decision trees ranks about a thousand stocks by what similar stocks did over past nights. The best of them get the same money each.</p><p>When the market is below its average of 200 days, it only uses half of the money.</p></>}>
+      info={<><p>Much of what stocks earn happens between the close and the next open. Every evening a model of decision trees ranks about a thousand stocks by what similar stocks did over past nights. The best of them get the same money each.</p><p>It uses less money when the market is risky: half while the market is below its average of 200 days, and less the more it swings compared with what is usual.</p></>}>
       {h ? <>
         <p>Bought on {day(h.day)} at the close ({at(h.day, "16:00")}) for {usd(spent, 0)}. It sells at the next open, 09:30 New York.</p>
         <ul className="names" aria-label="Stocks it holds">{h.stocks.map((x) => <li key={x.symbol} title={`${num(x.qty)} at ${price(x.price)}`}>{x.symbol}</li>)}</ul></>
         : picked ? <><p>Out of {num(picked.ranked)} stocks it chose these on {day(picked.day)}. It buys them at the closing price.</p><ul className="names" aria-label="Stocks it chose">{picked.best.map((x) => <li key={x.symbol}>{x.symbol}</li>)}</ul></>
           : <p>{p.ready ? `It chooses ten minutes before the close: ${at(d, "15:50")}.` : "It starts on the first evening after the learning is done."}</p>}
-      {share < 1 && <Notice>The market is below its average of 200 days, so it uses half of its money.</Notice>}
+      {share < 1 && <Notice>The market {why}, so it uses {Math.round(share * 100)}% of the money. The rest stays out.</Notice>}
       <Late s={p.delay_s} />
     </Card>
   );

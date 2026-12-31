@@ -32,6 +32,12 @@ def add_plays(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
     folder = engine.nightly.folder
     one = threading.Lock()  # a replay of all years needs memory, so there is one at a time
 
+    def learning() -> dict[str, Any]:
+        v = {**engine.nightly.view(), "result": None}
+        if not v["running"] and not v["waits_for"] and engine.runs.busy():
+            v["waits_for"] = {"test": True}  # one small server does one thing at a time
+        return v
+
     def mock(start: date | None) -> tuple[show.Parts, float]:
         """The saved days and trades of both since the money was set, and the money before them. A night belongs to the day on which it is sold."""
         out: show.Parts = {}
@@ -49,7 +55,7 @@ def add_plays(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
 
     @api.get("/plays")
     def now(_: Any = me) -> dict:
-        return {**engine.plays.view(), "delay_s": engine.delay_s, "five_minutes": engine.five_minutes, "learning": {**engine.nightly.view(), "result": None}, "report": engine.nightly.report()}
+        return {**engine.plays.view(), "delay_s": engine.delay_s, "five_minutes": engine.five_minutes, "learning": learning(), "report": engine.nightly.report()}
 
     @api.get("/plays/results")
     def results(start: date | None = None, _: Any = me) -> dict:
@@ -78,7 +84,7 @@ def add_plays(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
     @api.get("/plays/test/options")
     def options(_: Any = me) -> dict:
         span = replay.span(folder)
-        return {"from": span and span[0], "to": span and span[1], "money": MONEY, "learning": {**engine.nightly.view(), "result": None}}
+        return {"from": span and span[0], "to": span and span[1], "money": MONEY, "learning": learning()}
 
     def again(start: date, end: date, money: float, doubled: bool) -> show.Parts:
         span = replay.span(folder)
