@@ -1,6 +1,6 @@
 """The engine on a made-up market whose clock can be moved, to try the screens of the day and the night strategy.
 
-    python tests/plays_server.py <port> [<port of the web app>]
+    python tests/plays_server.py <port> [<port of the web app> [<pretend money>]]
 
 GET /_to?day=2026-12-14&clock=15:51 moves the clock to a time in New York. The week starts on Monday, December 14.
 """
@@ -17,14 +17,18 @@ from pathlib import Path
 import uvicorn
 from plays_market import LEARNED, read_charts, ready, small
 
+from yaniv.api import plays as screens
 from yaniv.api.app import create_app
 from yaniv.clock import NY
 from yaniv.config import Config
 from yaniv.feed.delayed import DELAY_S
+from yaniv.plays import chart_mock, runner
 
 
 def main() -> None:
     port, web = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "3000"
+    for x in (screens, chart_mock, runner):
+        x.MONEY = float(sys.argv[3]) if len(sys.argv) > 3 else 10_000.0  # more than usual, so that the small market has many trades
     root = Path(tempfile.mkdtemp())
     m = small()
     shutil.copytree(ready(m, LEARNED), root / "plays")

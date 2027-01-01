@@ -669,3 +669,34 @@ def test_the_records_have_nights_and_what_is_still_held(both):
         assert row["over"] and row["night"]["trades"] > 0 and row["balance"] == pytest.approx(money, abs=0.02)
         assert money == pytest.approx(10_000 + sum(x["all"]["net"] for x in mine), abs=0.05)
         assert {t["part"] for t in records.of_day(b.repo, b.plays, b.mock, tuesday, pot)["trades"]} >= {"night"}
+
+
+def test_mock_starts_again_once_when_the_usual_amount_changes(client, monkeypatch):
+    c, e, d = client
+    held = e.plays.purse.state | {"holding": {"day": d.isoformat(), "ts": 0, "stocks": [{"symbol": "ZAA", "qty": 3, "price": 100.0, "rank": 1}]}}
+    e.plays.purse.state = held
+    before = len(e.repo.trades("charts"))
+    monkeypatch.setattr(runner, "MONEY", 1_000.0)
+    e._start_with(runner.MONEY)
+    assert e.plays.money == 1_000 and not e.plays.purse.held and [b.money for b in e.charts.books.values()] == [1_000] * 3
+    assert e.repo.get("paper_money") == 1_000 and len(e.repo.trades("charts")) == before > 0, "finished trades stay in the log"
+    assert all(b.state["counts"] > d.isoformat() for b in e.charts.books.values())
+    assert c.post("/plays/money", json={"money": 4_000}).json() == {"ok": True}
+    e._start_with(runner.MONEY)
+    assert e.plays.money == 4_000, "what somebody chose stays"
+
+
+def test_a_thousand_dollars_are_enough_and_never_more_is_used(past, learned):
+    first, last = date(2026, 11, 2), LEARNED
+    fees = FeeTable().table
+    for r in (chart_replay.run(past[2], first, last, 1_000, fees, style="many", nights=learned), replay.run(learned, first, last, 1_000, fees)):
+        trades = [t for _, ts in r.values() for t in ts]
+        money, used, steps = 1_000.0, 0.0, []
+        for t in trades:
+            size = t["qty"] * t["entry_price"]
+            steps += [(t["entry_ts"], 1, size, 0.0), (t["exit_ts"], 0, size, t["net"])]
+        for _, opens, size, net in sorted(steps):
+            used += size if opens else -size
+            money += net
+            assert used <= money * 1.03 and money > 0
+        assert len(trades) > 20

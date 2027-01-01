@@ -35,11 +35,13 @@ Open http://localhost:3000 and start a replay on the Test screen.
 
 ## The day and the night strategy
 
-Both run in Mock on Alpaca's free prices and share one pot of pretend money ($10,000 to start with). They use it one after the other: in the morning the night strategy sells, then the day strategy can use all of it, and ten minutes before the close it ends, so that the night strategy can. No dollar is in two trades at once. They start by themselves once `ALPACA_KEY_ID` and `ALPACA_SECRET_KEY` are set and the first learning is done. The code is in `engine/yaniv/plays/`.
+Both run in Mock on Alpaca's free prices and share one pot of pretend money ($1,000 to start with, and only what is there is used). They use it one after the other: in the morning the night strategy sells, then the day strategy can use all of it, and ten minutes before the close it ends, so that the night strategy can. No dollar is in two trades at once. They start by themselves once `ALPACA_KEY_ID` and `ALPACA_SECRET_KEY` are set and the first learning is done. The code is in `engine/yaniv/plays/`.
 
 **Night** (`night.py`, `ranker.py`, `features.py`). Ten minutes before the close it ranks the thousand most traded stocks and buys the 20 best at the closing price. It sells them at the next opening price. Both trades happen while the market is open. The ranking comes from XGBoost models that learned, from every night since 2016, which stocks did better than the others until the next open. While the S&P 500 is below its average of 200 days, only half of the money is used. When it swung more than 1.25 times as much as usual in the last 20 days, the share falls further, in proportion (`calm.py`), and with it the number of stocks, down to 10 (`night.how_many`).
 
 **Day** (`trend.py`, `minutes.py`). It knows how far each market usually is from its opening price at each time of day. When one is clearly further away, it joins the move, up or down. It looks every half hour, leaves when the move fades, and closes everything at 15:50 New York time. It trades up to 8 of 27 markets: seven index funds and the twenty stocks. Each year's markets are chosen from the years before. Each trade gets a quarter of the money, or what is still free, and nothing is borrowed.
+
+With $1,000 only about 7 or 8 of the 20 stocks of an evening are cheap enough for one whole share, so less of the money works than in the results below. An engine that began with another amount starts every pot again with $1,000 once.
 
 **What both did in the past**, in a replay as on the Test screen: $10,000, whole shares, after costs, with each year decided only by what was known before it (January 2019 to December 2026):
 
@@ -77,7 +79,7 @@ They never trade real money. They run only while Mock uses Alpaca's late prices,
 
 ## Chart reading
 
-The second way of deciding in Mock and in a test (`engine/yaniv/plays/chart*.py`). It uses no model for that. Reading charts is what it does by day; at night its money works in the night strategy, as that of the model does. All of them trade every day, each with $10,000 of its own, so the switch “Who decides” can be moved at any time and the same day can be compared.
+The second way of deciding in Mock and in a test (`engine/yaniv/plays/chart*.py`). It uses no model for that. Reading charts is what it does by day; at night its money works in the night strategy, as that of the model does. All of them trade every day, each with $1,000 of its own, so the switch “Who decides” can be moved at any time and the same day can be compared.
 
 **What it reads** (`charts.py`), in 27 charts, once for every minute:
 
@@ -90,7 +92,7 @@ The second way of deciding in Mock and in a test (`engine/yaniv/plays/chart*.py`
 
 **The balance of the market.** Each chart has three balance points for the day: the average price that was paid, yesterday's close and today's open. Half of its lean is on which side of these it is, the other half how far it has moved since yesterday, compared with a usual day. The average of all 27 is the lean of the market, from −100% to 100%. Older points, like yesterday's value area or the average price of five days, added nothing.
 
-**When it trades.** A price breaks through a level or a shape, in the direction in which the market leans, and is itself at least 0.4 of a usual day away from yesterday's close. The trade is closed when the lean is below 20%, when the price went half a usual day the wrong way, or at 15:50 New York time. At most four trades are open, with a quarter of the money each. There are three ways, each with $10,000 of its own:
+**When it trades.** A price breaks through a level or a shape, in the direction in which the market leans, and is itself at least 0.4 of a usual day away from yesterday's close. The trade is closed when the lean is below 20%, when the price went half a usual day the wrong way, or at 15:50 New York time. At most four trades are open, with a quarter of the money each. There are three ways, each with money of its own:
 
 | By day alone, after costs | 2016 to 2022, a year | 2023 to 2026, a year | Largest fall | Trades a day | Doubled costs, 2019 to 2026 |
 | --- | --- | --- | --- | --- | --- |

@@ -35,7 +35,7 @@ from .model import Sec
 from .modes import NAMES, Modes
 from .modes import in_words as modes_in_words
 from .pace import limits
-from .plays import records
+from .plays import records, runner
 from .plays.chart_mock import ChartMock
 from .plays.chart_study import ChartStudy
 from .plays.nightly import READY_S, Nightly
@@ -58,6 +58,7 @@ from .wide import in_words as wide_in_words
 log = logging.getLogger(__name__)
 T = TypeVar("T")
 
+STARTS = "play:starts"  # the usual amount that Mock was last started with
 EARLY_S = 600  # connect ten minutes before the open
 CLOSE_DELAY_S = 0.15  # wait this long after a second ends for its last events
 CHECKPOINT_S = 60
@@ -154,6 +155,8 @@ class LiveEngine:
         self.viewers: Callable[[], int] = lambda: 0
         self.last_used = time.monotonic()
         self.on_idle: Callable[[], None] | None = None
+        if self.delay_s:
+            self._start_with(runner.MONEY)
 
     # ------------------------------------------------------------------------------------------
     # Main loop
@@ -667,6 +670,20 @@ class LiveEngine:
     def _nightly_done(self, _result: dict[str, Any], _runs: int) -> None:
         if said := plays_in_words(self._report_before, self.nightly.report()):
             self._say("plays", said, alert=True)
+
+    def _start_with(self, money: float) -> None:
+        """Once after the usual amount was changed, every pot of Mock starts again with it. What somebody sets later stays."""
+        if self.repo.get(STARTS) == money:
+            return
+        if self.plays.pot["began"] != money:
+            self.plays.set_money(money)
+            self._plays_say("day", f"The money of the model was set to {money:,.0f} dollars. It starts again from there.", False)
+        for style, b in self.charts.books.items():
+            if b.state["began"] != money:
+                b.set_money(money)
+                self._plays_say(style, f"The money of chart reading was set to {money:,.0f} dollars. It starts again from there.", False)
+        self.repo.set("paper_money", money)  # of the older model
+        self.repo.set(STARTS, money)
 
     def _plays_say(self, play: str, text: str, alert: bool) -> None:
         self._say(play, text, alert=alert)

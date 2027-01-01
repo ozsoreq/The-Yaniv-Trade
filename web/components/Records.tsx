@@ -59,16 +59,17 @@ function One({ pot, rows, dates, open, setOpen }: { pot: Pot; rows: DayRecord[];
   return (
     <table className="pivot">
       <thead>
-        {nights && <tr><th rowSpan={2}>Day</th><th colSpan={2} className="first">Night strategy</th><th colSpan={2} className="first">{pot === "model" ? "Day strategy" : "Chart reading by day"}</th><th colSpan={7} className="first">Both together</th><th rowSpan={2} className="n first">Nasdaq</th></tr>}
-        <tr>{!nights && <th>Day</th>}{nights && <><th className="n first">Trades</th><th className="n">After costs</th><th className="n first">Trades</th><th className="n">After costs</th></>}
-          <th className="n first">Trades</th><th className="n">Won</th><th className="n">Total invested</th><th className="n">Before costs</th><th className="n">Costs</th><th className="n">After costs</th><th className="n">Balance</th>{!nights && <th className="n first">Nasdaq</th>}</tr>
+        {nights && <tr><th rowSpan={2}>Day</th><th rowSpan={2} className="n first">Nasdaq</th><th colSpan={2} className="first">Night strategy</th><th colSpan={2} className="first">{pot === "model" ? "Day strategy" : "Chart reading by day"}</th><th colSpan={7} className="first">Both together</th></tr>}
+        <tr>{!nights && <><th>Day</th><th className="n first">Nasdaq</th></>}{nights && <><th className="n first">Trades</th><th className="n">After costs</th><th className="n first">Trades</th><th className="n">After costs</th></>}
+          <th className="n first">Trades</th><th className="n">Won</th><th className="n">Total invested</th><th className="n">Before costs</th><th className="n">Costs</th><th className="n">After costs</th><th className="n">Balance</th></tr>
       </thead>
       <tbody>{dates.map((date) => { const d = of[date], on = open === date; return (
         <Fragment key={date}><tr>
           <td className="nowrap"><button className="link" aria-expanded={on} onClick={() => setOpen(on ? null : date)}><span aria-hidden>{on ? "▾" : "▸"}</span> {day(date)}</button><Star d={d} />{(d.held > 0 || (!d.over && date >= nyDay(Date.now() / 1000))) && <><br /><span className="small muted">{d.held ? `Holds ${count(d.held, "stock")}` : "Not finished"}</span></>}</td>
-          {cells(d.night, d.day, d.all, paid(d))}<td className="n">{d.balance === null ? "–" : usd(d.balance)}</td><td className="n first"><Move v={d.nasdaq} />{d.nasdaq != null && date === nyDay(Date.now() / 1000) && !d.over && <><br /><span className="small muted">so far</span></>}</td></tr>
+          <td className="n first"><Move v={d.nasdaq} />{d.nasdaq != null && date === nyDay(Date.now() / 1000) && !d.over && <><br /><span className="small muted">so far</span></>}</td>
+          {cells(d.night, d.day, d.all, paid(d))}<td className="n">{d.balance === null ? "–" : usd(d.balance)}</td></tr>
           {on && <tr className="inside"><td colSpan={wide}><Details pot={pot} date={date} /></td></tr>}</Fragment>); })}</tbody>
-      <tfoot><tr><th scope="row">{shown.length === rows.length ? "All days" : "Days without *"}</th>{cells(sums[0], sums[1], sums[2]!, shown.reduce((a, d) => a + paid(d), 0))}<td /><td className="n first"><Move v={together(shown)} /></td></tr></tfoot>
+      <tfoot><tr><th scope="row">{shown.length === rows.length ? "All days" : "Days without *"}</th><td className="n first"><Move v={together(shown)} /></td>{cells(sums[0], sums[1], sums[2]!, shown.reduce((a, d) => a + paid(d), 0))}<td /></tr></tfoot>
     </table>
   );
 }

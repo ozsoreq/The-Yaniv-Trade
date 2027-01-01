@@ -44,7 +44,7 @@ from .replay import PARTS, day_rules, of_day
 from .version import CODE
 
 log = logging.getLogger(__name__)
-MONEY = 10_000.0
+MONEY = 1_000.0  # with which every pot of Mock starts, and a test, unless somebody asks for another amount
 PICK_S = 600  # before the close
 SETTLED_S = 60  # after the open or the close, for its official price
 LOOK_S = 5
