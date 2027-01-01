@@ -10,9 +10,13 @@ from typing import Any
 
 from ..study import RETRY_S, PriceStudy
 from .chart_bars import CODE, Bars, Record
+from .live_learn import LiveRecord
+from .live_model import CODE as LIVE_CODE
 from .nightly import Nightly
 
-ROOM = 900 * 1024 * 1024  # eight years of charts and some air
+MONTHS = 125  # of eleven years, nearly
+BOTH = f"{CODE}-{LIVE_CODE}"
+ROOM = 900 * 1024 * 1024  # eleven years of charts and some air
 
 
 class ChartStudy(PriceStudy):
@@ -26,7 +30,7 @@ class ChartStudy(PriceStudy):
     def __init__(self, *args: Any, **more: Any):
         super().__init__(*args, **more)
         self.bars = Bars(self.folder / "bars", self.alpaca, self._tell)
-        self.record = Record(self.folder / "read")
+        self.record, self.live = Record(self.folder / "read"), LiveRecord(self.folder / "live")
 
     def waits_for(self) -> dict[str, Any] | None:
         if no := self.cannot():
@@ -34,12 +38,12 @@ class ChartStudy(PriceStudy):
         if self.busy_time():
             return {"close": True}
         done = self.repo.get(self.name) or {}
-        return {"next": True} if done.get("evening") == self.evening().isoformat() and done.get("code") == CODE else None
+        return {"next": True} if done.get("evening") == self.evening().isoformat() and done.get("code") == BOTH else None
 
     async def collect(self) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
-        if len(self.bars.months()) < 90 and shutil.disk_usage(self.folder).free < ROOM:
-            raise OSError(errno.ENOSPC, "no room for eight years of charts")
+        if len(self.bars.months()) < MONTHS and shutil.disk_usage(self.folder).free < ROOM:
+            raise OSError(errno.ENOSPC, "no room for eleven years of charts")
         self._until = self.evening()
         await self.bars.collect(self._until)
 
@@ -55,9 +59,9 @@ class ChartStudy(PriceStudy):
         if self.why:  # some days are missing, so it is tried again
             self._not_before = time.monotonic() + RETRY_S
         else:
-            self.repo.set(self.name, {**result, "evening": self._until.isoformat(), "code": CODE})
+            self.repo.set(self.name, {**result, "evening": self._until.isoformat(), "code": BOTH})
         return 0
 
     def look(self) -> dict[str, Any]:
-        span = self.record.span()
-        return {**self.view(), "months": len(self.bars.months()), "read": span and [d.isoformat() for d in span]}
+        spans = {k: r.span() for k, r in (("read", self.record), ("live", self.live))}
+        return {**self.view(), "months": len(self.bars.months()), **{k: s and [d.isoformat() for d in s] for k, s in spans.items()}}

@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { day, dayRange } from "@/lib/format";
 import { useAction } from "@/lib/hooks";
-import { nameOfBrain, testOf, type Brain, type Other, type PlayResults, type PlayTestOptions } from "@/lib/plays";
+import { nameOfBrain, testOf, WHO, type Brain, type Other, type PlayResults, type PlayTestOptions } from "@/lib/plays";
 import { LearningNow } from "./Learning";
 import { PlayPerformance, PlayTrades } from "./PlayPerformance";
 import { Failed, Head, Icon, Notice, Progress, Seg } from "./ui";
@@ -15,9 +15,9 @@ const back = (to: string, months: number) => { const d = new Date(`${to}T00:00:0
 const query = (a: Asked) => `start=${a.from}&end=${a.to}&money=${a.money}&doubled=${a.doubled}`;
 const SLOW_MS = 150_000; // all years at once, on a small machine that is also learning
 
-/** The model or the chart reader on any past days, in a few seconds. */
-export function PlaysTest({ brain, model, charts, tabs }: { brain: Brain; model: PlayTestOptions; /** An older engine does not have it. */ charts: PlayTestOptions | null; tabs: ReactNode }) {
-  const o = brain !== "model" && charts ? charts : model;
+/** The model, the chart reader or the live model on any past days, in a few seconds. */
+export function PlaysTest({ brain, options, tabs }: { brain: Brain; /** Of each that can be tested. An older engine does not have all of them. */ options: Partial<Record<Brain, PlayTestOptions>> & { model: PlayTestOptions }; tabs: ReactNode }) {
+  const o = options[brain] ?? options.model;
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [money, setMoney] = useState(String(o.money));
@@ -29,8 +29,8 @@ export function PlaysTest({ brain, model, charts, tabs }: { brain: Brain; model:
     const can = (x: string) => x >= first && x <= last;
     setTo((x) => (can(x) ? x : last)); setFrom((x) => (can(x) ? x : back(last, 12) > first ? back(last, 12) : first));
   } }, [first, last]);
-  const head = <><Head title="Test">Try the model or chart reading on past days with pretend money. No order ever leaves the system, and Mock goes on undisturbed.</Head>{tabs}</>;
-  if (!o.from || !o.to) return <>{head}{brain !== "model" ? <ChartsLoading v={o.learning} /> : <LearningNow v={o.learning} first />}</>;
+  const head = <><Head title="Test">Try each way of deciding on past days with pretend money. No order ever leaves the system, and Mock goes on undisturbed.</Head>{tabs}</>;
+  if (!o.from || !o.to) return <>{head}{brain !== "model" ? <ChartsLoading v={o.learning} name={WHO[brain]} /> : <LearningNow v={o.learning} first />}</>;
   const asked: Asked = { brain, from, to, money: Number(money), doubled };
   const start = (months: number) => (months && back(last, months) > first ? back(last, months) : first);
   return (
@@ -39,9 +39,8 @@ export function PlaysTest({ brain, model, charts, tabs }: { brain: Brain; model:
       <form className="panel" onSubmit={(e) => { e.preventDefault(); void test.run(async () => {
         const r = await api.get<PlayResults>(testOf(brain) + query(asked), SLOW_MS);
         setDone({ asked, r, others: [] });
-        const rest: Brain[] = charts ? ["model", "charts"] : ["model"];
-        for (const b of rest.filter((x) => x !== brain)) { // the same days decided in the other way, to compare
-          const span = b === "model" ? model : charts;
+        for (const b of (Object.keys(options) as Brain[]).filter((x) => x !== brain)) { // the same days decided in the other ways, to compare
+          const span = options[b];
           if (!span?.from || !span.to || span.from > from || span.to < to) continue;
           const other = await api.get<PlayResults>(testOf(b) + query(asked), SLOW_MS).catch(() => null);
           if (other) setDone((d) => d && { ...d, others: [...d.others, { name: nameOfBrain(b, !!other.night), s: other.both }] });
@@ -61,7 +60,7 @@ export function PlaysTest({ brain, model, charts, tabs }: { brain: Brain; model:
       {done && done.asked.brain === brain && <>
         <PlayPerformance r={done.r} brain={done.asked.brain} others={done.others} empty="No trades on these days." tools={<div className="row"><span className="small muted">{dayRange(done.r.curve[0].date, done.r.curve[done.r.curve.length - 1].date)}{done.asked.doubled && ", doubled costs"}</span>
           <button className="btn small" disabled={log.busy} title="Every day and every trade in one file" onClick={() => void log.run(() => api.download(testOf(done.asked.brain).replace("/test?", "/test/log?") + query(done.asked), `test-${done.asked.brain === "model" ? "" : `${done.asked.brain}-`}${done.asked.from}-${done.asked.to}.txt`, SLOW_MS))}>{log.busy ? "Preparing…" : "Download log"}</button></div>}
-          note={done.asked.brain !== "model" ? "By day, every minute was decided with only the minutes before it, by rules that were chosen by looking at 2016 to 2022. At night, every year was decided by a model that knew only the years before it, but the recipe was found by people who had seen these years. So expect less than this from now on." : "Every year was decided by a model that knew only the years before it. The recipe itself was found by people who had seen these years, which makes the past look better than the future will be."} />
+          note={done.asked.brain === "live" ? "Every year was decided by models that knew only the years before it, and each minute with only the minutes before it. But this way was picked as the best of about twenty that were tried on these same years. So expect less than this from now on." : done.asked.brain !== "model" ? "By day, every minute was decided with only the minutes before it, by rules that were chosen by looking at 2016 to 2022. At night, every year was decided by a model that knew only the years before it, but the recipe was found by people who had seen these years. So expect less than this from now on." : "Every year was decided by a model that knew only the years before it. The recipe itself was found by people who had seen these years, which makes the past look better than the future will be."} />
         <Failed text={log.error} />
         <PlayTrades trades={done.r.trades} total={done.r.both.count} />
       </>}
@@ -70,12 +69,12 @@ export function PlaysTest({ brain, model, charts, tabs }: { brain: Brain; model:
   );
 }
 
-function ChartsLoading({ v }: { v: PlayTestOptions["learning"] }) {
+function ChartsLoading({ v, name }: { v: PlayTestOptions["learning"]; name: string }) {
   if (v.waits_for || (v.error && !v.running)) return <LearningNow v={v} first />;
   const share = v.running && v.total ? v.done! / v.total : 0;
   return (
     <section className="panel" role="status"><div className="panel-head"><h2>Loading the charts of the past</h2><span className="tag">{Math.floor(share * 100)}%</span></div>
       <Progress label="Progress of the loading" done={share} />
-      <p className="muted">{v.step ?? "It starts in a moment"}. Every minute of 27 charts since 2019 is loaded once, which takes about half an hour. Then you can test any of these days in seconds. Chart reading in Mock does not wait for this. You can close this page.</p></section>
+      <p className="muted">{v.step ?? "It starts in a moment"}. Every minute of 27 charts since 2016 is loaded once, which takes about half an hour. Then you can test any day since 2019 in seconds. {name === WHO.charts ? "Chart reading in Mock does not wait for this." : "The live model in Mock starts on the first day after that."} You can close this page.</p></section>
   );
 }

@@ -10,16 +10,21 @@ from typing import Any
 
 from ..clock import ny_datetime
 from .charts import STYLE
+from .live_model import LIVE
 
 NEWEST = 200  # trades that are listed
 GROUPS = 12  # best and worst stocks that are listed
 YEAR = 252  # trading days
 Parts = dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]]  # the days and the finished trades of each strategy
 LONG = 200  # days from which a result is also said for a year
+SAID = {STYLE: "chart reader", LIVE: "live model"}
 CHARTS = """Everything below was made with pretend money. Times are New York time.
 The chart reader follows 27 charts minute by minute, and buys SPY, QQQ, SMH and XLK while the market as a whole leans up and the fund itself is well above yesterday's close.
 It sells when the market comes back into balance, and everything a quarter of an hour before the market closes. No model is involved in that.
 At night its money works in the night strategy, which buys the stocks that a model likes best at the close and sells them at the next open."""
+LIVE_ABOUT = """Everything below was made with pretend money. Times are New York time.
+The live model looks at 27 markets every ten minutes and says what it expects of each for the next hour. It buys those of which it expects clearly more than a trade costs, and sells them when it expects no further rise, or a quarter of an hour before the market closes.
+At night its money works in the night strategy, which buys the stocks that another model likes best at the close and sells them at the next open."""
 ABOUT = """Everything below was made with pretend money. Times are New York time.
 The night strategy buys the stocks that its model likes best at the closing price and sells them at the next opening price.
 The day strategy follows unusually strong rises of a few funds and stocks and sells everything a quarter of an hour before the market closes.
@@ -142,7 +147,7 @@ def log_text(title: str, facts: dict[str, Any], parts: Parts, money: float, note
     out += [f"## {whole}\n" + json.dumps({k: v for k, v in stats(views["both"], every, money).items() if k != "by"}, indent=1),
             "### Days\n" + table([{k: d[k] for k in ("day", "start_equity", "end_equity", "net")} for d in views["both"]])]
     for p, (days, trades) in parts.items():
-        out += [f"## The {'chart reader' if p == STYLE else p + ' strategy'}\n" + json.dumps({k: v for k, v in stats(views[p], trades, money, len(parts) == 1).items() if k != "by"}, indent=1),
+        out += [f"## The {SAID.get(p, p + ' strategy')}\n" + json.dumps({k: v for k, v in stats(views[p], trades, money, len(parts) == 1).items() if k != "by"}, indent=1),
                 "### Days\n" + table([{k: d[k] for k in ("day", "start_equity", "end_equity", "net", "cost", "trades", "wins")} for d in days]),
                 "### Trades\n" + table([{"stock": t["symbol"], "side": t["side"], "shares": t["qty"], "opened": _time(t["entry_ts"]), "closed": _time(t["exit_ts"]), "open_price": t["entry_price"],
                                         "close_price": t["exit_price"], "before_costs": t["gross"], "costs": t["cost"], "after_costs": t["net"], "why": t["reason"], "closed_because": t["exit_reason"]}

@@ -119,8 +119,8 @@ class LiveEngine:
         self.chart_study = ChartStudy(repo, store, cfg, lambda _result, _runs: None, alpaca=self.nightly.alpaca, now=self.now)
         self.charts = ChartMock(repo, self.chart_study.folder, self.chart_study.alpaca if self.delay_s else None, self.now, self._plays_say, lambda: self.killed)
         self.charts.on = self.plays.on
-        self.plays.purses += [self.charts.book.purse, *self.charts.older.values()]
-        self.brain = "charts" if (repo.get("play:brain") or "model") != "model" else "model"  # whose money the screens show. Both trade every day, each with money of its own
+        self.plays.purses += [*(b.purse for b in self.charts.books.values()), *self.charts.older.values()]
+        self.brain = {"model": "model", "live": "live"}.get(repo.get("play:brain") or "model", "charts")  # whose money the screens show. All trade every day, each with money of its own
         self._report_before: dict[str, Any] | None = None
         self.trader: Trader | None = None
         self.broker: SimBroker | TastyBroker | None = None
@@ -678,9 +678,10 @@ class LiveEngine:
         if self.plays.pot["began"] != money:
             self.plays.set_money(money)
             self._plays_say("day", f"The money of the model was set to {money:,.0f} dollars. It starts again from there.", False)
-        if self.charts.book.state["began"] != money:
-            self.charts.book.set_money(money)
-            self._plays_say("charts", f"The money of chart reading was set to {money:,.0f} dollars. It starts again from there.", False)
+        for k, b in self.charts.books.items():
+            if b.state["began"] != money:
+                b.set_money(money)
+                self._plays_say(k, f"The money of {b.way.name.lower()} was set to {money:,.0f} dollars. It starts again from there.", False)
         self.repo.set("paper_money", money)  # of the older model
         self.repo.set(STARTS, money)
 
@@ -929,7 +930,7 @@ class LiveEngine:
         """What the chosen way of deciding made today."""
         if not self.plays.alpaca or self.mode != "paper":
             return None
-        return self.charts.book.made_today() if self.brain == "charts" else self.plays.today()
+        return self.plays.today() if self.brain == "model" else self.charts.books[self.brain].made_today()
 
     def _from_records(self) -> dict[str, Any]:
         _, info = self.repo.active_weights()

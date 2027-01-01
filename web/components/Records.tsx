@@ -61,7 +61,7 @@ function One({ pot, rows, dates, open, setOpen }: { pot: Pot; rows: DayRecord[];
   return (
     <table className="pivot">
       <thead>
-        {nights && <tr><th rowSpan={2}>Day</th><th rowSpan={2} className="n first">Nasdaq</th><th rowSpan={2} className="n first">Money traded</th><th rowSpan={2} className="n">Total balance</th><th colSpan={2} className="first">Night strategy</th><th colSpan={2} className="first">{pot === "model" ? "Day strategy" : "Chart reading by day"}</th><th colSpan={6} className="first">Both together</th></tr>}
+        {nights && <tr><th rowSpan={2}>Day</th><th rowSpan={2} className="n first">Nasdaq</th><th rowSpan={2} className="n first">Money traded</th><th rowSpan={2} className="n">Total balance</th><th colSpan={2} className="first">Night strategy</th><th colSpan={2} className="first">{pot === "model" ? "Day strategy" : pot === "live" ? "Live model by day" : "Chart reading by day"}</th><th colSpan={6} className="first">Both together</th></tr>}
         <tr>{!nights && <><th>Day</th><th className="n first">Nasdaq</th><th className="n first">Money traded</th><th className="n">Total balance</th></>}{nights && <><th className="n first">Trades</th><th className="n">After costs</th><th className="n first">Trades</th><th className="n">After costs</th></>}
           <th className="n first">Trades</th><th className="n">Won</th><th className="n">Total invested</th><th className="n">Before costs</th><th className="n">Costs</th><th className="n">After costs</th></tr>
       </thead>

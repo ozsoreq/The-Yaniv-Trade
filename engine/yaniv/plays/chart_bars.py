@@ -18,7 +18,7 @@ from .charts import FIELDS, MINUTES, Desk, Reader, day
 from .minutes import MARKETS, split
 
 SINCE = date(2019, 1, 1)  # the first day that is shown, the same as for the model
-FIRST = date(2018, 11, 1)  # what is read before it
+FIRST = date(2016, 1, 4)  # the live model learns from the days before
 SCALE = 1e4  # prices are kept as whole numbers of this part of a dollar
 FULL = 330  # minutes with a trade that a day must have
 AT_ONCE = 7  # charts in one request, so that a month of them fits in the memory
@@ -80,6 +80,22 @@ class Bars:
     def newest(self) -> date | None:
         return self.days_of(self.months()[-1])[-1] if self.months() else None
 
+    def arrays(self, month: str, only: set[date] | None = None) -> Iterator[tuple[date, np.ndarray]]:
+        """Day by day as markets × minutes × fields. Unknown for a chart that is not there."""
+        if not self._file(month).exists():
+            return
+        with np.load(self._file(month)) as z:
+            days, names, x = z["days"].tolist(), z["markets"].tolist(), z["x"]
+        scale = np.array([SCALE if k != "v" else 1.0 for k in FIELDS])
+        at = [(self.markets.index(n), j) for j, n in enumerate(names) if n in self.markets]
+        for i, d in enumerate(days):
+            if only is None or d in only:
+                out = np.full((len(self.markets), MINUTES, len(FIELDS)), np.nan)
+                for to, j in at:
+                    if x[i, j, 0, 0] > 0:
+                        out[to] = x[i, j] / scale
+                yield d, out
+
     def read(self, month: str, only: set[date] | None = None) -> Iterator[tuple[date, dict[str, Rows]]]:
         """Day by day, all charts of it."""
         if not self._file(month).exists():
@@ -132,7 +148,7 @@ class Bars:
             b = (a + timedelta(days=31)).replace(day=1) - timedelta(days=1)
             have = await asyncio.to_thread(self.days_of, month)
             if todo := [d for d in full_days(max(a, self.first), min(b, until)) if d not in have]:
-                self.tell("Loading the charts of eight years" if n > 1 else "Loading the newest charts", n / len(months))
+                self.tell("Loading the charts of eleven years" if n > 1 else "Loading the newest charts", n / len(months))
                 got = await self.fetch(todo)
                 await asyncio.to_thread(self._add, month, got)
 
@@ -156,6 +172,10 @@ class Record:
     def __init__(self, folder: Path):
         self.folder = folder
 
+    def code(self) -> str:
+        """Of the rules that made it."""
+        return CODE
+
     def _file(self, month: str) -> Path:
         return self.folder / f"{month}.json"
 
@@ -164,7 +184,7 @@ class Record:
             doc = json.loads(self._file(month).read_text())
         except (OSError, ValueError):
             return None
-        return doc if doc["code"] == CODE else None
+        return doc if doc["code"] == self.code() else None
 
     def update(self, bars: Bars, tell: Callable[[float], None] = lambda share: None) -> int:
         """Read every month that is new, has grown, or was read by other rules. The newest comes first."""

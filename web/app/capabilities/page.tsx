@@ -38,7 +38,7 @@ export default function CapabilitiesPage() {
     <>
       <Head title="Capabilities" actions={<span className="tag" title={data.versions[0]?.note}>Version {data.version}, {day(data.versions[0]?.created_at ?? "")}</span>}>Pick how much risk to take, or set everything yourself. Changes apply to new trades at once; open trades keep the rules they started with.</Head>
       {data.locked && <Locked />}
-      {status?.five_minutes === false && <Notice>This page only steers the older five-minute trades, which are off now. The model and chart reading on the Mock screen have values of their own for every stock, and work them out again every evening. You can see them there.</Notice>}
+      {status?.five_minutes === false && <Notice>This page only steers the older five-minute trades, which are off now. The choices on the Mock screen have values of their own for every stock, and work them out again every evening. You can see them there.</Notice>}
       {saved && n === 0 && <section className="panel"><h2>Saved as version {saved.version}</h2>{saved.changes.length > 0 ? <Changes list={saved.changes} /> : <p className="muted">Which stocks have their own setting changed. No value is different now.</p>}</section>}
       {modes.data && <RiskPicker m={modes.data} shown={shown} onShow={pick} onUsed={used} locked={data.locked} live={data.mode === "live"} unsaved={n > 0} />}
       {shown === "custom" && <CapabilityEditor doc={doc} onChange={setDoc} meta={data.meta} symbols={data.symbols} locked={data.locked} />}

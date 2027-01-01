@@ -16,6 +16,7 @@ from yaniv.clock import NY, session
 from yaniv.costs import FeeTable
 from yaniv.plays import chart_bars, chart_mock, chart_replay, replay, runner
 from yaniv.plays.chart_bars import Bars, Record, full_days, grid
+from yaniv.plays.chart_replay import CHARTS
 from yaniv.plays.charts import (
     CLOCKS,
     END,
@@ -380,7 +381,7 @@ class Both(Bench):
         super().start()
         self.mock._began_at = -1e9
         self.plays = runner.Plays(self.repo, self.plays_folder, self.m.alpaca(lambda: self.t), lambda: self.t, lambda play, text, alert: self.said.append(text), lambda: self.killed)
-        self.plays.purses += [self.mock.book.purse, *self.mock.older.values()]
+        self.plays.purses += [*(b.purse for b in self.mock.books.values()), *self.mock.older.values()]
 
     def go(self, *moments: float):
         async def all_():
@@ -425,9 +426,9 @@ def test_at_night_its_money_works_in_the_night_strategy(both):
         b.go(s.close_ts + 66, s.close_ts + 130)
         assert x.state["last"] == d.isoformat() and 0 < x.purse.held <= x.money
         assert {y["symbol"] for y in x.purse.state["holding"]["stocks"]} == {y["symbol"] for y in b.plays.night["holding"]["stocks"]}
-    ids = [t["id"] for mode in ("night", chart_mock.NIGHT) for t in b.repo.trades(mode)]
+    ids = [t["id"] for mode in ("night", CHARTS.night) for t in b.repo.trades(mode)]
     assert len(ids) == len(set(ids)) > 30, "each pot has trades of its own"
-    nights, mine = b.repo.daily(chart_mock.NIGHT), b.repo.daily("charts")
+    nights, mine = b.repo.daily(CHARTS.night), b.repo.daily("charts")
     assert [y["day"] for y in nights] == days == [y["day"] for y in mine]
     assert x.money == pytest.approx(10_000 + sum(y["net"] for y in [*nights, *mine]), abs=0.02)
     assert nights[1]["start_equity"] == pytest.approx(mine[0]["end_equity"], abs=0.011)
@@ -604,7 +605,7 @@ def test_the_evening_loads_and_reads_the_new_charts(past, tmp_path):
 def test_the_records_of_every_day_can_be_traced_back(client):
     c, e, d = client
     r = c.get("/mock/days").json()
-    assert [p["key"] for p in r["pots"]] == ["charts"], "only what has records"
+    assert [p["key"] for p in r["pots"]] == ["charts", "live"], "only what has records, also a day without a trade"
     row = next(x for x in r["days"] if x["pot"] == "charts")
     assert row["date"] == d.isoformat() and row["over"] and row["counts"] and row["night"] is None and row["date"] == r["days"][0]["date"]
     assert row["balance"] == c.get("/charts").json()["money"] == pytest.approx(10_000 + row["all"]["net"], abs=0.02)

@@ -739,7 +739,7 @@ def test_no_answer_log_or_record_contains_a_key(runnable, caplog):
     for route in app.routes:
         if "GET" in (getattr(route, "methods", None) or ()):
             path = route.path.replace("{symbol}", "NVDA").replace("{run_id}", "x").replace("{day}", "2026-12-01")
-            nothing_yet = path.startswith(("/plays/test", "/charts/test")) and "options" not in path  # it says that nothing was learned yet
+            nothing_yet = path.startswith(("/plays/test", "/charts/test", "/live-model/test")) and "options" not in path  # it says that nothing was learned yet
             r = c.get(path + ("?day=2026-12-01&start=1&end=2" if "prices" in path else "?start=2026-01-01&end=2026-02-01" if nothing_yet else ""), headers=h)
             assert r.status_code in (200, 404, 409 if nothing_yet else 200), (path, r.text)
             seen.append(r.text)

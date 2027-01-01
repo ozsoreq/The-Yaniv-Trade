@@ -28,7 +28,7 @@ export function PlayPerformance({ r, brain, others = [], tools, empty, note, ope
   const years = Object.entries(s?.years ?? {});
   const looks: [Look, string][] = [["worth", "Balance"], ["drop", "Drop from peak"], ...(days.length > 1 && days.length <= FEW_DAYS ? [["days", "By day"] as [Look, string]] : []), ...(years.length > 1 ? [["years", "By year"] as [Look, string]] : [])];
   const shown = looks.some(([k]) => k === look) ? look : "worth";
-  const by: Dim = (dim === "strategy" && (part !== "both" || !parts.length)) || (dim === "reason" && (model || part === "night")) ? "stock" : dim;
+  const by: Dim = (dim === "strategy" && (part !== "both" || !parts.length)) || (dim === "reason" && (brain !== "charts" || part === "night")) ? "stock" : dim;
   const groups = s?.by[by] ?? [];
   return (
     <section className="panel perf" aria-label="Performance">
@@ -44,7 +44,7 @@ export function PlayPerformance({ r, brain, others = [], tools, empty, note, ope
           </div>
           <div className="perf-side">
             <h3>Profit after costs by {by === "exit" ? "reason for closing" : by === "reason" ? "what it saw" : by}</h3>
-            <Seg label="Group by" value={by} onChange={setDim} options={[["stock", "Stock"], ...(!model && part !== "night" ? [["reason", "What it saw"] as [Dim, string]] : []), ...(parts.length && part === "both" ? [["strategy", "Strategy"] as [Dim, string]] : []), ["side", "Side"], ["exit", "Exit"]]} />
+            <Seg label="Group by" value={by} onChange={setDim} options={[["stock", "Stock"], ...(brain === "charts" && part !== "night" ? [["reason", "What it saw"] as [Dim, string]] : []), ...(parts.length && part === "both" ? [["strategy", "Strategy"] as [Dim, string]] : []), ["side", "Side"], ["exit", "Exit"]]} />
             <HBars rows={groups.map((g) => ({ key: g.key, label: nameOf(by, g.key), value: g.net, tip: `${count(g.trades, "trade")}, ${pct((g.wins / g.trades) * 100, 0)} won, ${usd(g.cost)} in costs` }))} format={(v) => signed(v, Math.abs(v) >= 10_000 ? 0 : 2)} />
             {by === "stock" && s.by.stock.length >= 24 && <p className="tiny">The 12 best and the 12 worst stocks.</p>}
             <dl className="facts">
@@ -109,7 +109,7 @@ function Compare({ r, brain, others }: { r: PlayResults; brain: Brain; others: O
 }
 
 function Years({ r, part, table }: { r: PlayResults; part: Part; table: boolean }) {
-  const rows = Object.entries(r[part]?.years ?? {}), parts = (["night", "day", "charts", "both"] as const).filter((p) => r[p]);
+  const rows = Object.entries(r[part]?.years ?? {}), parts = (["night", "day", "charts", "live", "both"] as const).filter((p) => r[p]);
   if (!table) return <HBars rows={rows.map(([y, v]) => ({ key: y, label: y, value: v, tip: `${signedPct(v, 1)} after costs in ${y}` }))} format={(v) => signedPct(v, 1)} />;
   return <div className="perf-table"><table><thead><tr><th>Year</th>{parts.map((p) => <th key={p} className="n">{parts.length > 1 ? PART[p] : "After costs"}</th>)}</tr></thead>
     <tbody>{[...rows].reverse().map(([y]) => <tr key={y}><td>{y}</td>{parts.map((p) => { const v = r[p]!.years[y]; return <td key={p} className={`n ${v === undefined ? "" : tone(v)}`}>{v === undefined ? "–" : signedPct(v, 1)}</td>; })}</tr>)}</tbody></table></div>;
@@ -134,7 +134,7 @@ export function PlayTrades({ trades, total }: { trades: Trade[]; total: number }
       <div className="scroll"><table className="fold three">
         <thead><tr><th>Opened</th><th>Stock</th><th>{charts ? "Side" : "Strategy"}</th><th className="n">Shares</th><th className="n">In</th><th className="n">Out</th><th>Closed</th><th className="n">Costs</th><th className="n">After costs</th><th>Why</th></tr></thead>
         <tbody>{rows.map((t) => <tr key={t.id}>
-          <td className="nowrap" title={`${il(t.entry_ts)} Israel`}>{when(t.entry_ts)}</td><td className="strong" data-k="Stock">{t.symbol}</td><td className="nowrap" data-k={charts ? "Side" : "Strategy"}>{charts ? (t.side === "short" ? "Short" : "Bought") : <>{t.setup === "night" ? "Night" : t.setup === "day" ? "Day" : PART[t.setup] ? "Chart" : t.setup}{t.side === "short" && ", short"}</>}</td>
+          <td className="nowrap" title={`${il(t.entry_ts)} Israel`}>{when(t.entry_ts)}</td><td className="strong" data-k="Stock">{t.symbol}</td><td className="nowrap" data-k={charts ? "Side" : "Strategy"}>{charts ? (t.side === "short" ? "Short" : "Bought") : <>{t.setup === "night" ? "Night" : t.setup === "day" ? "Day" : t.setup === "live" ? "Live" : PART[t.setup] ? "Chart" : t.setup}{t.side === "short" && ", short"}</>}</td>
           <td className="n" data-k="Shares">{num(t.qty)}</td><td className="n" data-k="In">{price(t.entry_price)}</td><td className="n" data-k="Out">{price(t.exit_price)}</td><td className="nowrap" data-k="Closed" title={`${il(t.exit_ts)} Israel`}>{when(t.exit_ts)}</td>
           <td className="n" data-k="Costs">{usd(t.cost)}</td><td className={`n strong corner ${tone(t.net)}`}>{signed(t.net)}</td><td className="wide rest small muted" data-k="Why">{cap(t.reason)}. {t.exit_text}.</td></tr>)}</tbody></table></div>
       {!all && trades.length > rows.length && <button className="link" onClick={() => setAll(true)}>Show {num(trades.length)} trades</button>}

@@ -9,7 +9,8 @@ from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any
 
 from ..clock import next_trading_day, ny_datetime
-from .chart_mock import NIGHT, OLDER
+from .chart_mock import OLDER
+from .chart_replay import CHARTS, LIVE_MODEL
 from .show import table
 
 if TYPE_CHECKING:
@@ -17,8 +18,8 @@ if TYPE_CHECKING:
     from .chart_mock import ChartMock
     from .runner import Plays
 
-POTS: dict[str, dict[str, str]] = {"model": {"night": "night", "day": "day"}, "charts": {"night": NIGHT, "day": "charts"}, **{k: {"night": n, "day": k} for k, n in OLDER.items()}, "older": {"day": "paper"}}  # under what the parts of each are saved
-NAMES = {"model": "Model", "charts": "Chart reading", "rush": "Older chart style, strong breaks", "many": "Older chart style, many trades", "older": "Older five-minute model"}
+POTS: dict[str, dict[str, str]] = {"model": {"night": "night", "day": "day"}, **{w.key: {"night": w.night, "day": w.key} for w in (CHARTS, LIVE_MODEL)}, **{k: {"night": n, "day": k} for k, n in OLDER.items()}, "older": {"day": "paper"}}  # under what the parts of each are saved
+NAMES = {"model": "Model", "charts": "Chart reading", "live": "Live model", "rush": "Older chart style, strong breaks", "many": "Older chart style, many trades", "older": "Older five-minute model"}
 SAID = "said:"  # and the day, for what the engine said on it
 MOST_SAID = 1000  # on one day
 NASDAQ = "QQQ"  # the fund that holds the Nasdaq-100
@@ -32,9 +33,8 @@ def say(repo: Repo, ts: float, play: str, text: str) -> None:
 
 def _pots(plays: Plays, charts: ChartMock) -> dict[str, dict[str, Any]]:
     """What each has now: its money, the day from which it counts, its last whole day, and what it holds."""
-    b = charts.book
     return {"model": {"money": plays.money, "counts": plays.pot["counts"], "state": plays.day, "purse": plays.purse, "open": plays.now_open},
-            "charts": {"money": b.money, "counts": b.state["counts"], "state": b.state, "purse": b.purse, "open": b.open()}}
+            **{k: {"money": b.money, "counts": b.state["counts"], "state": b.state, "purse": b.purse, "open": b.open()} for k, b in charts.books.items()}}
 
 
 def _older(charts: ChartMock) -> dict[str, dict[str, Any]]:

@@ -48,7 +48,7 @@ export function DayChart({ c }: { c: ChartOf }) {
       <div className="legend">
         <span><svg width="18" height="4" aria-hidden><path d="M1 2h16" stroke="var(--series)" strokeWidth="2.5" strokeLinecap="round" /></svg>Price</span>
         <span><svg width="18" height="4" aria-hidden><path d="M1 2h16" stroke="var(--ink-3)" strokeWidth="2" strokeDasharray="1 4" strokeLinecap="round" /></svg>Balance point</span>
-        <span><svg width="18" height="4" aria-hidden><path d="M1 2h16" stroke="var(--ink-2)" strokeWidth="1.5" strokeDasharray="5 3" /></svg>Yesterday’s close, and the line to buy</span>
+        <span><svg width="18" height="4" aria-hidden><path d="M1 2h16" stroke="var(--ink-2)" strokeWidth="1.5" strokeDasharray="5 3" /></svg>Yesterday’s close{c.enough !== null && ", and the line to buy"}</span>
         {c.trades.length > 0 && <><span><svg width="12" height="12" aria-hidden><path d="M6 1l5 9H1z" fill="var(--ink)" /></svg>Trade opened</span>
           <span><svg width="12" height="12" aria-hidden><circle cx="6" cy="6" r="5.5" fill="var(--good-mark)" /><path d="M3.5 6h5M6 3.5v5" stroke="#fff" strokeWidth="1.4" /></svg>Closed with a gain</span>
           <span><svg width="12" height="12" aria-hidden><circle cx="6" cy="6" r="5.5" fill="var(--bad-mark)" /><path d="M3.5 6h5" stroke="#fff" strokeWidth="1.4" /></svg>With a loss</span></>}

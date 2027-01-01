@@ -15,7 +15,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 import uvicorn
-from plays_market import LEARNED, read_charts, ready, small
+from plays_market import LEARNED, read_charts, ready, small, teach_live
 
 from yaniv.api import plays as screens
 from yaniv.api.app import create_app
@@ -33,6 +33,7 @@ def main() -> None:
     m = small()
     shutil.copytree(ready(m, LEARNED), root / "plays")
     read_charts(m, root / "charts", date(2026, 9, 1), LEARNED)
+    teach_live(root / "charts")
     clock = [0.0, 0.0]  # a moment, and when it was set
 
     def to(day: str, hour: str) -> None:

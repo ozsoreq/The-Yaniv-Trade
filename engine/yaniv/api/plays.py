@@ -1,8 +1,9 @@
-"""The two ways of deciding in Mock, the model with its two strategies and the chart reader: what they do now, how they did, and replays of past days."""
+"""The ways of deciding in Mock, the model with its two strategies, the chart reader and the live model: what they do now, how they did, and replays of past days."""
 
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from datetime import date, time, timedelta
 from typing import Annotated, Any, Literal
 
@@ -13,7 +14,10 @@ from ..clock import ny_today, ny_ts
 from ..live import EngineError, LiveEngine
 from ..plays import chart_replay, records, replay, show
 from ..plays.account import summary
+from ..plays.chart_bars import Record
+from ..plays.chart_replay import CHARTS, LIVE_MODEL, Way
 from ..plays.charts import STYLE
+from ..plays.live_model import LIVE
 from ..plays.runner import MONEY
 from ..store.repo import Repo
 
@@ -31,7 +35,7 @@ class SwitchIn(BaseModel):
 
 
 class BrainIn(BaseModel):
-    brain: Literal["model", "charts"]
+    brain: Literal["model", "live", "charts"]
 
 
 def saved(repo: Repo, start: date | None, counts: str | None, pot: float, plays: dict[str, tuple[str, dict[str, Any]]]) -> tuple[show.Parts, float]:
@@ -64,7 +68,7 @@ def add_plays(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
 
     @api.get("/plays")
     def now(_: Any = me) -> dict:
-        return {**engine.plays.view(), "delay_s": engine.delay_s, "five_minutes": engine.five_minutes, "brain": engine.brain, "styles": [STYLE], "by": "lean", "learning": learning(), "report": engine.nightly.report()}
+        return {**engine.plays.view(), "delay_s": engine.delay_s, "five_minutes": engine.five_minutes, "brain": engine.brain, "styles": [STYLE], "by": "lean", "brains": ["model", STYLE, LIVE], "learning": learning(), "report": engine.nightly.report()}
 
     @api.get("/plays/results")
     def results(start: date | None = None, _: Any = me) -> dict:
@@ -131,49 +135,56 @@ def add_plays(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
 
 
 def add_charts(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
-    study, charts, fund = engine.chart_study, engine.charts, engine.nightly.folder
+    """The chart reader and the live model. They follow the same charts, and each has screens of its own."""
+    study, charts = engine.chart_study, engine.charts
+    _add_way(api, engine, repo, me, "/charts", CHARTS, study.record, charts.view, show.CHARTS, "The rules were chosen by looking at 2016 to 2022.")
+    _add_way(api, engine, repo, me, "/live-model", LIVE_MODEL, study.live, charts.view_live, show.LIVE_ABOUT, "Each year was decided by a model that knew only the years before it.")
+
+
+def _add_way(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any, at: str, way: Way, record: Record, view: Callable[[], dict[str, Any]], about: str, note: str) -> None:
+    study, charts, fund, key, book = engine.chart_study, engine.charts, engine.nightly.folder, way.key, engine.charts.books[way.key]
+    name = way.name.lower()
 
     def mock(start: date | None) -> tuple[show.Parts, float]:
-        book = charts.book
-        return saved(repo, start, book.state["counts"], book.money, {"night": (book.purse.mode, book.purse.state), STYLE: (STYLE, book.state)})
+        return saved(repo, start, book.state["counts"], book.money, {"night": (book.purse.mode, book.purse.state), key: (key, book.state)})
 
-    @api.get("/charts")
+    @api.get(at)
     def now(_: Any = me) -> dict:
-        return {**charts.view(), "delay_s": engine.delay_s}
+        return {**view(), "delay_s": engine.delay_s}
 
-    @api.get("/charts/of/{market}")
+    @api.get(f"{at}/of/{{market}}")
     def chart(market: str, _: Any = me) -> dict:
         """One chart of today. Empty before the first prices of the day."""
-        return charts.chart(market) or {}
+        return charts.chart(market, key) or {}
 
-    @api.get("/charts/results")
+    @api.get(f"{at}/results")
     def results(start: date | None = None, _: Any = me) -> dict:
         return show.panel(*mock(start), replay.fund(fund))
 
-    @api.get("/charts/log")
+    @api.get(f"{at}/log")
     def log(_: Any = me) -> Response:
         parts, money = mock(None)
         notes = [m["r"] for m in engine.log if m["t"] == "note"]
-        return _file(show.log_text("Mock log of the chart reader", {"now": charts.view()}, parts, money, notes, about=show.CHARTS), "mock-log-charts.txt")
+        return _file(show.log_text(f"Mock log of {name}", {"now": view()}, parts, money, notes, about=about), f"mock-log-{key}.txt")
 
-    @api.post("/charts/money")
+    @api.post(f"{at}/money")
     def set_money(body: MoneyIn, who: Any = me) -> dict:
         with engine.changing:
-            engine._on_loop(lambda: charts.book.set_money(body.money))
-            engine._plays_say(STYLE, f"The money of chart reading was set to {body.money:,.0f} dollars. It starts again from there.", False)
-            repo.audit(who, "pretend money of the chart reader set", {"money": body.money})
+            engine._on_loop(lambda: book.set_money(body.money))
+            engine._plays_say(key, f"The money of {name} was set to {body.money:,.0f} dollars. It starts again from there.", False)
+            repo.audit(who, f"pretend money of {name} set", {"money": body.money})
         return {"ok": True}
 
-    @api.get("/charts/test/options")
+    @api.get(f"{at}/test/options")
     def options(_: Any = me) -> dict:
-        span = study.record.span()
+        span = record.span()
         v = {**study.view(), "result": None}
         if not v["running"] and not v["waits_for"] and engine.runs.busy():
             v["waits_for"] = {"test": True}
-        return {"from": span and span[0], "to": span and span[1], "money": MONEY, "styles": [STYLE], "by": "lean", "learning": v}
+        return {"from": span and span[0], "to": span and span[1], "money": MONEY, "styles": [key], "by": way.signal, "learning": v}
 
     def again(start: date, end: date, money: float, doubled: bool) -> show.Parts:
-        span = study.record.span()
+        span = record.span()
         if not span:
             raise EngineError("The charts of the past are still being loaded and read. The test is ready when that is done.")
         if start > end:
@@ -181,20 +192,20 @@ def add_charts(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
         if end < span[0] or start > span[1]:
             raise EngineError(f"There are charts from {span[0]} to {span[1]}. Choose days in between.")
         with ONE, engine.nightly.quiet():
-            parts = chart_replay.run(study.record, max(start, span[0]), min(end, span[1]), money, repo.fees(), doubled, fund)
+            parts = chart_replay.run(record, max(start, span[0]), min(end, span[1]), money, repo.fees(), doubled, fund, way)
         return {p: ([{**d, "day": d["day"].isoformat()} for d in days], trades) for p, (days, trades) in parts.items()}
 
-    @api.get("/charts/test")
+    @api.get(f"{at}/test")
     def test(start: date, end: date, money: Money = MONEY, doubled: bool = False, _: Any = me) -> dict:
         parts = again(start, end, money, doubled)
-        if not parts[STYLE][0]:
+        if not parts[key][0]:
             raise EngineError("There was no trading on these days.")
         return show.panel(parts, money, replay.fund(fund))
 
-    @api.get("/charts/test/log")
+    @api.get(f"{at}/test/log")
     def test_log(start: date, end: date, money: Money = MONEY, doubled: bool = False, _: Any = me) -> Response:
-        facts = {"from": start, "to": end, "money": money, "costs": "doubled" if doubled else "normal", "note": "Every minute was decided with only the minutes before it. The rules were chosen by looking at 2016 to 2022."}
-        return _file(show.log_text("Test log of the chart reader", facts, again(start, end, money, doubled), money, [], about=show.CHARTS), f"test-charts-{start}-{end}.txt")
+        facts = {"from": start, "to": end, "money": money, "costs": "doubled" if doubled else "normal", "note": f"Every minute was decided with only the minutes before it. {note}"}
+        return _file(show.log_text(f"Test log of {name}", facts, again(start, end, money, doubled), money, [], about=about), f"test-{key}-{start}-{end}.txt")
 
 
 def add_records(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
@@ -205,7 +216,7 @@ def add_records(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
         return records.days(repo, engine.plays, engine.charts, nasdaq)
 
     @api.get("/mock/days/{day}")
-    def one(day: date, pot: Literal["model", "charts", "rush", "many", "older"] = "model", _: Any = me) -> dict:
+    def one(day: date, pot: Literal["model", "live", "charts", "rush", "many", "older"] = "model", _: Any = me) -> dict:
         return records.of_day(repo, engine.plays, engine.charts, day, pot)
 
     @api.get("/mock/trades.csv")

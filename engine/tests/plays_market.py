@@ -19,7 +19,7 @@ import numpy as np
 
 from yaniv.clock import iso_utc, session, trading_days
 from yaniv.feed.alpaca import AlpacaHistory
-from yaniv.plays import ranker
+from yaniv.plays import live_learn, live_model, ranker
 from yaniv.plays.chart_bars import Bars, Record
 from yaniv.plays.minutes import KEPT, MARKETS, Minutes, day_values
 from yaniv.plays.moments import FIRST, PICK_S, Moments
@@ -212,3 +212,14 @@ def ready(m: Market, until: date) -> Path:
         part.rename(keep)
         mine.rmdir()
     return keep
+
+
+def teach_live(folder: Path) -> live_learn.LiveRecord:
+    """The live model of a market whose charts were read, with fewer and smaller trees."""
+    live_model.LEAST, live_model.ROUNDS, live_model.SHAPE["min_child_weight"], live_model.SHAPE["eta"] = 100, 15, 20, 0.2
+    bars = Bars(folder / "bars")
+    with np.load(bars.folder / f"{bars.months()[-1]}.npz") as z:
+        bars.markets = tuple(z["markets"].tolist())
+    bars.first = date.fromisoformat(f"{bars.months()[0]}-01")
+    live_learn.update(folder, bars)
+    return live_learn.LiveRecord(folder / "live")

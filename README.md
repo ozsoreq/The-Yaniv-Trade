@@ -2,10 +2,11 @@
 
 An automated trader for US stocks, built from the "Micro-trading system" design document. It starts with pretend money, and real money stays locked until the gates in the document have passed on real prices.
 
-It trades in two ways:
+It trades in these ways:
 
 - **The day and the night strategy**, the main part of Mock. They hold from half an hour to one night, learned from ten years of prices, and try to improve themselves every evening.
-- **Chart reading**, another way of deciding, without a model. It reads 27 charts live and buys index funds while the market as a whole leans up. On the Mock and the Test screen you choose which of the two you look at.
+- **Chart reading**, another way of deciding, without a model. It reads 27 charts live and buys index funds while the market as a whole leans up. On the Mock and the Test screen you choose which one you look at.
+- **The live model**, in which a model decides by day too. Every ten minutes it says what it expects of 27 markets for the next hour, and buys the best ones.
 - **The five-minute trades** of the design document, in twenty large stocks, decided once a second. They lost money in Test and in Mock even before costs, so in Mock they are off unless you turn them on.
 
 > **Neither has been shown to make money with real orders.** Good past years are no promise. The prices made by `yaniv demo` are invented, and any profit on them means nothing.
@@ -45,15 +46,17 @@ Both run in Mock on Alpaca's free prices and share one pot of pretend money: $10
 
 **Every distance is measured in the usual move of the stock itself** (`own.py`), which is worked out again every evening from its last 14 days. So a calm fund and a jumpy stock never share one percentage. The Mock screen shows the values of each market, and those of the day before. Also giving each market its own multiple of its usual move was tried for every setting. That was mostly luck: a multiple that was best for a stock in the past was hardly better for it later than that of another stock. So the multiple is shared, and the nightly lab may try others.
 
-**What both pots did in the past**, in a replay as on the Test screen: $10,000, whole shares, after costs, only buying, with each year decided only by what was known before it (January 2019 to December 2026):
+**What the pots did in the past**, in a replay as on the Test screen: $10,000, whole shares, after costs, only buying, with each year decided only by what was known before it (January 2019 to December 2026):
 
 | | A year | 2019 to 2022 | 2023 to 2026 | Largest fall | Trades a day | A year with doubled costs |
 | --- | --- | --- | --- | --- | --- | --- |
 | Model: night and day strategy | 51% | 63% | 40% | 24% | 20 | 30% |
 | Chart reading by day, and the nights | 49% | 56% | 42% | 22% | 22 | 30% |
+| Live model by day, and the nights | 54% | 66% | 43% | 28% | 29 | 31% |
 | The nights alone | 38% | 44% | 33% | 21% | 17 | 22% |
 | The day strategy alone | 9% | 13% | 5% | 16% | 3 | 6% |
 | Chart reading alone | 7% | 7% | 6% | 5% | 5 | 6% |
+| Live model alone | 11% | 14% | 7% | 21% | 11 | 7% |
 | S&P 500 fund, bought once and kept | 16% | 13% | 20% | 34% | | |
 
 A trade here is a purchase together with its sale. These numbers are lower than those before January 2027 (58% a year), and more honest: the stocks are chosen with prices of 15:45 instead of the closing price, sold at the price of the real opening auction, a company that fails overnight counts as a loss, and nothing is sold short.
@@ -84,7 +87,7 @@ They never trade real money. They run only while Mock uses Alpaca's late prices,
 
 ## Chart reading
 
-The second way of deciding in Mock and in a test (`engine/yaniv/plays/chart*.py`). It uses no model for that. Reading charts is what it does by day; at night its money works in the night strategy, as that of the model does. Both trade every day, each with $10,000 of its own, so the switch “Who decides” can be moved at any time and the same day can be compared.
+Another way of deciding in Mock and in a test (`engine/yaniv/plays/chart*.py`). It uses no model for that. Reading charts is what it does by day; at night its money works in the night strategy, as that of the model does. All of them trade every day, each with $10,000 of its own, so the switch “Who decides” can be moved at any time and the same day can be compared.
 
 **What the books say, and what the prices say.** Books on reading a market as an auction (Steidlmayer, Dalton) describe it as in balance most of the time: buyers and sellers agree on a value, and a price that leaves it is sent back. Only when one side gives up does it move, until it finds the next balance. So a break in balance is to be distrusted, and one out of balance to be followed. Turned into rules and tried on every minute of 27 charts since 2016, this was the part that held up. 24 well-known single rules did not earn their costs: the 80% rule of the value area, its edges and its most traded price, the first hour's range, failed breaks, retests of a broken level, pullbacks to the average price, the average price since five days ago, closing gaps, and the last half hour.
 
@@ -104,7 +107,19 @@ A learned filter was tried on 2.5 million breaks and turns, with 38 numbers abou
 
 **Speed.** A decision over all 27 charts takes well under a millisecond, and the Mock screen shows the time that was measured today. The free prices arrive 17 minutes late, which no speed can change. Real-time prices need a broker, and chart reading is not connected to one: it only runs in Mock.
 
-**Past days.** The first evening after an update, or right after the start, the engine loads every minute of the 27 charts since the end of 2018 once (about 25 minutes, 300 MB) and reads them. After that a test takes seconds. Mock does not wait for it.
+**Past days.** The first evening after an update, or right after the start, the engine loads every minute of the 27 charts since 2016 once (about 35 minutes, 400 MB) and reads them. After that a test takes seconds. Mock does not wait for it.
+
+## The live model
+
+The third way of deciding in Mock and in a test (`engine/yaniv/plays/live_model.py`, `live_learn.py`). By day a model decides too, and at night its money works in the night strategy. It has $10,000 of its own. The fixed rules of the other two are not touched by it.
+
+**What it does.** Every half hour it says for each of the 27 markets how much it expects it to rise in the next hour. If that is more than twice what buying and selling costs, it buys, the best ones first and four at most. It keeps them while it expects any further rise, and sells everything at 15:45 New York time. There are three such clocks, ten minutes apart, each with models and a third of the money of its own, so something is decided every ten minutes. Each trade gets a twelfth of the money, in the nearest number of whole shares that the free money pays for. It only buys.
+
+**What it knows.** 32 numbers about each market, nearly all of them measured in its own usual move of a day: how far it is from yesterday's close, the open, the average price paid, and the high and low of the day; how it moved in the last 10 to 120 minutes and the last days; how busy it is compared with other days at that time; the lean of all charts; and the same for the S&P 500 fund and the average market. The same code makes them for learning, for a test and for Mock, and a test checks that no later minute changes any of them.
+
+**How it learns** (XGBoost, the average of three models for each clock). In a test every year is decided by models that learned only from the years before it. Each month new models learn from all days since 2016. That happens in the evening, in a process of its own, and took 2.5 minutes and 0.9 GB of memory on four processors.
+
+**What to expect.** It knows only very little: what it expected and what came agree just slightly more often than chance, which shows over thousands of trades and not in a week. By day alone it made 14% a year in 2019 to 2022 and 7% in 2023 to 2026, and lost a little in three of the eight years. It is also the best of about twenty variants that were tried on these same years, so part of the result is luck. Its largest fall is larger than that of the other two. Give it some months of new days before you compare it.
 
 ## From here to real money
 
@@ -236,7 +251,7 @@ cd engine && .venv/bin/pytest && .venv/bin/ruff check .
 
 Set `TEST_DATABASE_URL` to run the database tests on Postgres. That test **erases** the database it is given.
 
-`web/tests/e2e.cjs` and `web/tests/sign-in.cjs` check the screens in a browser. `web/tests/plays.cjs` does the same for the two strategies and chart reading, with `engine/tests/plays_server.py`: an engine on a made-up market whose clock can be moved. They need Playwright, which is not installed with the app; the first lines of each file say how to start them.
+`web/tests/e2e.cjs` and `web/tests/sign-in.cjs` check the screens in a browser. `web/tests/plays.cjs` does the same for the two strategies, chart reading and the live model, with `engine/tests/plays_server.py`: an engine on a made-up market whose clock can be moved. They need Playwright, which is not installed with the app; the first lines of each file say how to start them.
 
 ## Not proven yet
 

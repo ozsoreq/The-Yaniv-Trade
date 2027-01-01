@@ -1,4 +1,4 @@
-/* Browser checks of the two ways of deciding in Mock: the model with its day and night strategy, and chart reading.
+/* Browser checks of the ways of deciding in Mock: the model with its day and night strategy, chart reading, and the live model.
 
    python engine/tests/plays_server.py 8100 3100      the engine on a made-up market
    node tests/plays.cjs http://localhost:3100 http://localhost:8100
@@ -132,6 +132,17 @@ async function check(name, fn) {
     }
     return /The chart reader follows/.test(await read('button:has-text("Download log")'));
   });
+  await check("the live model on past days, beside the others", async () => {
+    await decide("Live model");
+    await page.click('button:text-is("All years")');
+    await page.click('button:has-text("Run test")');
+    for (const name of ["Model, day and night", "Chart reading, day and night", "Live model, day and night"]) await page.waitForSelector(`td:text-is("${name}")`);
+    const r = await get(`/live-model/test?start=${await page.inputValue('input[type="date"] >> nth=0')}&end=${await page.inputValue('input[type="date"] >> nth=1')}&doubled=true`);
+    if (!r.live.count || r.night.count + r.live.count !== r.both.count) return false;
+    await page.click('button:text-is("Live model by day")');
+    await page.waitForSelector(`.figure:has-text("Finished trades") >> text="${r.live.count.toLocaleString("en-US")}"`);
+    return /The live model looks at/.test(await read('button:has-text("Download log")'));
+  });
   await check("Mock can be switched to chart reading, on the same day", async () => {
     await to("2026-12-16", "15:00", (p) => p.on);
     for (let i = 0; i < 120 && (await get("/charts")).today !== "2026-12-16"; i++) await new Promise((r) => setTimeout(r, 500));
@@ -152,6 +163,23 @@ async function check(name, fn) {
     await page.mouse.move(box.x + box.width / 3, box.y + 80);
     await page.locator(".tip", { hasText: "Balance point" }).waitFor();
     await page.mouse.move(0, 0);
+  });
+  await check("the live model says what it expects, and has money of its own", async () => {
+    await decide("Live model");
+    const panel = card("What the live model expects"), c = await get("/live-model");
+    if (!c.looked || c.expects.length !== c.markets.length || c.began !== 10000) return false;
+    await panel.locator("tbody tr").nth(c.expects.length - 1).waitFor();
+    if (!(await panel.locator("tbody tr").first().innerText()).startsWith(c.expects[0].market)) return false;
+    await card("Money").locator(`text=${c.money.toLocaleString("en-US", { style: "currency", currency: "USD" })} >> nth=0`).waitFor();
+    if (c.open.length !== (await card("Open now").locator("tbody tr").count())) return false;
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/live.png`, fullPage: true });
+    await page.waitForSelector('button:text-is("Live model by day")');
+    const wide = async () => { await page.setViewportSize({ width: 360, height: 780 }); await page.waitForTimeout(500); const w = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth); await page.setViewportSize({ width: 1360, height: 900 }); return w; };
+    if (await wide()) throw new Error("something hides to the side on a phone");
+    const log = await read('button:has-text("Download log")'), brain = (await get("/plays")).brain;
+    await decide("Chart reading");
+    await card("Lean of the market").waitFor();
+    return brain === "live" && /The live model looks at/.test(log);
   });
   await check("chart reading keeps its own numbers", async () => {
     await to("2026-12-16", "16:10", (p) => p.on);
@@ -185,6 +213,8 @@ async function check(name, fn) {
     if ((await table.locator(".inside tbody tr").count()) !== d.all.trades) return false;
     const cells = await table.locator("tr:has(button:has-text('16 Dec 2026')) > td").allInnerTexts(), plain = (v) => Number(v.replace("−", "-").replace(/[$,%+]/g, ""));
     if (d.nasdaq === null || plain(cells[1]) !== d.nasdaq || plain(cells[2]) !== Math.round(d.traded) || plain(cells[3]) !== d.balance || plain(cells[10]) !== Math.round(d.invested)) return false;
+    await table.locator("select").selectOption("live");
+    await table.locator('th:text-is("Live model by day")').waitFor();
     await table.locator("select").selectOption("all");
     await table.locator('th:text-is("Model")').waitFor();
     if (process.env.SHOTS) await table.screenshot({ path: `${process.env.SHOTS}/records-all.png` });
