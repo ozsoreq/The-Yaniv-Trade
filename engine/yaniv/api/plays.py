@@ -199,9 +199,11 @@ def add_charts(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
 
 
 def add_records(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
+    nasdaq = records.Nasdaq(engine.plays, engine.charts)
+
     @api.get("/mock/days")
     def days(_: Any = me) -> dict:
-        return records.days(repo, engine.plays, engine.charts)
+        return records.days(repo, engine.plays, engine.charts, nasdaq)
 
     @api.get("/mock/days/{day}")
     def one(day: date, pot: Literal["model", "older"] | Style = "model", _: Any = me) -> dict:
@@ -209,7 +211,7 @@ def add_records(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
 
     @api.get("/mock/trades.csv")
     def trades(_: Any = me) -> Response:
-        return Response("\ufeff" + records.as_table(repo), media_type="text/csv; charset=utf-8", headers={"content-disposition": 'attachment; filename="mock-trades.csv"'})
+        return Response("\ufeff" + records.as_table(repo, nasdaq), media_type="text/csv; charset=utf-8", headers={"content-disposition": 'attachment; filename="mock-trades.csv"'})
 
 
 def _midnight(d: date) -> int:

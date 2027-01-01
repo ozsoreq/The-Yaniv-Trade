@@ -66,7 +66,7 @@ export const worthOf = (r: PlayResults, part: Part) => r.curve.map((c) => ({ dat
 /** What Mock saved, day by day. */
 export type Pot = Brain | "older";
 export type DaySum = { trades: number; won: number; bought: number; gross: number; cost: number; net: number };
-export type DayRecord = { date: string; pot: Pot; night: DaySum | null; day: DaySum | null; all: DaySum; balance: number | null; /** Whether the day is finished. */ over: boolean; /** Not sold yet. */ held: number; /** Not if it was before the money was set again. */ counts: boolean };
+export type DayRecord = { date: string; pot: Pot; night: DaySum | null; day: DaySum | null; all: DaySum; /** All purchases added up, with what is still held. An older engine does not send it, and not the next one. */ invested?: number; /** The Nasdaq on that day, in percent. */ nasdaq?: number | null; balance: number | null; /** Whether the day is finished. */ over: boolean; /** Not sold yet. */ held: number; /** Not if it was before the money was set again. */ counts: boolean };
 export type Records = { pots: { key: Pot; name: string }[]; days: DayRecord[] };
 type Held = { part: "night" | "day"; symbol: string; side: "long" | "short"; qty: number; entry_ts: number; entry_price: number; reason: string };
 export type DayDetails = { trades: (Held & { id: string; exit_ts: number; exit_price: number; gross: number; costs: Record<string, number>; cost: number; net: number; exit_text: string })[]; held: Held[]; said: { ts: number; text: string }[] };

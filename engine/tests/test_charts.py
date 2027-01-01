@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import time
 from dataclasses import replace
 from datetime import date, datetime
@@ -635,6 +636,8 @@ def test_the_records_of_every_day_can_be_traced_back(client):
     assert c.get(f"/mock/days/{d}", params={"pot": "no"}).status_code == 422
     text = c.get("/mock/trades.csv").text.splitlines()
     assert len(text) - 1 == sum(x["all"]["trades"] for x in r["days"]) and text[0].startswith("\ufeffday,decided_by,strategy,stock")
+    line = next(csv.DictReader(text))
+    assert float(line["nasdaq_percent_that_day"]) == row["nasdaq"] and float(line["invested"]) == pytest.approx(float(line["shares"]) * float(line["open_price"]), abs=0.01)
 
     assert c.post("/charts/money", json={"money": 5_000}).json() == {"ok": True}
     after = next(x for x in c.get("/mock/days").json()["days"] if x["pot"] == "charts" and x["date"] == d.isoformat())
@@ -646,16 +649,23 @@ def test_the_records_have_nights_and_what_is_still_held(both):
     from yaniv.plays import records
 
     b, tuesday = both, date(2026, 12, 15)
+    nasdaq = records.Nasdaq(b.plays, b.mock)
     b.go(*through(MONDAY, 60), at(MONDAY, "16:05"))
-    rows = {(x["date"], x["pot"]): x for x in records.days(b.repo, b.plays, b.mock)["days"]}
+    rows = {(x["date"], x["pot"]): x for x in records.days(b.repo, b.plays, b.mock, nasdaq)["days"]}
     coming = rows[tuesday.isoformat(), "many"]
     held = records.of_day(b.repo, b.plays, b.mock, tuesday, "many")["held"]
     assert not coming["over"] and coming["held"] == len(held) > 0 and coming["all"]["trades"] == 0 and coming["balance"] == b.mock.books["many"].money
-    assert sum(x["qty"] * x["entry_price"] for x in held) == pytest.approx(b.mock.books["many"].purse.held, abs=0.01)
+    assert sum(x["qty"] * x["entry_price"] for x in held) == pytest.approx(b.mock.books["many"].purse.held, abs=0.01) == coming["invested"]
+    qqq = b.mock.reader.charts["QQQ"]
+    assert coming["nasdaq"] is None and rows[MONDAY.isoformat(), "many"]["nasdaq"] == pytest.approx((qqq.price / qqq.close - 1) * 100, abs=0.006), "so far, from the charts"
+    close = b.plays.prices.closes("QQQ", LEARNED.year)
+    known = sorted(close)
+    assert known[-1] == LEARNED.isoformat() and nasdaq.moves(known[-1])[known[-1]] == pytest.approx((close[known[-1]] / close[known[-2]] - 1) * 100, abs=0.006), "and then from the closes"
     b.go(*through(tuesday, 60), at(tuesday, "16:05"))
     for pot, money in (("model", b.plays.money), ("many", b.mock.books["many"].money)):
-        mine = [x for x in records.days(b.repo, b.plays, b.mock)["days"] if x["pot"] == pot]
+        mine = [x for x in records.days(b.repo, b.plays, b.mock, nasdaq)["days"] if x["pot"] == pot]
         row = next(x for x in mine if x["date"] == tuesday.isoformat())
+        assert row["invested"] == row["all"]["bought"] > 0
         assert row["over"] and row["night"]["trades"] > 0 and row["balance"] == pytest.approx(money, abs=0.02)
         assert money == pytest.approx(10_000 + sum(x["all"]["net"] for x in mine), abs=0.05)
         assert {t["part"] for t in records.of_day(b.repo, b.plays, b.mock, tuesday, pot)["trades"]} >= {"night"}

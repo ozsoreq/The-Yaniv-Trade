@@ -104,7 +104,7 @@ The rules were searched on the first column. Almost all neighbouring settings ma
 
 A learned filter was tried on 2.5 million breaks and turns, with 38 numbers about each, and every year judged by a model of the years before. With average costs it seemed to earn up to 5% a year. But it chose wild minutes, in which the real gap was two to four times as wide. With the gap that was measured on 340 of its trades, 2023 to 2026 came out between −4% and +0.4% a year in all variants. So it was not built.
 
-**Records.** At the bottom of the Mock screen is a table with a row for every day and way of deciding. It opens to every trade of that day and to what the engine said, and all trades can be downloaded for a spreadsheet (`plays/records.py`). Nothing is removed from it when the pretend money is set again.
+**Records.** At the bottom of the Mock screen is a table with a row for every day and way of deciding. It opens to every trade of that day and to what the engine said, and all trades can be downloaded for a spreadsheet. Each day also has the dollars that were invested, and the move of the Nasdaq (QQQ, from close to close) (`plays/records.py`). Nothing is removed from it when the pretend money is set again.
 
 **With the nights.** After its last trade of the day, the money of each way buys the same stocks as that of the model, as many as it can pay for, and sells them at the next open (`runner.Purse`). From 2019 to 2026, in a replay with whole shares and after costs:
 

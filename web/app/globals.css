@@ -579,6 +579,7 @@ dialog > div > .row.between { flex-wrap: nowrap; align-items: flex-start; }
 /* Records of every day */
 .pivot { margin-top: 14px; }
 .pivot .first { padding-left: 14px; border-left: 1px solid var(--line); }
+.pivot thead tr + tr > .n:last-child { padding-right: 18px; }
 .pivot tfoot th, .pivot tfoot td { border-top: 1px solid var(--line-2, var(--line)); border-bottom: 0; padding: 11px 18px 2px 0; color: var(--ink); font-size: 13px; }
 .pivot tfoot td.first { padding-left: 14px; }
 .records .field.inline select { max-width: 420px; }

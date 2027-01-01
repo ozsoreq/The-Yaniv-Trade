@@ -206,6 +206,8 @@ async function check(name, fn) {
     await table.locator("text=What the engine said").waitFor();
     if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/records.png`, fullPage: true });
     if ((await table.locator(".inside tbody tr").count()) !== d.all.trades) return false;
+    const cells = await table.locator("tr:has(button:has-text('16 Dec 2026')) > td").allInnerTexts(), plain = (v) => Number(v.replace("−", "-").replace(/[$,%+]/g, ""));
+    if (d.nasdaq === null || plain(cells[7]) !== Math.round(d.invested) || plain(cells[12]) !== d.nasdaq) return false;
     await table.locator("select").selectOption("all");
     await table.locator('th:text-is("Model")').waitFor();
     if (process.env.SHOTS) await table.screenshot({ path: `${process.env.SHOTS}/records-all.png` });

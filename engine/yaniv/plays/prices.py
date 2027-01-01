@@ -106,6 +106,16 @@ class Prices:
                 got |= zip(ds, x[FIELDS.index(field), :, ns.index(name)].tolist(), strict=True)
         return np.array([got.get(d, np.nan) for d in days.astype("datetime64[D]").tolist()], np.float32)
 
+    def closes(self, name: str, first_year: int) -> dict[str, float]:
+        """The closes of one stock or fund from the start of a year on."""
+        out: dict[str, float] = {}
+        for y in self.years():
+            if y >= first_year:
+                ds, ns, x = self._year(y)
+                if name in ns:
+                    out |= {d.isoformat(): c for d, c in zip(ds, x[FIELDS.index("c"), :, ns.index(name)].tolist(), strict=True) if c == c}
+        return out
+
     # -- filling -------------------------------------------------------------------------------------------------------
 
     def _write(self, year: int, days: list[date], names: list[str], x: np.ndarray) -> None:
