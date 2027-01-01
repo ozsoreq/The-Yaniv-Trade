@@ -15,10 +15,11 @@ from . import ideas
 from .features import LEARN_FROM, UNKNOWN, WRONG, Rows
 
 # Averaging three models that saw different nights was worth more than any other change that was tried before the start
-START: dict[str, Any] = {"models": 3, "depth": 6, "speed": [0.05, 200], "leaf": 250, "share": 0.5, "calm": 10, "goal": "next", "memory": None, "stocks": 30, "ideas": []}
+START: dict[str, Any] = {"models": 3, "depth": 6, "speed": [0.05, 200], "leaf": 250, "share": 0.5, "calm": 10, "goal": "next", "memory": None, "stocks": 30, "own": 0.5, "ideas": []}
 KNOBS: dict[str, tuple] = {
     "models": (3, 5), "depth": (3, 4, 5, 6, 7, 8), "speed": ([0.1, 100], [0.05, 200], [0.03, 330], [0.05, 120], [0.05, 320]), "leaf": (100, 250, 500, 1000, 2000),
     "share": (0.3, 0.5, 0.7), "calm": (3, 10, 30), "goal": ("next", "week", "both", "ends"), "memory": (None, 6, 4, 3), "stocks": (20, 25, 30, 40),
+    "own": (0.0, 0.25, 0.5, 0.75, 1.0),  # how much the own weights of each stock count next to the model (weights.py)
 }
 ROWS = 400_000  # that each model sees
 THREADS = min(4, os.cpu_count() or 1)
@@ -148,6 +149,8 @@ def in_words(recipe: dict[str, Any], before: dict[str, Any]) -> str:
         out.append(goals[recipe["goal"]])
     if recipe["memory"] != before["memory"]:
         out.append("counts all years the same" if recipe["memory"] is None else f"counts what is {recipe['memory']} years old half")
+    if recipe["own"] != before["own"]:
+        out.append(f"lets the own weights of each stock count {recipe['own']:.0%} as much as the model" if recipe["own"] else "leaves the own weights of each stock out")
     out += [f"adds the idea “{ideas.in_words(i)}”" for i in recipe["ideas"] if i not in before["ideas"]]
     out += [f"drops the idea “{ideas.in_words(i)}”" for i in before["ideas"] if i not in recipe["ideas"]]
     return ", ".join(out) or "the same"

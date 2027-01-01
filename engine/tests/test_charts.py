@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import csv
 import time
-from dataclasses import replace
 from datetime import date, datetime
 from itertools import pairwise
 
@@ -16,8 +15,22 @@ from plays_market import LEARNED, read_charts, ready, small
 from yaniv.clock import NY, session
 from yaniv.costs import FeeTable
 from yaniv.plays import chart_bars, chart_mock, chart_replay, replay, runner
-from yaniv.plays.chart_bars import Bars, Record, days_before, full_days, grid
-from yaniv.plays.charts import END, MINUTES, STYLES, Chart, Desk, Reader, day
+from yaniv.plays.chart_bars import Bars, Record, full_days, grid
+from yaniv.plays.charts import (
+    CLOCKS,
+    END,
+    EVERY,
+    LAST,
+    LEAD,
+    MINUTES,
+    NEEDS,
+    PLACES,
+    WRONG,
+    Chart,
+    Desk,
+    Reader,
+    day,
+)
 from yaniv.store import db
 from yaniv.store.repo import Repo
 
@@ -39,75 +52,47 @@ ABC = ("SPY", "QQQ", "SMH")
 
 
 class Room:
-    """Charts that saw some calm days, and the desk of a style."""
+    """Charts that saw some calm days, and the desk."""
 
-    def __init__(self, markets=ABC, style="charts"):
+    def __init__(self, markets=ABC):
         self.reader = Reader(tuple(markets))
-        self.desk = Desk(self.reader, STYLES[style])
+        self.desk = Desk(self.reader)
         for _ in range(16):
             day(self.reader, {m: rows(CALM) for m in markets})
 
     def day(self, bars):
-        return day(self.reader, bars, {"x": self.desk})["x"]
+        return day(self.reader, bars, self.desk)
 
     def add(self, minute, bars):
-        self.desk.add(minute, bars, self.reader.add(minute, bars))
+        self.reader.add(bars)
+        self.desk.add(minute, bars)
 
 
 # -- reading -----------------------------------------------------------------------------------------------------------
 
 
-def test_it_finds_the_highs_and_lows_and_the_balance_point():
-    c = Room(("A",)).reader.charts["A"]
-    c.begin(100)
-    for i, r in enumerate(rows([100, 102, 100, 103, 99])):
-        c.add(i, *r)
-    seen = c.seen()
-    assert [(t["side"], round(t["price"])) for t in seen["turns"]] == [(1, 102), (-1, 100), (1, 103)]
-    assert [round(t["minute"] / (MINUTES / 4)) for t in seen["turns"]] == [1, 2, 3], "where they were, not when they were noticed"
-    assert seen["balance"] == pytest.approx(np.mean([r[5] for r in rows([100, 102, 100, 103, 99])]))
-    assert seen["points"] == -1 and seen["above"] > 99 and (seen["below"] is None or seen["below"] < 99)
-
-
-@pytest.mark.parametrize("side", [1, -1])
-@pytest.mark.parametrize(("kind", "path"), [
-    ("double", [103, 102, 104, 102, 103.5, 102.02, 104.5, 104.5]),
-    ("shoulders", [103, 104, 102.4, 103.9, 101.2, 103.95, 102.35, 105, 105]),
-    ("triangle", [103, 102, 106, 101, 105, 102.5, 106, 106]),
-])
-def test_it_knows_the_shapes_of_the_books_both_ways_up(kind, path, side):
+def test_the_balance_point_is_the_average_price_that_was_paid():
     c = Chart()
-    flip = (lambda p: p) if side > 0 else (lambda p: 200 - p)
-    for _ in range(16):
-        d = rows([flip(p) for p in (103, 104, 102, 103)])
-        c.begin(d[0][0])
-        for i, r in enumerate(d):
-            c.add(i, *r)
-    c.turns, c._way = [], 0
-    d = rows([flip(p) for p in path])
-    c.begin(d[0][0])
-    found = [b for i, r in enumerate(d) for b in c.add(i, *r)]
-    mine = [b for b in found if b.kind == kind]
-    assert mine and all(b.side == side for b in mine), found
+    c.begin(100)
+    for o, h, l, x, v, vw in ((100, 102, 100, 102, 100, 101), (102, 104, 102, 104, 300, 103)):  # noqa: E741
+        c.add(o, h, l, x, v, vw)
+    assert c.balance == pytest.approx((101 * 100 + 103 * 300) / 400) and (c.high, c.low, c.price) == (104, 100, 104)
+    c.begin(105)
+    assert c.close == 104 and c.ranges == [pytest.approx(0.04)] and not c.ready and c.balance == 105
 
 
 def test_it_never_knows_a_later_minute():
-    m, d = small(), MONDAY
-    past = [{n: _grid(m, n, x) for n in m.markets} for x in days_before(d, 20)]
-    today = {n: _grid(m, n, d) for n in m.markets}
-    for cut in (61, 150, 300):
-        a, b = (Room(m.markets, "many") for _ in range(2))
-        for room in (a, b):
-            room.reader = Reader(m.markets)
-            for x in past:
-                day(room.reader, x)
-            room.reader.begin({n: r[0][0] for n, r in today.items()})
-            room.desk = Desk(room.reader, STYLES["many"])
-        wild = {n: [*r[:cut], *((*(x * 3 for x in y[:4]), y[4], y[5] * 3) for y in r[cut:])] for n, r in today.items()}
-        for i in range(cut):
-            a.add(i, {n: r[i] for n, r in today.items()})
-            b.add(i, {n: r[i] for n, r in wild.items()})
-        assert [c.seen() for c in a.reader.charts.values()] == [c.seen() for c in b.reader.charts.values()] and a.desk._in == b.desk._in and a.desk.open == b.desk.open and a.desk.done == b.desk.done
+    r = np.random.default_rng(2)
+    bars = {m: rows([100, *(101 + r.normal(0, 0.8, 30)).tolist()]) for m in ABC}
+    other = {m: [*x[:200], *rows([50, 150])[200:]] for m, x in bars.items()}
+    a, b = Room(), Room()
+    for room, x in ((a, bars), (b, other)):
+        room.reader.begin({m: y[0][0] for m, y in x.items()})
+    for i in range(200):
+        a.add(i, {m: x[i] for m, x in bars.items()})
+        b.add(i, {m: x[i] for m, x in other.items()})
+    assert a.reader == b.reader or a.reader.lean == b.reader.lean
+    assert a.desk._in == b.desk._in and a.desk.open == b.desk.open and a.desk.done == b.desk.done
 
 
 def _grid(m, name, d):
@@ -115,11 +100,10 @@ def _grid(m, name, d):
     return grid(m.bars(name, "1Min", s.open_ts, s.close_ts - 1, True, d), s.open_ts, 0, MINUTES, None)
 
 
-def test_a_split_is_no_break():
+def test_a_split_is_no_fall():
     c = Room(("A",)).reader.charts["A"]
     c.begin(25)  # four for one
-    assert c.split and c.points == 0 and not c.turns
-    assert not [b for i, r in enumerate(rows([25, 25.1])) for b in c.add(i, *r) if b.kind == "yesterday"]
+    assert c.split and c.points == 0 and c.leans is None and c.moved == 0
 
 
 # -- trading -----------------------------------------------------------------------------------------------------------
@@ -127,67 +111,55 @@ def test_a_split_is_no_break():
 UP = [100, 100.4, 100.2, 103]
 
 
-def test_it_trades_a_break_only_while_the_market_is_out_of_balance():
+def test_it_buys_while_the_market_leans_up_and_never_sells_short():
     done = Room().day(dict.fromkeys(ABC, rows(UP)))
-    assert {t.market for t in done} == set(ABC) and all(t.side == 1 and t.why == "end" and t.leave == END for t in done)
+    assert {t.market for t in done} == set(ABC) and all(t.why == "end" and t.leave == END for t in done)
+    assert {(t.market, t.clock) for t in done} == {(m, k) for m in ABC for k in CLOCKS}, "each clock with a part of the money"
     for t in done:
-        assert t.enter > STYLES["charts"].first and t.entry == rows(UP)[t.enter][0], "at the first price after the minute that decided"
-        assert t.entry > t.level > t.stop and t.lean >= STYLES["charts"].needs
-        assert t.entry / 100 - 1 > 0.4 * 0.02, "far enough from yesterday's close"
+        assert (t.enter - t.clock) % EVERY == 0 and t.enter <= LAST and t.entry == rows(UP)[t.enter][0], "at the first price after the minute that decided"
+        assert t.lean >= NEEDS and t.entry / 100 - 1 > LEAD * 0.02, "far enough above yesterday's close"
     assert not Room().day({ABC[0]: rows(UP), **dict.fromkeys(ABC[1:], rows([200 - p for p in UP]))}), "the others go the other way"
-    down = Room().day(dict.fromkeys(ABC, rows([200 - p for p in UP])))
-    assert len(down) == 3 and all(t.side == -1 and t.stop > t.entry for t in down)
+    assert not Room().day(dict.fromkeys(ABC, rows([200 - p for p in UP]))), "nothing is sold that is not owned"
+
+
+def test_the_distances_are_those_of_each_chart():
+    """A jumpy fund has to rise further than a calm one, and gets more room before its loss is cut."""
+    room = Room(ABC)
+    for _ in range(16):
+        day(room.reader, {"SPY": rows(CALM), "QQQ": rows([100, 103, 97, 100]), "SMH": rows(CALM)})
+    done = room.day(dict.fromkeys(ABC, rows([100, 101, 102, 104])))
+    first = {m: min((t for t in done if t.market == m), key=lambda t: t.enter) for m in ABC}
+    assert first["QQQ"].enter > first["SPY"].enter and first["QQQ"].entry / 100 - 1 > LEAD * (103 / 97 - 1)
+    room_for = {m: 1 - t.stop / t.entry for m, t in first.items()}
+    assert room_for["SPY"] == pytest.approx(WRONG * (101 / 99 - 1)) and room_for["QQQ"] == pytest.approx(WRONG * (103 / 97 - 1))
 
 
 def test_the_lean_is_about_three_balance_points_and_the_distance():
     c = Room(("SPY",)).reader.charts["SPY"]
     c.begin(101)
-    c.add(0, 101, 101, 101, 101, 100.0, 101)
+    c.add(101, 101, 101, 101, 100.0, 101)
     usual = sum(c.ranges) / len(c.ranges)
     assert c.moved == pytest.approx(0.01 / usual) and c.leans == pytest.approx((1 / 3 + 0.01 / usual) / 2), "above yesterday, and at the two others"
-    c.add(1, 101, 101, 99, 99, 100.0, 100)
+    c.add(101, 101, 99, 99, 100.0, 100)
     assert c.points == -1 and c.leans == pytest.approx((-1 - 0.01 / usual) / 2)
-    c.add(2, 99, 110, 99, 110, 100.0, 105)
+    c.add(99, 110, 99, 110, 100.0, 105)
     assert c.leans == 1, "never more"
 
 
-def test_each_style_waits_for_something_else():
-    """A small lean is enough for many trades. Strong breaks also need volume, and are taken in more markets."""
-    names = (*ABC, "NVDA", "COIN")
-    up = rows(UP)
-    many, clear, strong = (Room(names, k).day(dict.fromkeys(names, up)) for k in ("many", "charts", "rush"))
-    assert {t.market for t in many} == {t.market for t in clear} == set(ABC), "only the large funds"
-    assert min(t.enter for t in many) <= min(t.enter for t in clear) and min(t.lean for t in clear) >= 0.4 > 0.2
-    assert all(t.lean >= 0.5 for t in strong) and "COIN" not in {t.market for t in strong}, "COIN costs too much"
-    quiet = [(*x[:4], 100.0 if i < 30 else 50.0, x[5]) for i, x in enumerate(up)]
-    assert strong and not Room(names, "rush").day(dict.fromkeys(names, quiet)), "no minute with the usual volume"
-    assert Room(names).day(dict.fromkeys(names, quiet))
-
-
-def test_it_has_four_places():
+def test_only_the_large_funds_are_bought():
     names = ("SPY", "QQQ", "IWM", "SMH", "XLK", "NVDA", "TSLA")
-    done = Room(names, "rush").day(dict.fromkeys(names, rows(UP)))
-    assert [t.market for t in done] == list(names[:4])
+    done = Room(names).day(dict.fromkeys(names, rows(UP)))
+    assert {t.market for t in done} == {"SPY", "QQQ", "SMH", "XLK"} and len(done) == PLACES
 
 
 def test_it_leaves_when_the_balance_is_back_or_the_price_went_wrong():
     fall = rows([100, 100.4, 100.2, 102, 98])
     back = Room().day(dict.fromkeys(ABC, fall))
-    ups = [t for t in back if t.side > 0]
-    assert ups and all(t.why == "balance" and t.leave < END for t in ups)
+    assert back and all(t.why in ("balance", "wrong") and t.leave < END for t in back) and any(t.why == "balance" for t in back)
     alone = Room(("SPY", *(f"M{i}" for i in range(9)))).day({"SPY": fall, **{f"M{i}": rows([100, 103]) for i in range(9)}})
-    a = next(t for t in alone if t.side > 0)
+    a = alone[0]
     assert a.why == "wrong" and a.exit < a.stop < a.entry, "the market goes on without it"
     assert a.stop == pytest.approx(a.entry * 0.99, abs=0.05), "half a usual day"
-
-
-def test_no_more_trades_a_day_than_allowed():
-    r = np.random.default_rng(4)
-    zigzag = rows([103 + (1 if i % 2 else -1) + r.normal(0, 0.5) + i * 0.2 for i in range(60)])
-    room = Room(("QQQ", "SPY"), "many")
-    assert len(room.day(dict.fromkeys(("QQQ", "SPY"), zigzag))) > 5
-    room.desk.style = replace(STYLES["many"], most=5)
-    assert len(room.day(dict.fromkeys(("QQQ", "SPY"), zigzag))) == 5
 
 
 def test_the_kill_switch_closes_everything_at_the_next_price():
@@ -204,18 +176,15 @@ def test_a_decision_takes_far_less_than_a_millisecond():
     names = tuple(f"M{i}" for i in range(27))
     r = np.random.default_rng(1)
     room = Room(names)
-    desks = [Desk(room.reader, s) for s in STYLES.values()]
     bars = {m: rows([100, *(100 + r.normal(0, 1.5, 30)).tolist()]) for m in names}
     room.reader.begin({m: x[0][0] for m, x in bars.items()})
     took = []
     for i in range(MINUTES):
         now = {m: x[i] for m, x in bars.items()}
         t0 = time.perf_counter()
-        broken = room.reader.add(i, now)
-        for desk in desks:
-            desk.add(i, now, broken)
+        room.add(i, now)
         took.append(time.perf_counter() - t0)
-    assert np.median(took) < 0.001, "with all 27 charts and all styles"  # here it is about 0.04 milliseconds
+    assert np.median(took) < 0.001, "with all 27 charts"  # here it is about 0.03 milliseconds
 
 
 # -- past days ---------------------------------------------------------------------------------------------------------
@@ -271,7 +240,7 @@ def test_a_replay_adds_up_and_doubled_costs_cost_more(past):
     days, trades = chart_replay.run(record, first, last, 10_000, fees)["charts"]
     assert trades and len(days) == len(full_days(first, last))
     assert days[-1]["end_equity"] == pytest.approx(10_000 + sum(t["net"] for t in trades), abs=0.02 * len(days))
-    assert all(t["qty"] * t["entry_price"] <= 1.3 * 2_500 for t in trades)
+    assert all(t["side"] == "long" and t["qty"] * t["entry_price"] <= 1.3 * 10_000 / PLACES for t in trades)
     dear = chart_replay.run(record, first, last, 10_000, fees, doubled=True)["charts"][0]
     assert dear[-1]["end_equity"] < days[-1]["end_equity"]
 
@@ -293,7 +262,7 @@ class Bench:
 
     @property
     def book(self):
-        return self.mock.books["charts"]
+        return self.mock.book
 
     def go(self, *moments: float):
         async def all_():
@@ -306,7 +275,7 @@ class Bench:
 
 def through(d: date, step: int = 7) -> list[float]:
     s = session(d)
-    return [s.open_ts - 600, *(s.open_ts + 65 + k * 60 for k in range(0, 400, step))]
+    return sorted({s.open_ts - 600, s.open_ts + 190, *(s.open_ts + 65 + k * 60 for k in range(0, 400, step))})  # the night is sold three minutes after the open
 
 
 @pytest.fixture
@@ -315,28 +284,27 @@ def bench(past, tmp_path):
     return Bench(m, folder, tmp_path)
 
 
-def busy(record: Record, style: str = "charts") -> date:
+def busy(record: Record) -> date:
     """The day after what was learned with the most trades."""
-    days = record.days(MONDAY, FRIDAY, style)
+    days = record.days(MONDAY, FRIDAY)
     d = max(days, key=lambda k: len(days[k]))
     assert days[d], "the made-up market has a day with trades"
     return d
 
 
-@pytest.mark.parametrize("style", STYLES)
-def test_mock_trades_what_a_test_of_the_day_shows(past, bench, style):
+def test_mock_trades_what_a_test_of_the_day_shows(past, bench):
     record = past[2]
-    d = busy(record, style)
+    d = busy(record)
     bench.go(*through(d))
-    got = bench.repo.trades(style)
-    want = chart_replay.run(record, d, d, 10_000, bench.repo.fees(), style=style)[style]
+    got = bench.repo.trades("charts")
+    want = chart_replay.run(record, d, d, 10_000, bench.repo.fees())["charts"]
     same = lambda ts: sorted((t["id"], t["qty"], t["entry_price"], t["exit_price"], t["net"]) for t in ts)  # noqa: E731
     assert same(got) == same(want[1])
-    line, = bench.repo.daily(style)
-    assert line["net"] == want[0][0]["net"] and bench.mock.books[style].money == pytest.approx(10_000 + line["net"])
-    assert bench.mock.view(style)["over"] and not bench.mock.books[style].open() and any("done for today" in x for x in bench.said)
+    line, = bench.repo.daily("charts")
+    assert line["net"] == want[0][0]["net"] and bench.book.money == pytest.approx(10_000 + line["net"])
+    assert bench.mock.view()["over"] and not bench.book.open() and any("done for today" in x for x in bench.said)
     bench.go(at(d, "16:30"))
-    assert len(bench.repo.daily(style)) == 1
+    assert len(bench.repo.daily("charts")) == 1
 
 
 def test_a_restart_changes_nothing(past, bench, tmp_path):
@@ -347,16 +315,15 @@ def test_a_restart_changes_nothing(past, bench, tmp_path):
         bench.start()
         bench.go(t + 1)
     bench.go(at(d, "16:10"))
-    for style in STYLES:
-        assert sorted(t["id"] for t in bench.repo.trades(style)) == sorted(t["id"] for t in chart_replay.run(record, d, d, 10_000, bench.repo.fees(), style=style)[style][1]), style
-        assert len(bench.repo.daily(style)) == 1
+    assert sorted(t["id"] for t in bench.repo.trades("charts")) == sorted(t["id"] for t in chart_replay.run(record, d, d, 10_000, bench.repo.fees())["charts"][1])
+    assert len(bench.repo.daily("charts")) == 1
 
 
 def test_a_day_that_the_engine_missed_the_end_of_is_ended_first(past, bench):
     record = past[2]
     d = busy(record)
     t = record.days(d, d)[d][0]
-    bench.go(session(d).open_ts + (t[4] + 3) * 60)
+    bench.go(session(d).open_ts + (t[1] + 3) * 60)
     assert bench.book.open() and not bench.repo.daily("charts")
     bench.start()
     bench.go(at(date(2026, 12, 19), "12:00"))  # a Saturday
@@ -366,7 +333,7 @@ def test_a_day_that_the_engine_missed_the_end_of_is_ended_first(past, bench):
 def test_the_kill_switch_in_mock(past, bench):
     record = past[2]
     d = busy(record)
-    enter = min(t[4] for t in record.days(d, d)[d])
+    enter = min(t[1] for t in record.days(d, d)[d])
     bench.go(*(t for t in through(d, 1) if t < session(d).open_ts + (enter + 3) * 60))
     assert bench.book.open()
     bench.killed = True
@@ -381,9 +348,9 @@ def test_the_kill_switch_in_mock(past, bench):
 
 def test_money_that_is_set_counts_from_the_next_whole_day(past, bench):
     d = busy(past[2])
-    enter = min(t[4] for t in past[2].days(d, d)[d])
+    enter = min(t[1] for t in past[2].days(d, d)[d])
     bench.go(session(d).open_ts + (enter + 3) * 60)
-    bench.mock.set_money("charts", 50_000)
+    bench.book.set_money(50_000)
     bench.go(at(d, "16:10"))
     assert bench.book.money == 50_000 and not bench.repo.trades("charts") and not bench.book.open()
     assert bench.book.state["counts"] > d.isoformat()
@@ -392,11 +359,11 @@ def test_money_that_is_set_counts_from_the_next_whole_day(past, bench):
 def test_the_screen_gets_the_chart_with_what_was_read(past, bench):
     d = busy(past[2])
     bench.go(at(d, "15:00") + 6)
-    v, c = bench.mock.view("charts"), bench.mock.chart("QQQ", "charts")
+    v, c = bench.mock.view(), bench.mock.chart("QQQ")
     assert v["minutes"] == 330 == len(c["price"]) == len(c["balance"]) and v["speed"]["decisions"] == 330
     assert {x["market"] for x in v["charts"]} == set(bench.m.markets) and -1 <= v["lean"] <= 1
-    assert c["turns"] and all(c["open_ts"] <= t["ts"] for t in c["turns"])
-    assert bench.mock.chart("NOPE", "charts") is None
+    assert c["enough"] > c["yesterday"] > 0 and bench.mock.chart("NOPE") is None
+    assert all(x["usual_pct"] > 0 for x in v["charts"]) and len({x["usual_pct"] for x in v["charts"]}) > 1, "each has its own"
 
 
 # -- the nights of the chart reader ------------------------------------------------------------------------------------
@@ -413,7 +380,7 @@ class Both(Bench):
         super().start()
         self.mock._began_at = -1e9
         self.plays = runner.Plays(self.repo, self.plays_folder, self.m.alpaca(lambda: self.t), lambda: self.t, lambda play, text, alert: self.said.append(text), lambda: self.killed)
-        self.plays.purses += [b.purse for b in self.mock.books.values()]
+        self.plays.purses += [self.mock.book.purse, *self.mock.older.values()]
 
     def go(self, *moments: float):
         async def all_():
@@ -440,33 +407,48 @@ def both(past, learned, tmp_path):
     return Both(past[0], past[1], shutil.copytree(learned, tmp_path / "plays"), tmp_path)
 
 
-def test_at_night_the_money_of_every_style_works_in_the_night_strategy(both):
-    b, days = both, [MONDAY, date(2026, 12, 15), date(2026, 12, 16)]
+def test_at_night_its_money_works_in_the_night_strategy(both):
+    b, x, days = both, both.book, [MONDAY, date(2026, 12, 15), date(2026, 12, 16)]
     for n, d in enumerate(days):
         s = session(d)
         b.go(s.open_ts - 900)
-        before = {k: x.money for k, x in b.mock.books.items()}
-        assert all(x.purse.held > 0 for x in b.mock.books.values()), "before the first open it catches up with the evening before"
-        b.go(*(s.open_ts + 66 + k * 60 for k in range(0, 389, 14)))
-        for k, x in b.mock.books.items():
-            assert x.purse.held == 0 and x.state["start"] == pytest.approx(before[k] + x.purse.made_on(d.isoformat()), abs=0.011), "by day it has what the night made"
-            assert sum(o["qty"] * o["entry_price"] for o in x.open()) <= x.state["start"]
+        before = x.money
+        assert x.purse.held > 0, "before the first open it catches up with the evening before"
+        b.go(*(s.open_ts + 186 + k * 60 for k in range(0, 387, 14)))
+        assert x.purse.held == 0 and x.state["start"] == pytest.approx(before + x.purse.made_on(d.isoformat()), abs=0.011), "by day it has what the night made"
+        assert sum(o["qty"] * o["entry_price"] for o in x.open()) <= x.state["start"]
         if n == 1:
             b.start()
-        b.go(s.close_ts - 595, s.close_ts + 10)
-        assert all(x.purse.state["picked"] and not x.purse.held for x in b.mock.books.values())
+            x = b.book
+        b.go(s.close_ts - 895, s.close_ts + 10)
+        assert x.purse.state["picked"] and not x.purse.held
         b.go(s.close_ts + 66, s.close_ts + 130)
-        for x in b.mock.books.values():
-            assert x.state["last"] == d.isoformat() and 0 < x.purse.held <= x.money
-            assert {(y["symbol"], y["price"]) for y in x.purse.state["holding"]["stocks"]} <= {(y["symbol"], y["price"]) for y in b.plays.night["holding"]["stocks"]} | {(y["symbol"], y["price"]) for y in b.mock.books["many"].purse.state["holding"]["stocks"]}
-    ids = [t["id"] for mode in ("night", *chart_mock.NIGHTS.values()) for t in b.repo.trades(mode)]
-    assert len(ids) == len(set(ids)) > 60, "each pot has trades of its own"
-    for style, x in b.mock.books.items():
-        nights, mine = b.repo.daily(x.purse.mode), b.repo.daily(style)
-        assert [y["day"] for y in nights] == days == [y["day"] for y in mine]
-        assert x.money == pytest.approx(10_000 + sum(y["net"] for y in [*nights, *mine]), abs=0.02)
-        assert nights[1]["start_equity"] == pytest.approx(mine[0]["end_equity"], abs=0.011)
+        assert x.state["last"] == d.isoformat() and 0 < x.purse.held <= x.money
+        assert {y["symbol"] for y in x.purse.state["holding"]["stocks"]} == {y["symbol"] for y in b.plays.night["holding"]["stocks"]}
+    ids = [t["id"] for mode in ("night", chart_mock.NIGHT) for t in b.repo.trades(mode)]
+    assert len(ids) == len(set(ids)) > 30, "each pot has trades of its own"
+    nights, mine = b.repo.daily(chart_mock.NIGHT), b.repo.daily("charts")
+    assert [y["day"] for y in nights] == days == [y["day"] for y in mine]
+    assert x.money == pytest.approx(10_000 + sum(y["net"] for y in [*nights, *mine]), abs=0.02)
+    assert nights[1]["start_equity"] == pytest.approx(mine[0]["end_equity"], abs=0.011)
     assert sum("ranked" in x for x in b.said) == len(days) + 1, "the stocks are ranked once an evening"
+
+
+def test_what_an_older_style_still_holds_is_sold_and_that_is_all(both):
+    from yaniv.plays import records
+
+    b, bought = both, {"day": LEARNED.isoformat(), "ts": session(LEARNED).close_ts, "share": 1.0, "stocks": [{"symbol": "ZAA", "qty": 3, "price": float(both.m.c[both.m.at[LEARNED], 0]), "rank": 1}]}
+    b.repo.set("play:nightr", {**runner.fresh_night(), "holding": bought, "last": LEARNED.isoformat()})
+    b.start()
+    assert list(b.mock.older) == ["rush"]
+    rows = lambda: {(x["date"], x["pot"]): x for x in records.days(b.repo, b.plays, b.mock, records.Nasdaq(b.plays, b.mock))["days"]}  # noqa: E731
+    assert rows()[MONDAY.isoformat(), "rush"]["held"] == 1
+    b.go(*through(MONDAY, 60), at(MONDAY, "16:05"), at(date(2026, 12, 15), "09:40"))
+    trade, = b.repo.trades("nightr")
+    assert trade["symbol"] == "ZAA" and not b.mock.older["rush"].state["holding"] and rows()[MONDAY.isoformat(), "rush"]["over"]
+    assert len(b.repo.trades("nightc")) > 1
+    b.start()
+    assert not b.mock.older
 
 
 def test_the_night_waits_until_the_day_is_over(both):
@@ -479,10 +461,10 @@ def test_the_night_waits_until_the_day_is_over(both):
 
     b.mock.step = nothing
     b.go(s.close_ts + 70, s.close_ts + 7200)
-    assert b.plays.night["holding"] and not any(x.purse.held for x in b.mock.books.values()), "its trades of the day are not finished"
+    assert b.plays.night["holding"] and not b.book.purse.held, "its trades of the day are not finished"
     b.mock.step = step
     b.go(s.close_ts + 7300)
-    assert all(x.purse.held and x.state["last"] == MONDAY.isoformat() for x in b.mock.books.values())
+    assert b.book.purse.held and b.book.state["last"] == MONDAY.isoformat()
 
 
 def test_a_day_without_charts_does_not_keep_the_money_from_the_night(both):
@@ -502,8 +484,8 @@ def test_money_that_is_set_lets_the_stocks_of_the_night_go(both):
     b = both
     b.go(*through(MONDAY, 60), at(MONDAY, "16:05"))
     assert b.book.purse.held
-    b.mock.set_money("charts", 20_000)
-    assert b.book.money == 20_000 and not b.book.purse.held and b.mock.books["many"].purse.held and b.plays.night["holding"]
+    b.book.set_money(20_000)
+    assert b.book.money == 20_000 and not b.book.purse.held and b.plays.night["holding"]
     b.start()
     assert b.book.money == 20_000 and not b.book.purse.held
 
@@ -511,14 +493,14 @@ def test_money_that_is_set_lets_the_stocks_of_the_night_go(both):
 def test_the_kill_switch_keeps_the_nights_out_too(both):
     both.killed = True
     both.go(at(MONDAY, "15:51"), at(MONDAY, "16:05"))
-    assert not any(x.purse.held for x in both.mock.books.values()) and all(x.purse.state["last"] == MONDAY.isoformat() for x in both.mock.books.values())
+    assert not both.book.purse.held and both.book.purse.state["last"] == MONDAY.isoformat()
 
 
 def test_a_replay_with_the_nights_shares_one_pot(past, learned):
     fees = FeeTable().table
     first, last = date(2026, 11, 2), LEARNED
-    r = chart_replay.run(past[2], first, last, 10_000, fees, style="many", nights=learned)
-    assert set(r) == {"night", "many"} and r["night"][1] and r["many"][1]
+    r = chart_replay.run(past[2], first, last, 10_000, fees, nights=learned)
+    assert set(r) == {"night", "charts"} and r["night"][1] and r["charts"][1]
     end = 10_000 + sum(d["net"] for days, _ in r.values() for d in days)
     lines = sorted([(d["day"], p != "night", d) for p, (days, _) in r.items() for d in days], key=lambda x: x[:2])
     for (_, _, a), (_, _, z) in pairwise(lines):
@@ -526,9 +508,9 @@ def test_a_replay_with_the_nights_shares_one_pot(past, learned):
     assert lines[-1][2]["end_equity"] == pytest.approx(end, abs=0.01 * len(lines))
     model = replay.run(learned, first, last, 10_000, fees, plays=("night",))["night"]
     assert [d["day"] for d in model[0]] == [d["day"] for d in r["night"][0]]
-    one = chart_replay.run(past[2], last, last, 10_000, fees, style="many", nights=learned)
+    one = chart_replay.run(past[2], last, last, 10_000, fees, nights=learned)
     assert [d["day"] for d in one["night"][0]] == [last] and one["night"][1]
-    assert set(chart_replay.run(past[2], first, last, 10_000, fees, style="many")) == {"many"}
+    assert set(chart_replay.run(past[2], first, last, 10_000, fees)) == {"charts"}
 
 
 # -- the interface -----------------------------------------------------------------------------------------------------
@@ -571,10 +553,8 @@ def test_who_decides_can_be_chosen_and_is_remembered(client):
     assert c.get("/status").json()["plays_today"] == r["both"]["net"] == pytest.approx(now["money"] - 10_000, abs=0.01)
     assert r["both"]["count"] == r["charts"]["count"] == len(r["trades"]) > 0 == r["night"]["count"] and r["both"]["by"]["reason"]
     assert c.get("/charts/of/QQQ").json()["day"] == d.isoformat() and c.get("/charts/of/NOPE").json() == {}
-    assert c.post("/plays/brain", json={"brain": "many"}).json() == {"ok": True}
-    many = c.get("/charts/results", params={"style": "many"}).json()["both"]
-    assert many["count"] >= r["both"]["count"] > 0 and c.get("/status").json()["plays_today"] == many["net"]
-    assert c.get("/charts", params={"style": "many"}).json()["needs"] == STYLES["many"].needs and c.get("/charts", params={"style": "all"}).status_code == 422
+    assert c.post("/plays/brain", json={"brain": "many"}).status_code == 422, "there is one way of chart reading now"
+    assert c.get("/charts", params={"style": "many"}).json()["needs"] == NEEDS, "an older page still gets an answer"
     text = c.get("/charts/log").text
     assert text.count("\n") > 20 and "## The chart reader" in text and "## The night strategy" in text
 
@@ -585,9 +565,7 @@ def test_a_test_of_past_charts(client):
     assert o["to"] == FRIDAY.isoformat()
     r = c.get("/charts/test", params={"start": d, "end": d}).json()
     assert r["both"]["net"] == c.get("/charts/results").json()["both"]["net"]
-    many = c.get("/charts/test", params={"start": d, "end": d, "style": "many"}).json()
-    assert many["both"]["net"] == c.get("/charts/results", params={"style": "many"}).json()["both"]["net"] != 0
-    assert "every break of SPY, QQQ, SMH and XLK" in c.get("/charts/test/log", params={"start": d, "end": d, "style": "many"}).text
+    assert "buys SPY, QQQ, SMH and XLK" in c.get("/charts/test/log", params={"start": d, "end": d}).text
     whole = c.get("/charts/test", params={"start": o["from"], "end": o["to"], "money": 20_000}).json()
     assert whole["both"]["start_money"] == 20_000 and len(whole["curve"]) == whole["both"]["days"]
     assert c.get("/charts/test", params={"start": "2020-01-01", "end": "2020-02-01"}).status_code >= 400
@@ -626,13 +604,14 @@ def test_the_evening_loads_and_reads_the_new_charts(past, tmp_path):
 def test_the_records_of_every_day_can_be_traced_back(client):
     c, e, d = client
     r = c.get("/mock/days").json()
-    assert [p["key"] for p in r["pots"]] == ["charts", "rush", "many"], "only what has records"
+    assert [p["key"] for p in r["pots"]] == ["charts"], "only what has records"
     row = next(x for x in r["days"] if x["pot"] == "charts")
     assert row["date"] == d.isoformat() and row["over"] and row["counts"] and row["night"] is None and row["date"] == r["days"][0]["date"]
     assert row["balance"] == c.get("/charts").json()["money"] == pytest.approx(10_000 + row["all"]["net"], abs=0.02)
+    assert row["traded"] == pytest.approx(row["all"]["bought"] + row["all"]["sold"], abs=0.02) and row["invested"] == row["all"]["bought"] > 0
     one = c.get(f"/mock/days/{d}", params={"pot": "charts"}).json()
     assert len(one["trades"]) == row["all"]["trades"] > 0 and sum(t["net"] for t in one["trades"]) == pytest.approx(row["all"]["net"], abs=0.02)
-    assert not one["held"] and any("done for today" in s["text"] for s in one["said"]) and not any("many trades" in s["text"] for s in one["said"])
+    assert not one["held"] and any("done for today" in s["text"] for s in one["said"])
     assert c.get(f"/mock/days/{d}", params={"pot": "no"}).status_code == 422
     text = c.get("/mock/trades.csv").text.splitlines()
     assert len(text) - 1 == sum(x["all"]["trades"] for x in r["days"]) and text[0].startswith("\ufeffday,decided_by,strategy,stock")
@@ -652,17 +631,17 @@ def test_the_records_have_nights_and_what_is_still_held(both):
     nasdaq = records.Nasdaq(b.plays, b.mock)
     b.go(*through(MONDAY, 60), at(MONDAY, "16:05"))
     rows = {(x["date"], x["pot"]): x for x in records.days(b.repo, b.plays, b.mock, nasdaq)["days"]}
-    coming = rows[tuesday.isoformat(), "many"]
-    held = records.of_day(b.repo, b.plays, b.mock, tuesday, "many")["held"]
-    assert not coming["over"] and coming["held"] == len(held) > 0 and coming["all"]["trades"] == 0 and coming["balance"] == b.mock.books["many"].money
-    assert sum(x["qty"] * x["entry_price"] for x in held) == pytest.approx(b.mock.books["many"].purse.held, abs=0.01) == coming["invested"]
+    coming = rows[tuesday.isoformat(), "charts"]
+    held = records.of_day(b.repo, b.plays, b.mock, tuesday, "charts")["held"]
+    assert not coming["over"] and coming["held"] == len(held) > 0 and coming["all"]["trades"] == 0 and coming["balance"] == b.book.money
+    assert sum(x["qty"] * x["entry_price"] for x in held) == pytest.approx(b.book.purse.held, abs=0.01) == coming["invested"] == coming["traded"]
     qqq = b.mock.reader.charts["QQQ"]
-    assert coming["nasdaq"] is None and rows[MONDAY.isoformat(), "many"]["nasdaq"] == pytest.approx((qqq.price / qqq.close - 1) * 100, abs=0.006), "so far, from the charts"
+    assert coming["nasdaq"] is None and rows[MONDAY.isoformat(), "charts"]["nasdaq"] == pytest.approx((qqq.price / qqq.close - 1) * 100, abs=0.006), "so far, from the charts"
     close = b.plays.prices.closes("QQQ", LEARNED.year)
     known = sorted(close)
     assert known[-1] == LEARNED.isoformat() and nasdaq.moves(known[-1])[known[-1]] == pytest.approx((close[known[-1]] / close[known[-2]] - 1) * 100, abs=0.006), "and then from the closes"
     b.go(*through(tuesday, 60), at(tuesday, "16:05"))
-    for pot, money in (("model", b.plays.money), ("many", b.mock.books["many"].money)):
+    for pot, money in (("model", b.plays.money), ("charts", b.book.money)):
         mine = [x for x in records.days(b.repo, b.plays, b.mock, nasdaq)["days"] if x["pot"] == pot]
         row = next(x for x in mine if x["date"] == tuesday.isoformat())
         assert row["invested"] == row["all"]["bought"] > 0
@@ -678,25 +657,28 @@ def test_mock_starts_again_once_when_the_usual_amount_changes(client, monkeypatc
     before = len(e.repo.trades("charts"))
     monkeypatch.setattr(runner, "MONEY", 1_000.0)
     e._start_with(runner.MONEY)
-    assert e.plays.money == 1_000 and not e.plays.purse.held and [b.money for b in e.charts.books.values()] == [1_000] * 3
+    assert e.plays.money == 1_000 and not e.plays.purse.held and e.charts.book.money == 1_000
     assert e.repo.get("paper_money") == 1_000 and len(e.repo.trades("charts")) == before > 0, "finished trades stay in the log"
-    assert all(b.state["counts"] > d.isoformat() for b in e.charts.books.values())
+    assert e.charts.book.state["counts"] > d.isoformat()
     assert c.post("/plays/money", json={"money": 4_000}).json() == {"ok": True}
     e._start_with(runner.MONEY)
     assert e.plays.money == 4_000, "what somebody chose stays"
 
 
-def test_a_thousand_dollars_are_enough_and_never_more_is_used(past, learned):
+def test_only_the_money_that_is_there_is_used(past, learned):
+    """Nothing is borrowed, also after losses and with the costs of buying, and profits are used again."""
     first, last = date(2026, 11, 2), LEARNED
     fees = FeeTable().table
-    for r in (chart_replay.run(past[2], first, last, 1_000, fees, style="many", nights=learned), replay.run(learned, first, last, 1_000, fees)):
-        trades = [t for _, ts in r.values() for t in ts]
-        money, used, steps = 1_000.0, 0.0, []
-        for t in trades:
-            size = t["qty"] * t["entry_price"]
-            steps += [(t["entry_ts"], 1, size, 0.0), (t["exit_ts"], 0, size, t["net"])]
-        for _, opens, size, net in sorted(steps):
-            used += size if opens else -size
-            money += net
-            assert used <= money * 1.03 and money > 0
-        assert len(trades) > 20
+    for start, doubled in ((1_000.0, False), (10_000.0, True)):
+        for r in (chart_replay.run(past[2], first, last, start, fees, doubled, nights=learned), replay.run(learned, first, last, start, fees, doubled)):
+            trades = [t for _, ts in r.values() for t in ts]
+            cash, most, steps = start, 0.0, []
+            for t in trades:
+                buy = t["qty"] * t["entry_price"]
+                steps += [(t["entry_ts"], 1, -buy), (t["exit_ts"], 0, buy + t["net"])]  # all costs are taken at the end, so a little is kept back below
+                assert t["side"] == "long"
+            for _, _, flow in sorted(steps):
+                cash += flow
+                most = max(most, start - cash)
+                assert cash >= 0
+            assert len(trades) > 5 and (start < 10_000 or len(trades) > 20 and most > start * 0.4)

@@ -5,10 +5,11 @@ import { useEffect, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { count, day, dayMonth, hourInIsrael, il, ny, nyDay, num, price, signed, tone, usd } from "@/lib/format";
 import { useAction, useData } from "@/lib/hooks";
-import { nameOfBrain, resultsOf, type Brain, type Other, type Play, type PlayResults, type Plays, type Style } from "@/lib/plays";
+import { brainOf, nameOfBrain, resultsOf, type Brain, type Other, type Play, type PlayResults, type Plays } from "@/lib/plays";
 import { ChartReading } from "./ChartReading";
 import { LearningNow } from "./Learning";
 import { MoneyDialog } from "./MoneyDialog";
+import { OwnValues } from "./OwnValues";
 import { PlayPerformance, PlayTrades } from "./PlayPerformance";
 import { useStatus } from "./Shell";
 import { Failed, Icon, Info, Notice, Seg } from "./ui";
@@ -23,7 +24,8 @@ export function Strategies({ children }: { children?: ReactNode }) {
   if (!p) return error === "Not Found" ? <Notice kind="warn">The engine still runs an older version without the day and night strategies. In Fly, open the app and choose “Deploy now”.</Notice> : <Failed text={error} />;
   if (!p.on && !p.learning.waits_for?.keys) return null;
   const today = status ? nyDay(status.now) : "";
-  if (p.on && p.brain && p.brain !== "model") return <><BrainPanel p={p} reload={reload} /><ChartReading key={p.brain} style={p.brain} night={(night) => <NightCard p={{ ...p, night }} today={today} />} /><PlayResultsPanel p={p} /></>;
+  const brain = brainOf(p), own = p.report && <OwnValues rows={p.report.own} brain={brain} newest={p.report.newest} />;
+  if (p.on && brain === "charts") return <><BrainPanel p={p} reload={reload} /><ChartReading by={p.by} night={(night) => <NightCard p={{ ...p, night }} today={today} />} />{own}<PlayResultsPanel p={p} /></>;
   return (
     <>
       {p.on && (p.brain ? <BrainPanel p={p} reload={reload} /> : <Notice>Chart reading is a second way of deciding that you can choose here. The engine does not have it yet: in Fly, open the app and choose “Deploy now”.</Notice>)}
@@ -34,19 +36,20 @@ export function Strategies({ children }: { children?: ReactNode }) {
         <NightCard p={p} today={today} />
         <DayCard p={p} />
       </div>}
+      {p.on && own}
       {p.on && <PlayResultsPanel p={p} />}
       {children}
     </>
   );
 }
 
-/** Who decides in Mock. All trade every day, so the same day can be seen in each way. */
+/** Who decides in Mock. Both trade every day, so the same day can be seen in each way. */
 function BrainPanel({ p, reload }: { p: Plays; reload: () => Promise<void> }) {
   const { reload: status } = useStatus();
   const { run, busy, error } = useAction();
   return (
     <>
-      <WhoDecides brain={p.brain!} styles={p.styles ?? ["charts"]} by={p.by} onChange={(brain) => { if (!busy && brain !== p.brain) void run(async () => { await api.post("/plays/brain", { brain }); await Promise.all([reload(), status()]); }); }}>
+      <WhoDecides brain={brainOf(p)} by={p.by} onChange={(brain) => { if (!busy && brain !== brainOf(p)) void run(async () => { await api.post("/plays/brain", { brain }); await Promise.all([reload(), status()]); }); }}>
         <p className="muted">Each choice has pretend money of its own and trades every day, whichever you look at. So you can switch at any time and compare them on the very same day.</p>
         <Failed text={error} />
       </WhoDecides>
@@ -59,9 +62,9 @@ export function PlayResultsPanel({ p }: { p: Plays | null }) {
   const { status } = useStatus();
   const [period, setPeriod] = useState<Period>("all");
   const start = period === "all" ? "" : `start=${nyDay((status?.now ?? Date.now() / 1000) - Number(period) * 86400)}`;
-  const brain = p?.brain ?? "model", model = brain === "model";
+  const brain = brainOf(p), model = brain === "model";
   const { data: r, error } = useData<PlayResults>(resultsOf(brain) + start, 30_000);
-  const all: Brain[] = p?.brain ? ["model", ...(p.styles ?? ["charts" as Style])] : [];
+  const all: Brain[] = p?.brain ? ["model", "charts"] : [];
   const { data: others } = useOthers(all.filter((b) => b !== brain), start);
   return (
     <>
@@ -102,7 +105,7 @@ function MoneyPanel({ p, reload }: { p: Plays; reload: () => Promise<void> }) {
   const change = money - began, open = p.day.open.reduce((s, x) => s + x.pnl, 0);
   return (
     <section className="panel" aria-label="Money">
-      <div className="panel-head"><h2>Money <Info label="How both strategies share the money"><p>Both strategies use the same pretend money, one after the other. In the morning the night strategy sells its stocks, and the day strategy can use all of the money. Ten minutes before the close the day strategy ends, and the night strategy can use all of it.</p><p>No dollar is ever used twice at the same time, and nothing is borrowed to buy. What one earns or loses, both have more or less of.</p></Info></h2>
+      <div className="panel-head"><h2>Money <Info label="How both strategies share the money"><p>Both strategies use the same pretend money, one after the other. In the morning the night strategy sells its stocks, and the day strategy can use all of the money. A quarter of an hour before the close the day strategy ends, and the night strategy can use all of it.</p><p>No dollar is ever used twice at the same time, and nothing is ever borrowed. What one earns or loses, both have more or less of.</p></Info></h2>
         <button className="btn small" onClick={() => setAsking(true)}>Set money</button></div>
       <div><b className="play-money">{usd(money)}</b><br /><span className="small muted">Pretend money for both strategies. <span className={tone(change)}>{signed(change)}</span> since it started with {usd(began, 0)}</span></div>
       <dl className="facts thirds">
@@ -138,12 +141,12 @@ function NightCard({ p, today }: { p: Plays; today: string }) {
   return (
     <Card play="night" title="Night strategy" made={made} good={!!h} state={h ? `Holds ${count(h.stocks.length, "stock")}` : picked ? "Has chosen" : p.ready ? "Waits for the close" : "Still learning"}
       about={`Buys ${p.by ? "the best 10 to 20" : p.report?.model?.stocks ?? 30} stocks just before the market closes and sells them right after it opens the next trading day. Both happen while the market is open.`}
-      info={<><p>Much of what stocks earn happens between the close and the next open. Every evening a model of decision trees ranks about a thousand stocks by what similar stocks did over past nights. The best of them get the same money each.</p><p>It uses less money when the market is risky: half while the market is below its average of 200 days, and less the more it swings compared with what is usual.{p.by && " With less money it also buys fewer stocks, so that only the best ones are left."}</p></>}>
+      info={<><p>Much of what stocks earn happens between the close and the next open. Every evening a model ranks about a thousand stocks by what similar stocks did over past nights.{p.by === "lean" && " On top of it, each stock has weights of its own, learned again every day from its own nights, because the same signal does not mean the same for every stock."} The best of them get the same money each.</p><p>It uses less money when the market is risky: half while the market is below its average of 200 days, and less the more it swings compared with what is usual.{p.by && " With less money it also buys fewer stocks, so that only the best ones are left."}</p></>}>
       {h ? <>
         <p>Bought on {day(h.day)} at the close ({at(h.day, "16:00")}) for {usd(spent, 0)}. It sells at the next open, 09:30 New York.</p>
         <ul className="names" aria-label="Stocks it holds">{h.stocks.map((x) => <li key={x.symbol} title={`${num(x.qty)} at ${price(x.price)}`}>{x.symbol}</li>)}</ul></>
-        : picked ? <><p>Out of {num(picked.ranked)} stocks it chose these on {day(picked.day)}. It buys them at the closing price.</p><ul className="names" aria-label="Stocks it chose">{picked.best.map((x) => <li key={x.symbol}>{x.symbol}</li>)}</ul></>
-          : <p>{p.ready ? `It chooses ten minutes before the close: ${at(d, "15:50")}.` : "It starts on the first evening after the learning is done."}</p>}
+        : picked ? <><p>Out of {num(picked.ranked)} stocks it chose these on {day(picked.day)}. It buys them at the closing price.</p><ul className="names" aria-label="Stocks it chose">{picked.best.map((x) => <li key={x.symbol} title={x.own ? `Most in favor, by its own weights: ${x.own}` : undefined}>{x.symbol}</li>)}</ul></>
+          : <p>{p.ready ? p.by === "lean" ? `It chooses a quarter of an hour before the close: ${at(d, "15:45")}.` : `It chooses ten minutes before the close: ${at(d, "15:50")}.` : "It starts on the first evening after the learning is done."}</p>}
       {share < 1 && <Notice>The market {why}, so it uses {Math.round(share * 100)}% of the money. The rest stays out.</Notice>}
       <Late s={p.delay_s} />
     </Card>
@@ -155,10 +158,10 @@ function DayCard({ p }: { p: Plays }) {
   const rows = Object.entries(seen);
   return (
     <Card play="day" title="Day strategy" made={made} good={open.length > 0} state={!p.ready ? "Still learning" : open.length ? `${count(open.length, "open trade")}` : rows.length && !over ? "Watching" : "Waits for the open"}
-      about="Follows unusually strong moves of up to eight funds and stocks, up or down, and closes everything ten minutes before the market does."
-      info={<><p>It knows how far each market usually is from its opening price at every time of day. When one goes clearly further, it joins the move, because strong moves tend to go on for the rest of the day.</p><p>It looks every half hour, and leaves when the move fades, and in any case at 15:50 New York time. When a price falls below its lower line, it sells borrowed shares, to earn from the fall.</p><p>Each trade gets a quarter of the money, or what is still free. Which markets it trades is chosen once a year from the years before.</p></>}>
-      {rows.length > 0 ? <div className="scroll"><table className="fold three"><thead><tr><th>Market</th><th className="n">Price</th><th className="n">Buys above</th><th className="n">Sells below</th><th className="n">Now</th></tr></thead>
-        <tbody>{rows.map(([s, x]) => { const mine = open.find((o) => o.symbol === s); return <tr key={s}><td><b>{s}</b></td><td className="n" data-k="Price">{price(x.price)}</td><td className="n" data-k="Buys above">{x.up === null ? "–" : price(x.up)}</td><td className="n" data-k="Sells below">{x.down === null ? "–" : price(x.down)}</td>
+      about="Buys funds and stocks that rise unusually strongly, and sells all of them a quarter of an hour before the market closes."
+      info={<><p>It knows how far each market usually is from its opening price at every time of day. When one rises clearly further, it buys it, because strong moves tend to go on for the rest of the day. So each market has a line of its own, and it moves every day.</p><p>It looks every half hour, and leaves when the move fades, and in any case at 15:45 New York time. It only buys, and never sells borrowed shares.</p><p>Each trade gets a quarter of the money, or what is still free. Which markets it trades is chosen once a year from the years before.</p></>}>
+      {rows.length > 0 ? <div className="scroll"><table className="fold three"><thead><tr><th>Market</th><th className="n">Price</th><th className="n">Buys above</th><th className="n">Now</th></tr></thead>
+        <tbody>{rows.map(([s, x]) => { const mine = open.find((o) => o.symbol === s); return <tr key={s}><td><b>{s}</b></td><td className="n" data-k="Price">{price(x.price)}</td><td className="n" data-k="Buys above">{x.up === null ? "–" : price(x.up)}</td>
           <td className="n corner">{mine ? <span title={`${mine.side === "long" ? "Bought" : "Sold short"} ${num(mine.qty)} at ${price(mine.entry_price)}, ${ny(mine.entry_ts, false)} New York, ${il(mine.entry_ts)} Israel`}>{mine.side === "long" ? "Bought" : "Short"} <b className={tone(mine.pnl)}>{signed(mine.pnl)}</b></span> : <span className="muted">Nothing</span>}</td></tr>; })}</tbody></table></div>
         : <p>{!p.ready ? "It starts on the first morning after the learning is done." : over && today ? `Done for ${dayMonth(today)}. It goes on at the next open.` : "It starts when the market opens, 09:30 New York."}{markets.length > 0 && ` It trades ${markets.join(", ")}.`}</p>}
       <Late s={p.delay_s} />
@@ -184,8 +187,8 @@ export function FiveMinutes({ on }: { on: boolean }) {
 export function PlaysLog() {
   const { run, busy, error } = useAction();
   const save = async () => { // asked at the click, because the choice may have changed a moment ago
-    const { brain } = await api.get<Plays>("/plays"), style = brain && brain !== "model" ? brain : null;
-    await api.download(style ? `/charts/log?style=${style}` : "/plays/log", `mock-log-${style ? `${style}-` : ""}${nyDay(Date.now() / 1000)}.txt`);
+    const charts = brainOf(await api.get<Plays>("/plays")) === "charts";
+    await api.download(charts ? "/charts/log" : "/plays/log", `mock-log-${charts ? "charts-" : ""}${nyDay(Date.now() / 1000)}.txt`);
   };
   return <>{error && <span className="small down" role="alert"><Icon name="warn" size={14} /> {error}</span>}
     <button className="btn" disabled={busy} title="Every trade of what you look at and what the engine said, in one file. Send it to Claude when something looks wrong." onClick={() => void run(save)}>{busy ? "Preparing…" : "Download log"}</button></>;

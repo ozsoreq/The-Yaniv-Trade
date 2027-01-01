@@ -12,8 +12,10 @@ from typing import Any
 
 import numpy as np
 
-from . import ranker
-from .features import Panel, Rows, build, eligible
+from . import ranker, weights
+from .features import WRONG, Panel, Rows, build, eligible, traded
+from .funds import FUNDS, copies
+from .moments import Moments
 
 FIRST = 2019  # the first year that is judged. Three years before it are the least to learn from
 MONEY = 10_000  # one share of a stock must fit into its part of this
@@ -22,6 +24,7 @@ COST = 5e-4  # of the money, for buying in the closing auction and selling in th
 BRAKE_DAYS = 200
 BEST = 2 / 3  # of the stocks that the lab judges a recipe by are bought, the best ones. The fewer, the more each night makes, and the more it swings
 LEAST = 10  # stocks that are bought, however little of the money is used
+FELL = 0.2  # a stock that fell this much on its last day is lost when it never opens again. Otherwise it was taken over or got another name
 BRAKED = 0.5  # the share of the money that is used while the market is below its average of 200 days
 
 
@@ -41,36 +44,81 @@ def brake(close: np.ndarray) -> np.ndarray:
     return out
 
 
+def outcomes(o: np.ndarray, c: np.ndarray, auction: np.ndarray) -> np.ndarray:
+    """Days × stocks: what a stock that was bought at the close made when it was sold in the next opening auction there was.
+    Nothing is left out: a crash counts in full, a jump that may be an error only up to a limit, and a company that failed
+    overnight is a total loss. Unknown only for the last day. `auction` is the price of the auction as a share of `o`."""
+    out, later = np.full(c.shape, np.nan, np.float32), np.full(c.shape[1], np.nan, np.float32)
+    with np.errstate(all="ignore"):
+        for t in range(len(c) - 2, -1, -1):
+            later = np.where(np.isfinite(o[t + 1]), o[t + 1] * auction[t + 1], later)
+            fell = c[t] / c[t - 1] - 1 <= -FELL if t else np.zeros(c.shape[1], bool)
+            out[t] = np.where(np.isfinite(c[t]), np.where(np.isfinite(later), later / c[t] - 1, np.where(fell, -1, 0)), np.nan)
+    return np.minimum(out, WRONG)
+
+
 class Past:
     """All evenings since 2016 with what was known and what followed."""
 
-    def __init__(self, load: Callable[[], Panel], fund: Callable[[np.ndarray], np.ndarray], tell: Callable[[float], None] = lambda share: None):
-        """`load` gives all prices, and `fund` the closes of an index fund on given days. Loaded here, so that nothing else keeps them in memory."""
+    def __init__(self, load: Callable[[], Panel], fund: Callable[[np.ndarray], np.ndarray], tell: Callable[[float], None] = lambda share: None, moments: Moments | None = None):
+        """`load` gives all prices, those of funds too, and `fund` the closes of an index fund on given days. Loaded here, so that nothing else keeps them in memory."""
         panel = load()
-        panel = panel.only(np.flatnonzero(eligible(panel).any(0)))
+        years = panel.days.astype("datetime64[Y]").astype(int) + 1970
+        self.folds = {int(y): (int(np.flatnonzero(years == y)[0]), int(np.flatnonzero(years == y)[-1]) + 1) for y in np.unique(years) if y >= FIRST}
+        first = min((a for a, _ in self.folds.values()), default=len(years))
+        company = np.flatnonzero(~np.isin(panel.names, list(FUNDS)))
+        ranked = np.zeros(panel.c.shape, bool)
+        ranked[:, company] = eligible(panel.only(company))
+        use = np.flatnonzero(ranked.any(0))
+        same = copies(panel.c, traded(panel), ranked, first)[:, use]
+        panel = panel.only(use)
         self.days = panel.days
         self.names = panel.names
         self.brake = brake(fund(panel.days))
+        late, auction = moments.read(panel.days, panel.names) if moments else (np.ones(panel.c.shape, np.float32), np.ones(panel.c.shape, np.float32))
         self.nights = ranker.nights(panel.o, panel.c)
-        self.rows: Rows = build(panel, tell=lambda i, n: tell(i / n))
-        self.price = panel.raw_c[self.rows.day, self.rows.stock]
-        self.made = self.nights[self.rows.day, self.rows.stock]
+        # It learns from closing prices, but the past evenings are judged as they were: with the prices of a quarter to four
+        self.rows: Rows = build(panel, tell=lambda i, n: tell(i / n / 2))
+        seen = build(panel, panel.c * late, first, lambda i, n: tell(0.5 + i / n / 2))
+        self._seen, self._from = seen.x, int(self.rows.start[first]) if self.folds else len(self.rows.day)
+        assert len(seen.day) == len(self.rows.day) - self._from
+        at = self.rows.day, self.rows.stock
+        self.price = (panel.raw_c * late)[at]
+        self.close = panel.raw_c[at]
+        self.company = ~same[at]
+        self.made = outcomes(panel.o, panel.c, auction)[at]
         self._goals: dict[str, np.ndarray] = {}
-        years = self.days.astype("datetime64[Y]").astype(int) + 1970
-        self.folds = {int(y): (int(np.flatnonzero(years == y)[0]), int(np.flatnonzero(years == y)[-1]) + 1) for y in np.unique(years) if y >= FIRST}
+        self._own: tuple[np.ndarray, np.ndarray] | None = None
 
     def goal(self, kind: str) -> np.ndarray:
         if kind not in self._goals:
             self._goals[kind] = ranker.goal(kind, self.nights, self.rows)
         return self._goals[kind]
 
+    @property
+    def first_row(self) -> int:
+        """The first row that is judged."""
+        return self._from
+
+    def seen(self, part: slice) -> np.ndarray:
+        """What was known about these judged rows when the choice was made."""
+        return self._seen[part.start - self._from:part.stop - self._from]
+
+    def own(self, tell: Callable[[float], None] = lambda share: None) -> tuple[np.ndarray, np.ndarray]:
+        """What the own weights of each stock say about the judged rows, and the newest weights. The same for all recipes."""
+        if self._own is None:
+            first = min((a for a, _ in self.folds.values()), default=len(self.days))
+            self._own = weights.learn(self.rows, self.goal("next"), first, self._seen, len(self.names), tell)
+        return self._own
+
     def judge(self, recipe: dict[str, Any], year: int, models: list) -> np.ndarray:
         """Days of the year × KEEP: the rows it likes best and that the money can buy."""
         a, b = self.folds[year]
         part = self.rows.of(a, b)
-        s = ranker.score(models, self.rows.x[part], recipe)
+        here = slice(part.start - self._from, part.stop - self._from)
         start = self.rows.start[a:b + 1] - part.start
-        picks = ranker.best(s, start, KEEP, self.price[part] <= MONEY / recipe["stocks"])
+        s = weights.joined(ranker.score(models, self.seen(part), recipe), self.own()[0][here], start, recipe["own"])
+        picks = ranker.best(s, start, KEEP, (self.price[part] <= MONEY / recipe["stocks"]) & self.company[part])
         return np.where(picks >= 0, picks + part.start, -1)
 
     def returns(self, recipe: dict[str, Any], picks: np.ndarray) -> np.ndarray:
@@ -115,7 +163,7 @@ class Record:
         tmp = self.folder / f"new-{year}.tmp"
         with open(tmp, "wb") as f:
             np.savez_compressed(
-                f, days=p.days[a:b], over=b < len(p.days), made=np.where(picks >= 0, p.made[some], np.nan), price=np.where(picks >= 0, p.price[some], np.nan),
+                f, days=p.days[a:b], over=b < len(p.days), made=np.where(picks >= 0, p.made[some], np.nan), price=np.where(picks >= 0, p.close[some], np.nan),
                 names=np.where(picks >= 0, p.names[p.rows.stock[some]], ""), returns=p.returns(self.recipe, picks), brake=p.brake[a:b])
         tmp.replace(self.folder / f"{year}.npz")
 

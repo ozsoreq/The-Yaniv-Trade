@@ -22,9 +22,11 @@ from yaniv.feed.alpaca import AlpacaHistory
 from yaniv.plays import ranker
 from yaniv.plays.chart_bars import Bars, Record
 from yaniv.plays.minutes import KEPT, MARKETS, Minutes, day_values
+from yaniv.plays.moments import FIRST, PICK_S, Moments
 from yaniv.plays.prices import Prices
 
 SINCE = date(2016, 1, 4)
+AUCTION = 0.9995  # × the first price of the day
 
 
 class Market:
@@ -109,6 +111,11 @@ class Market:
         start, end = ts(p["start"], "00:00:00"), min(ts(p["end"], "23:59:59"), now)
         today = datetime.fromtimestamp(now).date()
         have = set(p["symbols"].split(",")) & set(self.names)
+        if req.url.path.endswith("auctions"):  # a little below the first price of the day
+            d = datetime.fromtimestamp(start).date()
+            there = [s for s in sorted(have) if d in self.at and d <= self.gone.get(s, d) and session(d).open_ts + 30 <= end]
+            return httpx.Response(200, json={"auctions": {s: [{"d": d.isoformat(), "o": [{"p": float(self.o[self.at[d], self.names.index(s)]) * self.factor(s, d, None) * AUCTION, "s": 900, "t": iso_utc(session(d).open_ts + 2), "x": "N"},
+                                                                                       {"p": 1.0, "s": 2, "t": iso_utc(session(d).open_ts + 3), "x": "P"}], "c": None}] for s in there}})
         return httpx.Response(200, json={"bars": {s: x for s in sorted(have) if (x := self.bars(s, p["timeframe"], start, end, p.get("adjustment") == "all", today))}})
 
     def alpaca(self, now) -> AlpacaHistory:
@@ -134,6 +141,15 @@ class Market:
                 np.savez(minutes._file(m, int(y)), days=np.array(ds, "datetime64[D]"), open=np.array([r["open"] for r in rows]), close=np.array([r["close"] for r in rows]),
                          **{k: np.array([r[k] for r in rows], np.float32) for k in KEPT})
         (minutes.folder / "until").write_text(until.isoformat())
+        moments, since = Moments(folder / "moments"), int(np.searchsorted(self.days, FIRST))
+        late = np.array([[(p := self.minutes(n, d))[len(p) - 1 - PICK_S // 60] / p[-1] for n in self.names] for d in self.days[since:n]], np.float32)
+        x = np.stack([late, np.full_like(late, AUCTION)])
+        moments.folder.mkdir(exist_ok=True)
+        months = np.array([f"{d:%Y-%m}" for d in self.days[since:n]])
+        for month in np.unique(months):
+            i = np.flatnonzero(months == month)
+            np.savez(moments._file(month), days=np.array(self.days[since:n], "datetime64[D]")[i], names=np.array(self.names), x=x[:, i])
+        (moments.folder / "until").write_text(until.isoformat())
 
 
 def read_charts(m: Market, folder: Path, first: date, until: date) -> Record:

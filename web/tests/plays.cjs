@@ -46,7 +46,7 @@ async function check(name, fn) {
     await card("Night strategy").locator("text=Waits for the close").waitFor();
   });
   await check("the night strategy shows what it chose, and then holds", async () => {
-    await to("2026-12-14", "15:51", (p) => p.night.picked);
+    await to("2026-12-14", "15:46", (p) => p.night.picked);
     await open("/mock");
     await card("Night strategy").locator("text=Has chosen").waitFor();
     await to("2026-12-14", "16:02", (p) => p.night.holding);
@@ -55,7 +55,7 @@ async function check(name, fn) {
     return (await card("Night strategy").locator(".names li").count()) === (await get("/plays")).night.holding.stocks.length;
   });
   await check("the numbers fill in after the morning", async () => {
-    await to("2026-12-15", "09:33", (p) => !p.night.holding);
+    await to("2026-12-15", "09:35", (p) => !p.night.holding);
     await to("2026-12-15", "16:02", (p) => p.night.holding && p.day.over);
     await to("2026-12-16", "10:30", (p) => !p.night.holding && Object.keys(p.day.seen).length > 0);
     await open("/mock");
@@ -66,6 +66,11 @@ async function check(name, fn) {
     await page.click('button:text-is("By day")');
     await page.click('button:text-is("Show as a table")');
     await page.waitForSelector("text=Index fund");
+  });
+  await check("every market has its own values, new every day", async () => {
+    const own = (await get("/plays")).report.own, panel = card("Each stock’s own values");
+    await panel.locator(`text=before ${own[0].before.usual.toFixed(2)}%`).first().waitFor();
+    return own.length === (await get("/charts")).markets.length && new Set(own.map((x) => x.now.usual)).size === own.length;
   });
   await check("both strategies share the money", async () => {
     const { pot, night, day } = await get("/plays"), usd = (v) => v.toLocaleString("en-US", { style: "currency", currency: "USD" });
@@ -117,7 +122,7 @@ async function check(name, fn) {
     await page.click('button:text-is("All years")');
     await page.click('button:has-text("Run test")');
     await page.waitForSelector('td:text-is("Model, day and night")');
-    await page.waitForSelector('td:text-is("Chart reading, clear moves, and night")');
+    await page.waitForSelector('td:text-is("Chart reading, day and night")');
     await page.click('button:text-is("What it saw")');
     const r = await get(`/charts/test?start=${await page.inputValue('input[type="date"] >> nth=0')}&end=${await page.inputValue('input[type="date"] >> nth=1')}&doubled=true`); // as chosen in the check before
     if (!r.night.count || r.night.count + r.charts.count !== r.both.count || Math.abs(r.night.net + r.charts.net - r.both.net) > 0.02) return false;
@@ -127,20 +132,6 @@ async function check(name, fn) {
     }
     return /The chart reader follows/.test(await read('button:has-text("Download log")'));
   });
-  await check("the other ways of chart reading on past days", async () => {
-    await page.click('button:text-is("Normal")');
-    for (const [name, style, row] of [["Many trades", "many", "Chart reading, many trades, and night"], ["Strong breaks", "rush", "Chart reading, strong breaks, and night"]]) {
-      await decide(name);
-      await page.fill('input[type="date"] >> nth=0', "2026-10-01");
-      await page.fill('input[type="date"] >> nth=1', "2026-10-31");
-      await page.click('button:has-text("Run test")');
-      await page.waitForSelector(`td:text-is("${row}")`);
-      await page.waitForSelector('td:text-is("Chart reading, clear moves, and night")'); // the others come after it, to compare
-      const want = (await get(`/charts/test?start=2026-10-01&end=2026-10-31&style=${style}`)).both.count;
-      await page.waitForSelector(`.figure:has-text("Finished trades") >> text="${want}"`);
-      if (style === "many" && (want < 20 || !/every break of SPY, QQQ, SMH and XLK/.test(await read('button:has-text("Download log")')))) return false;
-    }
-  });
   await check("Mock can be switched to chart reading, on the same day", async () => {
     await to("2026-12-16", "15:00", (p) => p.on);
     for (let i = 0; i < 120 && (await get("/charts")).today !== "2026-12-16"; i++) await new Promise((r) => setTimeout(r, 500));
@@ -149,7 +140,7 @@ async function check(name, fn) {
     await page.waitForSelector('svg[aria-label^="QQQ today"]');
     await page.selectOption('section[aria-label="Chart"] select', "SPY");
     await page.waitForSelector('svg[aria-label^="SPY today"]');
-    await card("Balance of the market").locator("text=/The market leans/").waitFor();
+    await card("Lean of the market").locator("text=/The market leans .* From 40% up it buys SPY, QQQ, SMH, XLK/").waitFor();
     if (!(await get("/charts")).night.made) return false;
     await card("Night strategy").locator("text=/Made so far/").waitFor();
     const s = await get("/status"), c = await get("/charts"), today = (await get("/charts/results?start=2026-12-16")).both.net + c.open.reduce((a, x) => a + x.pnl, 0);
@@ -181,37 +172,23 @@ async function check(name, fn) {
     if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/charts-night.png`, fullPage: true });
     return (await card("Night strategy").locator(".names li").count()) === c.night.holding.stocks.length;
   });
-  await check("all ways of chart reading are live in Mock, with money of their own", async () => {
-    for (const [name, style] of [["Strong breaks", "rush"], ["Many trades", "many"]]) {
-      await decide(name);
-      await card("Balance of the market").locator(`text=${style === "rush" ? "Beyond the marks at 50% it trades the 19 markets" : "Beyond the marks at 20% it trades SPY, QQQ, SMH, XLK"}`).waitFor();
-      const r = await get(`/charts/results?style=${style}`), today = await get(`/charts/results?style=${style}&start=2026-12-16`), s = await get("/status");
-      await page.waitForSelector(`.figure:has-text("Finished trades") >> text="${r.both.count}"`);
-      if (Math.abs(s.plays_today - today.both.net) > 0.011) return false;
-    }
-    const c = await get("/charts?style=many");
-    await card("Balance of the market").locator(`text=/^${c.finished} trades? today/`).waitFor();
-    if (!c.finished || !/every break of SPY, QQQ, SMH and XLK/.test(await read('button:has-text("Download log")'))) return false;
-    await card("Who decides").locator("text=/its own|of its own/").first().waitFor();
-    for (const row of ["Chart reading, clear moves, and night", "Chart reading, strong breaks, and night"]) await page.waitForSelector(`td:text-is("${row}")`);
-  });
   await check("every recorded day can be traced back to its trades", async () => {
     await open("/mock");
     const table = card("Records of every day"), r = await get("/mock/days");
-    await table.locator("select").selectOption("many");
-    const d = r.days.find((x) => x.pot === "many" && x.date === "2026-12-16");
-    if (!d.night.trades || !d.day.trades) return false;
+    await table.locator("select").selectOption("charts");
+    const d = r.days.find((x) => x.pot === "charts" && x.date === "2026-12-16");
+    if (!d.night.trades || d.traded <= d.invested) return false;
     await table.locator('button:has-text("16 Dec 2026")').click();
     await table.locator(".inside tbody tr").nth(d.all.trades - 1).waitFor();
     await table.locator("text=What the engine said").waitFor();
     if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/records.png`, fullPage: true });
     if ((await table.locator(".inside tbody tr").count()) !== d.all.trades) return false;
     const cells = await table.locator("tr:has(button:has-text('16 Dec 2026')) > td").allInnerTexts(), plain = (v) => Number(v.replace("−", "-").replace(/[$,%+]/g, ""));
-    if (d.nasdaq === null || plain(cells[8]) !== Math.round(d.invested) || plain(cells[1]) !== d.nasdaq) return false;
+    if (d.nasdaq === null || plain(cells[1]) !== d.nasdaq || plain(cells[2]) !== Math.round(d.traded) || plain(cells[3]) !== d.balance || plain(cells[10]) !== Math.round(d.invested)) return false;
     await table.locator("select").selectOption("all");
     await table.locator('th:text-is("Model")').waitFor();
     if (process.env.SHOTS) await table.screenshot({ path: `${process.env.SHOTS}/records-all.png` });
-    await table.locator(`button[title="See every trade of Chart reading, clear moves"]`).first().click();
+    await table.locator(`button[title="See every trade of Chart reading"]`).first().click();
     await table.locator(".inside").waitFor();
     const lines = (await read('button:has-text("Download for Excel")')).trim().split("\n");
     return lines.length - 1 === r.days.reduce((n, x) => n + x.all.trades, 0);
@@ -227,10 +204,11 @@ async function check(name, fn) {
   await open("/test");
   await check("the older five-minute test is still there", async () => { await page.click('button:text-is("Five-minute trades")'); await page.waitForSelector("text=Start test"); });
   await check("the coach shows what was learned and tried", async () => { await open("/coach"); await page.waitForSelector("text=What it learned from the past"); await page.waitForSelector("text=How it improves itself"); });
+  await check("the coach shows the ideas that are only watched", async () => { await page.goto(web + "/coach"); await card("Only watched, without money").locator("text=Betting against stocks").waitFor(); return true; });
   await check("Results shows both strategies", async () => { await open("/results"); await page.waitForSelector('button:text-is("Day strategy")'); });
   await check("nothing hides to the side on a phone", async () => {
     await page.setViewportSize({ width: 360, height: 780 });
-    for (const path of ["/mock", "/test", "/coach", "/results"]) { await open(path); await page.waitForTimeout(700); if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error(path); }
+    for (const path of ["/mock", "/test", "/coach", "/results", "/capabilities"]) { await open(path); await page.waitForTimeout(700); if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error(path); }
   });
   await check("no errors in the browser", async () => { if (errors.length) throw new Error(errors[0]); });
   console.log(`${passed} passed, ${failed} failed`);

@@ -124,6 +124,16 @@ class AlpacaHistory:
             half = len(symbols) // 2
             return {**await self.bars_of_known(symbols[:half], *args, **more), **await self.bars_of_known(symbols[half:], *args, **more)}
 
+    async def openings(self, symbols: tuple[str, ...], start: int, end: int) -> dict[str, float]:
+        """The price of the opening auction, as traded. Of several exchanges, the one where most shares changed hands."""
+        out: dict[str, tuple[float, float]] = {}
+        async for page in self._multi("auctions", ",".join(symbols), start, end):
+            for s, days in page.items():
+                for x in (x for d in days for x in d.get("o") or ()):
+                    if x["p"] > 0 and x["s"] > out.get(s, (0.0, 0.0))[0]:
+                        out[s] = x["s"], x["p"]
+        return {s: p for s, (_, p) in out.items()}
+
     async def news(self, symbols: tuple[str, ...], start: int, end: int) -> list[dict[str, Any]]:
         """Benzinga's articles about these stocks, by the time they were first published. Without their text."""
         out: list[dict[str, Any]] = []

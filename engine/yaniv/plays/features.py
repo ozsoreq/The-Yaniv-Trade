@@ -115,10 +115,14 @@ def rolling_max(x: np.ndarray, n: int, least: int) -> np.ndarray:
 # -- features ----------------------------------------------------------------------------------------------------------
 
 
+def traded(p: Panel) -> np.ndarray:
+    """How many dollars of each stock are usually traded in a day, as known the day before."""
+    return lag(rolling_mean(p.raw_c * p.v, TRADED_DAYS, 15), 1)
+
+
 def eligible(p: Panel, most: int = MOST_TRADED) -> np.ndarray:
     """The most traded stocks of each evening, judged by what was known the day before."""
-    usd = rolling_mean(p.raw_c * p.v, TRADED_DAYS, 15)
-    usd, before = lag(usd, 1), lag(p.raw_c, 1)
+    usd, before = traded(p), lag(p.raw_c, 1)
     usd = np.where((before > LEAST_PRICE) & np.isfinite(p.c), usd, np.nan)
     out = np.zeros(usd.shape, bool)
     for t in range(len(usd)):

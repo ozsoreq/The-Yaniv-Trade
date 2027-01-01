@@ -91,15 +91,3 @@ def pass_gates(repo, upto: int = 4) -> str:
         extra = {2: {"setup": setup}, 4: {"setup": {"gate2": "tested", "trading": setup["trading"]}}}.get(n, {})
         gates.record(repo, n, {"passed": True, "checks": [], **extra})
     return "tested"
-
-
-@pytest.fixture(scope="session", autouse=True)
-def more_money():
-    """Mock starts with $1,000. The tests use more, so that a day on the small made-up market has many trades."""
-    from yaniv.api import plays as screens
-    from yaniv.plays import chart_mock, runner
-
-    with pytest.MonkeyPatch.context() as p:
-        for m in (screens, chart_mock, runner):
-            p.setattr(m, "MONEY", 10_000.0)
-        yield

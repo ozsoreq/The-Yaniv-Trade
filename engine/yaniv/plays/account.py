@@ -13,10 +13,28 @@ from ..costs import FeeTable
 NIGHT_LOSS = 2.5e-4
 
 
+# What is kept back of each purchase for its own costs, as a share of it. More than any order here costs, also when costs
+# are doubled, so that the money never goes below zero
+RESERVE = 1.5e-3
+
+
+def buys(price: float, money: float) -> int:
+    """The whole shares that this money pays for, with the costs of buying them. Nothing is ever borrowed."""
+    return max(0, int(money // (price * (1 + RESERVE))))
+
+
+def free(money: float, trades: Sequence[dict[str, Any]], ts: float) -> float:
+    """What is there at this moment of a day that began with this money: the profits of what was sold by then, and nothing of
+    what is still in a trade."""
+    return money + sum(t["net"] if t["exit_ts"] <= ts else -t["qty"] * t["entry_price"] * (1 + RESERVE) for t in trades)
+
+
 def shares(prices: Sequence[float], money: float) -> list[int]:
-    """Whole shares for the same money in each stock. What is left buys one more of those that got the least."""
+    """Whole shares for the same money in each stock. What is left buys one more of those that got the least. All of it
+    together never costs more than the money."""
     if not prices or money <= 0:
         return [0] * len(prices)
+    money /= 1 + RESERVE
     each = money / len(prices)
     out = [int(each // p) for p in prices]
     left = money - sum(n * p for n, p in zip(out, prices, strict=True))

@@ -19,6 +19,7 @@ import numpy as np
 
 from ..feed.alpaca import AlpacaHistory
 from .features import Panel
+from .funds import FUNDS
 
 SINCE = 2016  # Alpaca has nothing older
 GUIDE = "SPY"  # it trades on every day
@@ -32,16 +33,6 @@ FIELDS = ("o", "h", "l", "c", "raw_c", "v")
 LONGER = tuple("""
 GOOGL BRK.A BRK.B BF.B BF.A LGF.A LGF.B HEI.A CWEN.A MOG.A FWONK FWONA LSXMK LSXMA LBTYA LBTYK LBRDK LBRDA LILAK QRTEA NWSA DISCA DISCK VIACA PARAA CMCSK
 RUSHA UHAL.B JW.A GEF.B CRD.A STZ.B HUBB.A RDS.A RDS.B PBR.A BIO.B AKO.A LEN.B CMCSA
-""".split())
-# Funds move together with their market or only seem to rise, so they are not ranked with the companies
-FUNDS = frozenset("""
-ACWI ACWX AGG AMDL AMLP ARKK ASHR BIL BITO BITX BKLN BLOK BND BOIL BRZU BULZ CONL CPER CURE DFEN DIA DOG DPST DRIP DRN DRV DUST DVY DXD EDC EDZ EEM EFA EMB ERX ERY ETHA
-ETHU EWA EWC EWG EWH EWJ EWT EWU EWW EWY EWZ EZU FAS FAZ FBTC FLOT FNGD FNGU FXI GBTC GDX GDXJ GLD GLDM GOVT GUSH HIBL HIBS HYG IAU IBIT ICLN IEF IEMG IJH IJR INDA ITB
-IVE IVV IVW IWB IWD IWF IWM IWN IWO IWP IWR IWS IXUS IYR JDST JEPI JEPQ JETS JNK JNUG JPST KBE KOLD KRE KWEB LABD LABU LIT LQD MBB MCHI MDY MINT MJ MSTU MSTX MSTZ MTUM
-MUB NAIL NUGT NVDL NVDQ NVDX OEF OIH PHYS PILL PSQ QID QLD QQQ QQQM QUAL RETL RSP RSX RWM SCHB SCHD SCHE SCHF SCHX SCO SDOW SDS SGOV SH SHV SHY SIVR SLV SMH SOXL SOXS
-SOXX SPLG SPLV SPXL SPXS SPXU SPY SQQQ SRTY SSO SVIX SVXY TAN TBT TECL TECS TIP TLT TMF TMV TNA TQQQ TSLL TSLQ TSLZ TVIX TZA UCO UDOW UNG UPRO URA URTY USFR USMV USO UTSL
-UVIX UVXY VB VCIT VCSH VEA VEU VGK VGT VIG VIXY VLUE VNQ VO VOO VT VTI VTV VUG VWO VXUS VXX WANT WEBL WEBS XBI XHB XIV XLB XLC XLE XLF XLG XLI XLK XLP XLRE XLU XLV XLY
-XME XOP XRT YANG YINN
 """.split())
 
 
@@ -78,9 +69,9 @@ class Prices:
         with np.load(self._file(years[-1])) as z:
             return z["days"][-1].astype("datetime64[D]").item()
 
-    def panel(self, first_year: int = SINCE, companies: bool = True) -> Panel:
-        """All days from the start of a year on. With `companies`, without the funds."""
-        parts = [(y, *self._year(y)) for y in self.years() if y >= first_year]
+    def panel(self, first_year: int = SINCE, companies: bool = True, until: int = 9999) -> Panel:
+        """All days from the start of a year on, up to the end of another. With `companies`, without the funds."""
+        parts = [(y, *self._year(y)) for y in self.years() if first_year <= y <= until]
         names = sorted({n for _, _, ns, _ in parts for n in ns if not (companies and n in FUNDS)})
         at = {n: i for i, n in enumerate(names)}
         days = [d for _, ds, _, _ in parts for d in ds]

@@ -100,7 +100,7 @@ def _watch(day: date, bars: dict[str, dict[int, Sec]], profiles: dict[str, Profi
            events: Iterable[CalendarEvent], fees: FeeTable | None = None) -> tuple[list[Found], dict[str, SymbolState], dict[str, int]]:
     """With `fees`, also what each trade would cost, and a moment of every stock each minute."""
     s = session(day)
-    rules = resolve_all(loosened(settings), instructions)
+    rules = resolve_all(loosened(settings), instructions, profiles)
     blocks = session_blocks(rules, events, day)
     states = {x: SymbolState(x, profiles.get(x), window=int(rules[x].get("breakout", "window_minutes") * 60) if x in rules else 300)
               for x in (*SYMBOLS, *GUIDES)}

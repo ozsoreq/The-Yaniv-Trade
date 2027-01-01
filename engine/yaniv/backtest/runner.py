@@ -53,7 +53,7 @@ def run_day(day: date, bars: dict[str, dict[int, Sec]], profiles: dict[str, Prof
             cash: float = 10_000.0, symbols: tuple[str, ...] = SYMBOLS, position_cap_usd: float | None = None,
             emit: Callable[[str, dict], None] = lambda kind, r: None) -> DayResult:
     s = session(day)
-    rules = resolve_all(settings, instructions)
+    rules = resolve_all(settings, instructions, profiles)
     broker = SimBroker(fees, cash)
     n = 0
 

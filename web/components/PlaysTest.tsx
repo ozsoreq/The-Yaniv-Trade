@@ -39,8 +39,8 @@ export function PlaysTest({ brain, model, charts, tabs }: { brain: Brain; model:
       <form className="panel" onSubmit={(e) => { e.preventDefault(); void test.run(async () => {
         const r = await api.get<PlayResults>(testOf(brain) + query(asked), SLOW_MS);
         setDone({ asked, r, others: [] });
-        const rest: Brain[] = ["model", ...(charts ? charts.styles ?? ["charts" as const] : [])];
-        for (const b of rest.filter((x) => x !== brain)) { // the same days decided in the other ways, to compare
+        const rest: Brain[] = charts ? ["model", "charts"] : ["model"];
+        for (const b of rest.filter((x) => x !== brain)) { // the same days decided in the other way, to compare
           const span = b === "model" ? model : charts;
           if (!span?.from || !span.to || span.from > from || span.to < to) continue;
           const other = await api.get<PlayResults>(testOf(b) + query(asked), SLOW_MS).catch(() => null);

@@ -28,7 +28,7 @@ from yaniv.plays import chart_mock, runner
 def main() -> None:
     port, web = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "3000"
     for x in (screens, chart_mock, runner):
-        x.MONEY = float(sys.argv[3]) if len(sys.argv) > 3 else 10_000.0  # more than usual, so that the small market has many trades
+        x.MONEY = float(sys.argv[3]) if len(sys.argv) > 3 else 10_000.0
     root = Path(tempfile.mkdtemp())
     m = small()
     shutil.copytree(ready(m, LEARNED), root / "plays")

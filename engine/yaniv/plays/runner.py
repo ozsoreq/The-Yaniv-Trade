@@ -1,13 +1,13 @@
 """Runs both strategies in Mock, on the engine's clock, which is as late as the prices.
 
-Night: ten minutes before the close it ranks the stocks, buys the best at the closing price, and sells them at the next
-opening price. Both trades happen while the market is open. Day: it follows strong moves of a few funds and closes
-everything ten minutes before the market does.
+Night: a quarter of an hour before the close it ranks the stocks, buys the best in the closing auction, and sells them in
+the next opening auction. Both trades happen while the market is open. Day: it follows strong rises of a few funds, and
+sells everything before the stocks of the night are chosen.
 
 Both share one pot of pretend money. The chart reader has pots of its own, which work at night in the same way: the night
 strategy buys the same stocks for each of them. In the morning the night strategy sells before the day strategy starts,
 and that is done before the night strategy buys, so all of the money can work twice a day and no dollar is ever used
-twice at once.
+twice at once. Nothing is ever borrowed, and nothing is sold that is not owned. Profits are used again.
 
 Nothing is lost when the engine stops: what has to be done follows from the saved state and from past prices, so it is
 caught up on later with the prices of the right moment. Never used for real money.
@@ -39,14 +39,16 @@ from ..testlab.manager import SAFE_ENV, give_way
 from . import tonight, trend
 from .account import NIGHT_LOSS, finished, shares, summary
 from .minutes import BAR_MIN, KEPT, as_minutes, day_values, iso, split
+from .moments import AUCTION_S, FAR, PICK_S
+from .night import FELL
 from .prices import Prices, tie
 from .replay import PARTS, day_rules, of_day
 from .version import CODE
 
 log = logging.getLogger(__name__)
-MONEY = 1_000.0  # with which every pot of Mock starts, and a test, unless somebody asks for another amount
-PICK_S = 600  # before the close
-SETTLED_S = 60  # after the open or the close, for its official price
+MONEY = 10_000.0  # with which every pot of Mock starts, and a test, unless somebody asks for another amount
+SETTLED_S = 60  # after the close, for its official price
+OPENED_S = 180  # after the open, when the opening auctions are over
 LOOK_S = 5
 RETRY_S = 30
 FRESH_S = 60  # how often the prices of the day strategy are read
@@ -118,6 +120,7 @@ class Purse:
         """`over` says whether the trades of that day are finished, so that the money is free."""
         self.repo, self.mode, self.key, self.money, self.name, self.over = repo, mode, f"play:{mode}", money, name, over
         self.state: dict[str, Any] = repo.get(self.key) or fresh_night()
+        self.ends = False  # it only sells what it still holds
         self.late = 0.0  # what is in stocks that did not open yet
         self.turn = 0  # rises when the money is set
 
@@ -239,7 +242,7 @@ class Plays(Loop):
         for p in self.purses:
             if held := p.state["holding"]:
                 morning = next_trading_day(date.fromisoformat(held["day"]))
-                if now >= session(morning).open_ts + SETTLED_S:
+                if now >= session(morning).open_ts + OPENED_S:
                     await self._sell(p, held, morning, now)
             else:
                 p.late = 0.0
@@ -249,7 +252,7 @@ class Plays(Loop):
         evening = today if is_trading_day(today) and now >= session(today).close_ts - PICK_S else previous_trading_day(today)
         if now < session(next_trading_day(evening)).open_ts:
             for p in self.purses:
-                if not p.state["holding"] and p.state["last"] != evening.isoformat():
+                if not p.ends and not p.state["holding"] and p.state["last"] != evening.isoformat():
                     await self._night(p, evening, session(evening), now)
 
     async def _night(self, p: Purse, evening: date, s: Session, now: float) -> None:
@@ -279,7 +282,7 @@ class Plays(Loop):
         return out
 
     async def _pick(self, evening: date, s: Session) -> dict[str, Any]:
-        """Rank the stocks with what was known ten minutes before the close."""
+        """Rank the stocks with what was known a quarter of an hour before the close."""
         assert self.alpaca
         names = tuple(await asyncio.to_thread(tonight.ask, self.prices, evening))
         until, end = s.close_ts - PICK_S, min(self.now(), s.close_ts + 3600)
@@ -349,11 +352,11 @@ class Plays(Loop):
         self.tell(p.mode, f"{p.name} bought {len(stocks)} stocks at the close for {paid:,.0f} dollars.{less}", False)
 
     async def _sell(self, p: Purse, held: dict[str, Any], morning: date, now: float) -> None:
-        """At the official opening price, which is the price of the opening auction."""
+        """At the price of the opening auction, or at the first price of the day when there was none."""
         evening, turn = date.fromisoformat(held["day"]), p.turn
         s = session(morning)
         names = tuple(x["symbol"] for x in held["stocks"])
-        got = await self._daily(names, evening, min(now, s.close_ts), "all")
+        got = await self._daily(names, evening - timedelta(days=7), min(now, s.close_ts), "all")
         a, b = held["day"], morning.isoformat()
         late = [n for n in names if b not in got.get(n, {})]
         if late and now < s.close_ts:
@@ -362,13 +365,19 @@ class Plays(Loop):
             if now < s.close_ts - 60:  # a stock that is halted opens later in the day. Wait for it, and sell all together
                 p.late = sum(x["qty"] * x["price"] for x in held["stocks"] if x["symbol"] in late)
                 return
+        assert self.alpaca
+        raw = await self._daily(names, morning, min(now, s.close_ts), "raw")
+        auctions = await self.alpaca.openings(names, s.open_ts, int(min(now, s.open_ts + AUCTION_S)))
         fees, trades = FeeTable(self.repo.fees()), []
         for x in held["stocks"]:
             bars = got.get(x["symbol"], {})
             # Without splits and dividends, because a split changes the number of shares and a dividend is paid to us
-            made = bars[b]["o"] / bars[a]["c"] if a in bars and b in bars else 1.0
+            made = bars[b]["o"] / bars[a]["c"] if a in bars and b in bars else 0.0 if failed(bars, a) else 1.0
+            first = raw.get(x["symbol"], {}).get(b, {}).get("o")
+            if first and abs(auctions.get(x["symbol"], first) / first - 1) < FAR:
+                made *= auctions.get(x["symbol"], first) / first
             trades.append(finished("night", x["symbol"], 1, x["qty"], (held["ts"], x["price"]), (s.open_ts, x["price"] * made), fees, loss=NIGHT_LOSS, reason=f"number {x['rank']} of the evening",
-                                   exit_reason="next open" if b in bars else "no opening price", exit_text="Sold at the open" if b in bars else "Not traded any more", signals={"rank": x["rank"]}, mode=p.mode))
+                                   exit_reason="next open" if b in bars else "no opening price", exit_text="Sold at the open" if b in bars else "Not traded any more" if made else "The company failed, and all of it is lost", signals={"rank": x["rank"]}, mode=p.mode))
         line = summary(morning, p.money(), trades)
         state = {**p.state, "holding": None, "made": round(p.state["made"] + line["net"], 2), "sold": {"day": b, "net": line["net"]}}
         await p.keep(turn, state, trades, line)
@@ -393,7 +402,7 @@ class Plays(Loop):
             known = await asyncio.to_thread(day_rules, self.folder)
             if not known or not (chosen := known["chosen"].get(str(today.year))):
                 return  # nothing was learned yet
-            state |= {"day": today.isoformat(), "done": [], "stop": None, "start": round(self.money - self.purse.late, 2), "before": state["made"], "since": state["since"] or today.isoformat(), "rules": known["rules"], "markets": chosen, "parts": PARTS}
+            state |= {"day": today.isoformat(), "done": [], "stop": None, "start": round(self.money - self.purse.late, 2), "before": state["made"], "since": state["since"] or today.isoformat(), "rules": known["rules"], "own": known.get("own", {}), "markets": chosen, "parts": PARTS}
         stopping = self.killed() and state["stop"] is None and now < s.close_ts
         if not over and time.monotonic() - self._read_at < FRESH_S and not stopping:
             return
@@ -412,9 +421,9 @@ class Plays(Loop):
         await self._keep(state, new, line)
         self.now_open, self.seen = still, seen
         for t in new:
-            self.tell("day", f"The day strategy {'sold' if t['side'] == 'long' else 'bought back'} {t['qty']} {t['symbol']}: {t['net']:+,.2f} dollars after costs. {t['exit_text']}.", False)
+            self.tell("day", f"The day strategy sold {t['qty']} {t['symbol']}: {t['net']:+,.2f} dollars after costs. {t['exit_text']}.", False)
         if over:
-            self.tell("day", f"The day strategy is done for today: {line['net']:+,.2f} dollars after costs in {len(trades)} trades." if trades else "The day strategy made no trade today. No move was strong enough.", True)
+            self.tell("day", f"The day strategy is done for today: {line['net']:+,.2f} dollars after costs in {len(trades)} trades." if trades else "The day strategy made no trade today. No rise was strong enough.", True)
 
     async def _look(self, today: date, s: Session, now: float, over: bool, state: dict[str, Any], fees: FeeTable) -> tuple[list[dict], list[dict], dict[str, Any]]:
         assert self.alpaca
@@ -426,12 +435,14 @@ class Plays(Loop):
         for m in markets:
             days = [*past[m], day_values(got[m], s.open_ts, over, 1)]
             x = as_minutes(np.array([d["open"] for d in days]), np.array([d["close"] for d in days]), *(np.stack([d[k] for d in days]) for k in KEPT))
-            up, down = trend.bands(x, rules["band"], rules["days"])
+            band, back = state.get("own", {}).get(m) or (rules["band"], rules["back"])
+            mine = {**rules, "band": band, "back": back}
+            up, _ = trend.bands(x, band, rules["days"])
             here = np.flatnonzero(np.isfinite(x.price[-1]))
             if len(here):
                 k = int(here[-1])
-                seen[m] = {"price": float(x.price[-1, k]), "up": _known(up[-1, k]), "down": _known(down[-1, k]), "open": _known(x.open[-1])}
-            for move in trend.moves(x, rules, state["stop"] if state["stop"] is not None else trend.MARKS):
+                seen[m] = {"price": float(x.price[-1, k]), "up": _known(up[-1, k]), "open": _known(x.open[-1])}
+            for move in trend.moves(x, mine, state["stop"] if state["stop"] is not None else trend.MARKS):
                 if move.day == len(days) - 1:
                     moves.append((m, move))
         trades, still = [], []
@@ -494,6 +505,12 @@ class Plays(Loop):
         self.purse.reset()
         self._turn += 1
         self._save_all()
+
+
+def failed(bars: dict[str, dict[str, float]], evening: str) -> bool:
+    """Whether a stock that does not open any more is lost: it crashed on its last day. Others were taken over or got another name."""
+    last = [bars[d]["c"] for d in sorted(bars) if d <= evening][-2:]
+    return len(last) == 2 and last[1] / last[0] - 1 <= -FELL
 
 
 def _known(x: float) -> float | None:

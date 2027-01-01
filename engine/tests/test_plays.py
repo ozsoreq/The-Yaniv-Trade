@@ -11,17 +11,32 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from plays_market import LEARNED, learn, ready, small
+from plays_market import AUCTION, LEARNED, learn, ready, small
 
 from yaniv.clock import NY, next_trading_day, session
 from yaniv.config import Config
 from yaniv.costs import FeeTable
-from yaniv.plays import features, ideas, lab, nightly, ranker, replay, runner, show, tonight, trend
-from yaniv.plays.account import shares
+from yaniv.plays import (
+    features,
+    ideas,
+    lab,
+    night,
+    nightly,
+    ranker,
+    replay,
+    runner,
+    show,
+    tonight,
+    trend,
+    watch,
+    weights,
+)
+from yaniv.plays.account import RESERVE, buys, free, shares
 from yaniv.plays.calm import DAYS, calm
-from yaniv.plays.charts import CHEAP
+from yaniv.plays.funds import copies
 from yaniv.plays.minutes import KEPT, LOSS, MARKETS, Inside, Minutes, day_values
-from yaniv.plays.night import Past, how_many
+from yaniv.plays.moments import Moments
+from yaniv.plays.night import Past, how_many, outcomes
 from yaniv.plays.prices import Prices
 from yaniv.store import db
 from yaniv.store.files import BarStore
@@ -117,7 +132,7 @@ def test_the_day_strategy_follows_a_strong_move_and_leaves_when_it_fades():
     assert not [x for x in trend.moves(m, rules) if x.day == 19], "nothing moved"
     m.price[-1, 11:] = 102  # an hour after the open it is above the band of 1%
     m.fill[-1, 11:] = 102.1
-    m.fill[-1, trend.LAST] = 102.8  # ten minutes before the close
+    m.fill[-1, trend.LAST] = 102.8  # a quarter of an hour before the close
     m.close[-1] = 103
     x, = (x for x in trend.moves(m, rules) if x.day == 19)
     assert (x.side, x.enter, x.leave, x.entry, x.exit, x.open) == (1, 11, trend.LAST, 102.1, 102.8, False)
@@ -126,9 +141,39 @@ def test_the_day_strategy_follows_a_strong_move_and_leaves_when_it_fades():
     x, = (x for x in trend.moves(m, rules) if x.day == 19)
     assert (x.leave, x.exit) == (23, 100.4)
     m.price[-1, 11:], m.fill[-1, 11:] = 98, 97.9
-    assert [x.side for x in trend.moves(m, rules) if x.day == 19] == [-1]
-    assert not [x for x in trend.moves(m, {**rules, "shorts": False}) if x.day == 19]
+    assert not [x for x in trend.moves(m, rules) if x.day == 19], "it never sells what it does not own"
+    m.price[-1, 11:], m.fill[-1, 11:] = 102, 102.1
     assert not [x for x in trend.moves(m, rules, stop=5) if x.day == 19], "the kill switch was pressed before"
+
+
+def test_the_band_is_that_of_each_market_and_moves_with_its_last_days():
+    calm_, wild = flat(40), flat(40)
+    wild.price[:-1] = 100 + 4 * (wild.price[:-1] - 100)
+    ups = [trend.bands(m, 1.0, 14)[0] / 100 - 1 for m in (calm_, wild)]
+    assert ups[0][39, 20] == pytest.approx(0.01) and ups[1][39, 20] == pytest.approx(0.04), "the same rule, four times as wide for a market that moves four times as much"
+    calm_.price[30:39] = 100 + 3 * (calm_.price[30:39] - 100)
+    assert trend.bands(calm_, 1.0, 14)[0][39, 20] / 100 - 1 > 0.02, "and it follows what the market did on its last days"
+
+
+def test_a_market_can_learn_a_band_of_its_own_from_the_days_before(learned):
+    inside = Inside(Minutes(learned / "minutes", markets=MARKETS[:3]))
+    rules = {**trend.START, "own": 125}
+    own = inside.own(rules)
+    assert own.shape[1:] == (3, 2) and len(own) == len(inside.markets[MARKETS[0]].price) + 1 and len(np.unique(own[300:, :, 0])) > 1 and (inside.own(trend.START) == [1.0, 1.0]).all()
+    later = Inside(Minutes(learned / "minutes", markets=MARKETS[:3]))
+    for x in later.markets.values():
+        for k in ("price", "fill", "close"):
+            getattr(x, k)[-600:] *= 0.9 + 0.2 * np.random.default_rng(1).random((600, *getattr(x, k).shape[1:]))
+    np.testing.assert_array_equal(later.own(rules)[:-601], own[:-601])
+
+
+def test_every_market_gets_its_own_numbers_each_evening(learned):
+    table = json.loads((learned / "report.json").read_text())["own"]
+    assert [x["market"] for x in table] == list(MARKETS[:3]) and len({x["now"]["usual"] for x in table}) == 3
+    for x in table:
+        assert x["now"]["rise"] > 0 and x["now"]["usual"] != x["before"]["usual"], "new every day"
+        if x["charts"]:
+            assert x["now"]["stop"] == pytest.approx(x["now"]["usual"] * 0.5, abs=0.001)
 
 
 def test_what_the_day_strategy_trades_is_chosen_from_the_years_before(learned):
@@ -323,6 +368,56 @@ def test_the_learning_leaves_what_is_needed_and_goes_on_the_next_day(folder):
     assert said[-1]["result"]["newest"] == "2026-12-14"
     assert replay.span(folder) == (date(2019, 1, 2), MONDAY)
     assert json.loads((folder / "model" / "model.json").read_text())["name"] == name, "one more day is no reason for a new model"
+    seen = json.loads((folder / "watch.json").read_text())
+    assert seen["began"] == "2026-12-11" and not seen["nights"], "the night of Monday is not over"
+    assert list(seen["fades"]) == ["2026-12-14"]
+    m.fill(folder, TUESDAY)
+    learn(folder, 0, 0)
+    seen = json.loads((folder / "watch.json").read_text())
+    assert list(seen["nights"]) == ["2026-12-14"] and list(seen["fades"]) == ["2026-12-14", "2026-12-15"]
+    told = json.loads((folder / "report.json").read_text())["watch"]
+    monday = seen["nights"]["2026-12-14"]
+    assert told["nights"] == 1 and told["days"] == 2 and told["made"] == pytest.approx(monday["made"] * 100, abs=0.01)
+    r = night.read(next(x for x in (folder / "lab" / "night").iterdir() if x.is_dir()))
+    assert monday["made"] == pytest.approx(r["returns"][r["days"] == np.datetime64("2026-12-14")][0], abs=1e-6), "beside what the night strategy itself made"
+
+
+def test_what_is_only_watched_bets_against_stocks_that_rose_and_open_still_higher():
+    days = np.arange("2026-01-01", "2026-01-31", dtype="datetime64[D]")
+    c = np.full((30, 4), 100.0)
+    c[28:, :3] = [[120, 120, 120]] * 2  # the day before, three rose by a fifth
+    o = c.copy()
+    o[29] = [126, 120, 130, 110]  # one does not open higher, one did not rise, and SPY is no company
+    p = features.Panel(days, np.array(["AAA", "BBB", "SPY", "DDD"]), o, o, c, c, c, np.full((30, 4), 1e6))
+    assert watch.fades(p, 29) == {29: [("AAA", pytest.approx(1 - 120 / 126 - watch.FADE_COST))]}
+
+
+def test_the_other_goals_of_the_vote_know_what_they_are_about():
+    rows = features.Rows(np.zeros((6, 1), np.uint8), np.repeat([0, 1], 3), np.tile([0, 1, 2], 2), np.array([0, 3, 6]))
+    made = np.array([0.0, 0.01, 0.09, 0.0, 0.01, np.nan], np.float32)
+    g = watch.value_goal(made, rows.start)
+    assert g[2] - g[1] > 5 * (g[1] - g[0]) > 0 and np.isnan(g[5]), "how much counts, not only the place"
+    np.testing.assert_allclose(watch.alpha_goal(made.reshape(2, 3), rows)[:3], [-0.5, 0, 0.5])
+
+
+def test_the_own_weights_of_a_stock_say_what_is_its_own_and_know_nothing_later():
+    r = np.random.default_rng(5)
+    days, stocks, features_ = 900, 12, 4
+    rank = r.integers(0, 255, (days * stocks, features_)).astype(np.uint8)
+    day, stock = np.divmod(np.arange(days * stocks), stocks)
+    rows = features.Rows(rank, day, stock, np.arange(0, days * stocks + 1, stocks))
+    x = weights.values(rank)
+    goal = x[:, 0] + np.where(stock == 3, -2 * x[:, 0], 0) + 0.1 * r.normal(size=len(x))  # for one stock the first signal means the opposite
+    said, newest = weights.learn(rows, goal, 700, rank[700 * stocks:], stocks)
+    assert newest[3, 0] < -0.12 and np.abs(newest[np.arange(stocks) != 3, 0]).max() < 0.06, "carefully, because a few years are few nights"
+    late = stock[700 * stocks:] == 3
+    assert np.corrcoef(said[late], x[700 * stocks:][late, 0])[0, 1] < -0.9
+    other = goal.copy()
+    other[800 * stocks:] = 99  # whatever happens later
+    again, _ = weights.learn(rows, other, 700, rank[700 * stocks:], stocks)
+    k = (800 + weights.KNOWN - 700) * stocks
+    np.testing.assert_array_equal(said[:k], again[:k])
+    assert not np.array_equal(said[k:], again[k:])
 
 
 # -- trading -----------------------------------------------------------------------------------------------------------
@@ -333,21 +428,20 @@ def test_the_evening_ranks_as_the_replay_does(folder, repo):
     m = small()
     m.split["ZAD"] = (TUESDAY, 2.0)  # known at Alpaca, not in the files
     b = Bench(repo, folder, m)
-    b.go(at(MONDAY, "15:45"))
+    b.go(at(MONDAY, "15:44"))
     assert b.plays.night["picked"] is None, "too early"
-    b.go(at(MONDAY, "15:50") + 5)
+    b.go(at(MONDAY, "15:45") + 5)
     picked = b.plays.night["picked"]
     assert picked["ranked"] >= 40 and len(picked["best"]) >= 30 and picked["day"] == "2026-12-14"
 
     shutil.rmtree(folder / "days")
     m.fill(folder, MONDAY)
-    past = Past(Prices(folder / "days").panel, lambda days: Prices(folder / "days").one("SPY", days))
+    past = Past(Prices(folder / "days").panel, lambda days: Prices(folder / "days").one("SPY", days), moments=Moments(folder / "moments"))
     doc = json.loads((folder / "model" / "model.json").read_text())
     models = ranker.load(folder / "model", doc["name"], doc["recipe"])
-    part = past.rows.of(len(past.days) - 1, len(past.days))
-    s = ranker.score(models, past.rows.x[part], doc["recipe"])
-    order = [str(past.names[past.rows.stock[part][i]]) for i in np.argsort(-s, kind="stable") if past.price[part][i] <= 1000]  # a tenth of the money must buy one
-    assert [x["symbol"] for x in picked["best"][:10]] == order[:10]
+    assert doc["recipe"]["own"] > 0, "what the own weights of each stock say counts too"
+    order = past.names[past.rows.stock[past.judge(doc["recipe"], 2026, models)[-1]]].tolist()
+    assert [x["symbol"] for x in picked["best"][:10]] == order[:10] and all(x["own"] for x in picked["best"])
     fund = Prices(folder / "days").one("SPY", past.days)
     assert picked["share"] == pytest.approx(past.brake[-1] * calm(fund)[-1], abs=1e-3) and picked["weak"] == (past.brake[-1] < 1)
 
@@ -369,7 +463,7 @@ def test_with_less_money_fewer_stocks_are_bought():
 def test_a_night_from_the_choice_to_the_money(folder, repo):
     m = small()
     b = Bench(repo, folder, m)
-    b.go(at(MONDAY, "15:50") + 5, at(MONDAY, "15:58"))
+    b.go(at(MONDAY, "15:45") + 5, at(MONDAY, "15:58"))
     picked = b.plays.night["picked"]
     b.start()  # a restart in between changes nothing
     b.go(at(MONDAY, "16:02"))
@@ -388,7 +482,7 @@ def test_a_night_from_the_choice_to_the_money(folder, repo):
     b.go(at(TUESDAY, "09:20"))
     assert b.plays.night["holding"], "the market is not open yet"
     with pytest.raises(ConnectionError):
-        b.go(at(TUESDAY, "09:32"))  # one has no price yet, so it waits
+        b.go(at(TUESDAY, "09:34"))  # one has no price yet, so it waits
     b.go(at(TUESDAY, "11:00"))
     assert b.plays.night["holding"]
     b.go(at(TUESDAY, "15:59") + 30)
@@ -400,11 +494,32 @@ def test_a_night_from_the_choice_to_the_money(folder, repo):
     for t in trades:
         if t["symbol"] != second["symbol"]:
             j = m.names.index(t["symbol"])
-            assert t["exit_price"] / t["entry_price"] == pytest.approx(m.o[m.at[TUESDAY], j] / m.c[m.at[MONDAY], j], rel=1e-4), "a split changes nothing"
+            assert t["exit_price"] / t["entry_price"] == pytest.approx(m.o[m.at[TUESDAY], j] * AUCTION / m.c[m.at[MONDAY], j], rel=1e-4), "the price of the auction, and a split changes nothing"
         assert t["net"] == pytest.approx(t["gross"] - t["cost"], abs=1e-3) and t["cost"] > 0 and t["entry_ts"] == session(MONDAY).close_ts and t["exit_ts"] == session(TUESDAY).open_ts
     line, = repo.daily("night")
     assert line["day"] == TUESDAY and line["trades"] == len(trades) and line["net"] == pytest.approx(sum(t["net"] for t in trades), abs=0.02)
     assert b.plays.night["made"] == line["net"] and b.plays.money == pytest.approx(10_000 + line["net"] + b.plays.day["made"], abs=0.005)
+
+
+def test_a_company_that_fails_overnight_is_lost_in_mock_and_in_the_study(folder, repo):
+    day = lambda c: {"o": c, "c": c}  # noqa: E731
+    assert runner.failed({"2026-12-11": day(10.0), "2026-12-14": day(7.0)}, "2026-12-14") and not runner.failed({"2026-12-11": day(10.0), "2026-12-14": day(9.5)}, "2026-12-14")
+    nan = np.nan
+    c = np.array([[10.0, 10.0, 10.0, 10.0], [7.0, 10.0, 10.0, 10.0], [nan, nan, nan, 10.0], [nan, nan, 11.0, 10.0]])
+    made = outcomes(c.copy(), c, np.full(c.shape, 0.999))
+    assert made[1].tolist() == pytest.approx([-1, 0, 11 * 0.999 / 10 - 1, 0.999 - 1]), "failed, taken over, halted for a day, and as usual"
+    assert made[0, 0] == pytest.approx(7 * 0.999 / 10 - 1), "a crash counts in full"
+    assert np.isnan(made[3]).all(), "the last day is not known yet"
+
+
+def test_funds_and_copies_are_not_companies():
+    r = np.random.default_rng(1)
+    a, b = r.normal(0, 0.02, (2, 120))
+    close = 100 * np.exp(np.cumsum(np.stack([a, 2 * a + r.normal(0, 1e-4, 120), b, -a], 1), 0))
+    usd = np.tile([9e9, 1e8, 5e8, 2e8], (120, 1))
+    same = copies(close, usd, np.ones(close.shape, bool))
+    assert same[-1].tolist() == [False, True, False, True], "what follows another name twice as fast, or the other way round"
+    assert not same[:10].any()
 
 
 def test_after_a_long_stop_the_night_is_caught_up_with_the_prices_of_then(folder, repo):
@@ -415,7 +530,7 @@ def test_after_a_long_stop_the_night_is_caught_up_with_the_prices_of_then(folder
     second = Repo(db.connect(f"sqlite:///{folder}/other.db"))
     second.seed()
     other = Bench(second, folder, m)
-    other.go(at(MONDAY, "15:51"), at(MONDAY, "16:03"))
+    other.go(at(MONDAY, "15:46"), at(MONDAY, "16:03"))
     assert late == other.plays.night["holding"], "late or on time, the same choice for the same prices"
     b.go(at(date(2026, 12, 17), "12:00"))
     assert len(repo.trades("night")) == len(late["stocks"]) and repo.daily("night")[0]["day"] == TUESDAY and b.plays.night["holding"] is None, "what was missed since is not made up"
@@ -452,9 +567,9 @@ def test_the_day_strategy_trades_in_mock_as_in_a_replay(folder, repo):
     rules = json.loads((folder / "day.json").read_text())
     inside = Inside(Minutes(folder / "minutes", markets=MARKETS[:3]))
     want = [(d.item(), who, x) for d, who, x in inside.moves(rules["rules"], 2026) if d >= np.datetime64(MONDAY) and who in rules["chosen"]["2026"]]
-    assert len(want) >= 4, "a test without trades proves nothing"
+    assert len(want) >= 3, "a test without trades proves nothing"
     s = lambda d, k: session(d).open_ts + (k + 1) * 300  # noqa: E731
-    assert sorted((t["symbol"], t["side"], t["entry_ts"], t["exit_ts"]) for t in done) == sorted((w, "long" if x.side > 0 else "short", s(d, x.enter), s(d, x.leave)) for d, w, x in want)
+    assert sorted((t["symbol"], t["side"], t["entry_ts"], t["exit_ts"]) for t in done) == sorted((w, "long", s(d, x.enter), s(d, x.leave)) for d, w, x in want)
     for t in done:
         d, w, x = next(z for z in want if z[1] == t["symbol"] and s(z[0], z[2].enter) == t["entry_ts"])
         assert t["entry_price"] == pytest.approx(x.entry, abs=0.01) and t["exit_price"] == pytest.approx(x.exit, abs=0.01)
@@ -491,8 +606,8 @@ def test_one_pot_for_both_and_no_dollar_works_twice_at_once(folder, repo):
         size = t["entry_price"] * t["qty"]
         used += size if opens else -size
         money += 0 if opens else t["net"]
-        assert used <= money * 1.03, "the size of a day's trades is set in the morning, so a loss on that day can leave it a little above"
-    assert used == pytest.approx(0, abs=1e-3)
+        assert used <= money, "nothing is ever borrowed, also after a loss"
+    assert used == pytest.approx(0, abs=1e-3) and {t["side"] for t in trades} == {"long"}
 
 
 def test_the_money_of_an_older_version_becomes_one_pot(folder, repo):
@@ -534,13 +649,13 @@ def test_money_can_be_changed_and_starts_a_new_count(folder, repo):
 
 
 def test_every_market_has_a_measured_cost():
-    assert set(LOSS) == set(MARKETS) and set(CHEAP) == {m for m in MARKETS if LOSS[m] < 2}
+    assert set(LOSS) == set(MARKETS)
 
 
 def test_whole_shares_for_the_same_money_in_each():
-    assert shares([100.0, 50.0, 300.0], 900) == [3, 6, 1]
-    n = shares([333.0, 7.0, 95.0], 1000)
-    assert sum(a * b for a, b in zip(n, [333.0, 7.0, 95.0], strict=True)) <= 1000 and n[0] == 1
+    assert shares([100.0, 50.0, 300.0], 902) == [3, 6, 1]
+    n = shares([333.0, 7.0, 95.0], 1002)
+    assert sum(a * b for a, b in zip(n, [333.0, 7.0, 95.0], strict=True)) <= 1002 and n[0] == 1
     assert shares([500.0, 10.0], 600) == [0, 30 + 0] or shares([500.0, 10.0], 600)[0] == 0, "one share too expensive for its part is left out"
     assert shares([], 100) == [] and shares([5.0], 0) == [0]
 
@@ -593,19 +708,25 @@ def test_one_day_has_the_night_that_ended_on_it(folder):
 
 
 def test_a_trade_of_the_day_strategy_gets_a_quarter_or_what_is_free():
-    move = lambda side, enter, leave, price, end, open_=False: trend.Move(0, side, enter, leave, price, end, open_)  # noqa: E731
+    move = lambda enter, leave, price, end, open_=False: trend.Move(0, 1, enter, leave, price, end, open_)  # noqa: E731
     fees, order = FeeTable(), ["A", "B", "C", "D", "E", "F"]
-    five = [(m, move(1, 5, 60, 100.0, 101.0)) for m in "EDCBA"]
+    five = [(m, move(5, 60, 100.0, 101.0)) for m in "EDCBA"]
     got = replay.of_day(five, order, MONDAY, 10_000, fees)
-    assert [(t["symbol"], t["qty"]) for _, t in got] == [("A", 25), ("B", 25), ("C", 25), ("D", 25)], "nothing is free for the fifth"
-    lost = [*five, ("F", move(1, 60, 70, 100.0, 100.0))]
-    lost[-2] = "A", move(1, 5, 60, 100.0, 50.0)
+    assert [(t["symbol"], t["qty"]) for _, t in got] == [("A", 24), ("B", 24), ("C", 24), ("D", 24), ("E", 3)], "the fifth gets what is left"
+    lost = [*five, ("F", move(60, 70, 100.0, 100.0))]
+    lost[-2] = "A", move(5, 60, 100.0, 50.0)
     got = replay.of_day(lost, order, MONDAY, 10_000, fees)
-    assert got[-1][1]["symbol"] == "F" and got[-1][1]["qty"] == 25, "what was closed at that mark is free again"
-    held = [("A", move(1, 5, 9, 30.0, 31.0, True)), ("B", move(-1, 9, 9, 7_000.0, 7_000.0, True)), ("C", move(1, 9, 9, 20.0, 20.0, True))]
+    assert got[-1][1]["symbol"] == "F" and got[-1][1]["qty"] == 24, "what was closed at that mark is free again"
+    held = [("A", move(5, 9, 30.0, 31.0, True)), ("B", move(9, 9, 7_000.0, 7_000.0, True)), ("C", move(9, 9, 20.0, 20.0, True))]
     got = replay.of_day(held, order, MONDAY, 10_000, fees)
-    assert [(t["symbol"], t["qty"]) for _, t in got] == [("A", 83), ("C", 125)], "an open trade keeps its money, and a share that is too dear is left out"
+    assert [(t["symbol"], t["qty"]) for _, t in got] == [("A", 83), ("C", 124)], "an open trade keeps its money, and a share that is too dear is left out"
     assert [t["qty"] for _, t in replay.of_day(five, order, MONDAY, 10_000, fees, 8)] == [12] * 5
+
+
+def test_what_is_free_has_the_profits_and_the_losses_of_the_day():
+    t = lambda qty, leave, net: {"qty": qty, "entry_price": 100.0, "exit_ts": leave, "net": net}  # noqa: E731
+    assert free(1_000, [t(5, 10, -200.0), t(3, 30, 50.0)], 20) == pytest.approx(800 - 300 * (1 + RESERVE))
+    assert buys(100.0, 100.0) == 0 and buys(100.0, 100.2) == 1 and buys(100.0, -5) == 0, "the costs of buying must be there too"
 
 
 def test_a_replay_agrees_with_what_the_learning_measured(folder):
@@ -628,7 +749,7 @@ def test_the_study_runs_once_an_evening_and_not_around_the_close(repo, tmp_path)
     t = [at(MONDAY, "16:10")]
     n = nightly.Nightly(repo, BarStore(tmp_path), Config(data_dir=tmp_path), lambda *_: None, alpaca=small().alpaca(lambda: t[0]), now=lambda: t[0])
     assert n.evening() == LEARNED and n.waits_for() is None, "the prices of Monday are not final yet"
-    t[0] = at(MONDAY, "15:50")
+    t[0] = at(MONDAY, "15:45")
     assert n.waits_for() == {"close": True}
     t[0] = at(MONDAY, "17:00")
     assert n.evening() == MONDAY

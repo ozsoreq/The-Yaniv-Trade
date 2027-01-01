@@ -164,19 +164,42 @@ class Inside:
             self.markets[m] = as_minutes(*(np.concatenate([y[k] for y in years]) for k in ("open", "close", *KEPT)))
         self.all_days = np.unique(np.concatenate(list(self.dates.values())))
         self.days = self.all_days[self.all_days >= np.datetime64(f"{JUDGED}-01-01")]
-        self._each: tuple[str, np.ndarray] = ("", np.zeros(0))
+        self._each: tuple[str, np.ndarray, np.ndarray] = ("", np.zeros(0), np.zeros(0))
 
     def each(self, rules: dict[str, Any]) -> np.ndarray:
         """Days × markets: what each market made with all the money in it. Unknown before it was traded at all."""
+        return self._made(rules)[0]
+
+    def own(self, rules: dict[str, Any]) -> np.ndarray:
+        """Days × markets × 2: the band of each market and how far the price may fall back in it, as known before each day. The
+        last row is for the next day."""
+        return self._made(rules)[1]
+
+    def _made(self, rules: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
         k = repr(sorted((a, b) for a, b in rules.items() if a != "markets"))
         if self._each[0] != k:
-            out = np.full((len(self.all_days), len(self.markets)), np.nan)
-            for j, (m, x) in enumerate(self.markets.items()):
-                r = trend.returns(x, rules, loss(m))[0]
-                r[:rules["days"]] = np.nan
-                out[np.searchsorted(self.all_days, self.dates[m]), j] = r
-            self._each = (k, out)
-        return self._each[1]
+            ways = [(rules["band"] * a, rules["back"] * b) for a in trend.OWN_BAND for b in trend.OWN_BACK] if rules["own"] else [(rules["band"], rules["back"])]
+            made = np.stack([self._same({**rules, "band": a, "back": b}) for a, b in ways])
+            known, worth = np.isfinite(made), np.cumsum(np.nan_to_num(made), 1)
+            best = np.zeros((len(self.all_days) + 1, len(self.markets)), np.int64)
+            if rules["own"]:
+                seen = np.cumsum(known, 1)
+                total, count = (np.concatenate([np.zeros_like(x[:, :1]), x], 1).astype(float) for x in (worth, seen))  # up to the day before
+                n = rules["own"]
+                total[:, n:], count[:, n:] = total[:, n:] - total[:, :-n], count[:, n:] - count[:, :-n]
+                all_ = total.sum(2, keepdims=True) / np.maximum(count.sum(2, keepdims=True), 1)
+                best = ((total + trend.LEAN * all_) / (count + trend.LEAN)).argmax(0)
+            self._each = (k, np.take_along_axis(made, best[None, :-1], 0)[0], np.array(ways)[best])
+        return self._each[1], self._each[2]
+
+    def _same(self, rules: dict[str, Any]) -> np.ndarray:
+        """With the same multiples in all markets and on all days."""
+        out = np.full((len(self.all_days), len(self.markets)), np.nan)
+        for j, (m, x) in enumerate(self.markets.items()):
+            r = trend.returns(x, rules, loss(m))[0]
+            r[:rules["days"]] = np.nan
+            out[np.searchsorted(self.all_days, self.dates[m]), j] = r
+        return out
 
     def chosen(self, rules: dict[str, Any], year: int) -> list[str]:
         """What is traded in a year: the markets in which the rules worked most clearly in the years before."""
@@ -211,7 +234,8 @@ class Inside:
             b = int(np.searchsorted(d, np.datetime64(f"{year + 1}-01-01")))
             x = self.markets[m]
             part = trend.Minutes(*(getattr(x, k)[a:b] for k in ("open", "close", "before", "price", "fill", "vwap")))
-            out += [(d[a + t.day], m, t) for t in trend.moves(part, rules) if d[a + t.day] >= np.datetime64(f"{year}-01-01")]
+            own = self.own(rules)[np.searchsorted(self.all_days, d[a:b]), list(self.markets).index(m)]
+            out += [(d[a + t.day], m, t) for t in trend.moves(part, {**rules, "band": own[:, :1], "back": own[:, 1:]}) if d[a + t.day] >= np.datetime64(f"{year}-01-01")]
         return sorted(out, key=lambda t: (t[0], t[2].enter, t[1]))
 
 

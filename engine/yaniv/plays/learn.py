@@ -19,12 +19,14 @@ from typing import Any
 
 import numpy as np
 
-from . import ranker, replay, trend
+from . import own, ranker, replay, trend, weights
 from .lab import DayLab, Lab, NightLab, key
 from .minutes import Inside, Minutes
+from .moments import Moments
 from .night import Past, how_many, read
 from .prices import GUIDE, Prices
 from .version import CODE
+from .watch import Watch
 
 NEW_MODEL_DAYS = 21
 MOST = 40  # changes a night
@@ -43,7 +45,7 @@ def day_record(folder: Path, lab: DayLab) -> None:
         np.savez_compressed(f, days=inside.days, day=np.array([r[0] for r in rows], "datetime64[D]"), market=np.array([r[1] for r in rows], "U8"),
                             **{k: np.array([r[i] for r in rows], np.float64) for i, k in enumerate(("side", "enter", "leave", "entry", "exit"), 2)})
     tmp.replace(folder / "day.npz")
-    write(folder / "day.json", {"rules": rules, "chosen": chosen, "leave": trend.LAST})
+    write(folder / "day.json", {"rules": rules, "chosen": chosen, "leave": trend.LAST, "own": {m: inside.own(rules)[-1, j].round(4).tolist() for j, m in enumerate(inside.markets)}})
 
 
 def fund_record(folder: Path, prices: Prices, days: np.ndarray) -> None:
@@ -76,15 +78,16 @@ def new_model(folder: Path, past: Past, recipe: dict[str, Any]) -> dict[str, Any
     return doc
 
 
-def forget_other_code(folder: Path) -> None:
-    """The records of the past years are made again when the code that makes them has changed. What was tried stays known."""
-    mark = folder / "code"
-    if folder.exists() and (not mark.exists() or mark.read_text() != CODE):
+def forget_other_code(folder: Path, missing: int = 0) -> None:
+    """The records of the past years are made again when the code that makes them has changed, or when months are `missing`
+    among their prices, or not any more. What was tried stays known."""
+    mark, code = folder / "code", f"{CODE}-{missing}" if missing else CODE
+    if folder.exists() and (not mark.exists() or mark.read_text() != code):
         for old in folder.iterdir():
             if old.is_dir():
                 shutil.rmtree(old)
     folder.mkdir(parents=True, exist_ok=True)
-    mark.write_text(CODE)
+    mark.write_text(code)
 
 
 def of_lab(lab: Lab) -> dict[str, Any]:
@@ -93,13 +96,14 @@ def of_lab(lab: Lab) -> dict[str, Any]:
             "watched": [{k: w[k] for k in ("words", "since", "role", "days", "gain_bps")} for w in d["watched"]]}
 
 
-def report(folder: Path, prices: Prices, night: NightLab, day: DayLab, model: dict[str, Any]) -> dict[str, Any]:
+def report(folder: Path, prices: Prices, night: NightLab, day: DayLab, model: dict[str, Any], watch: dict[str, Any]) -> dict[str, Any]:
     r = read(night.folder / key(night.recipe))
     fund = prices.one(GUIDE, r["days"]).astype(float)
     held = np.append(np.nan, fund[1:] / fund[:-1] - 1)
     return {"newest": str(night.past.days[-1]), "stocks_seen": len(night.past.names), "model": {"learned_to": model["learned_to"], "stocks": how_many(model["recipe"]["stocks"], 1)},
             "night": {**replay.facts(r["days"], replay.returns_of(night.recipe, r, replay.shares_of_money(folder, r))), "lab": of_lab(night)},
-            "day": {**replay.facts(day.days(), day.series(day.recipe)), "chosen": day.inside.chosen(day.recipe, int(str(night.past.days[-1])[:4])), "lab": of_lab(day)}, "fund": replay.facts(r["days"], held)}
+            "day": {**replay.facts(day.days(), day.series(day.recipe)), "chosen": (now := day.inside.chosen(day.recipe, int(str(night.past.days[-1])[:4]))), "lab": of_lab(day)},
+            "own": own.table(prices, day.inside, day.recipe, now), "fund": replay.facts(r["days"], held), "watch": watch}
 
 
 def main() -> None:
@@ -115,8 +119,10 @@ def main() -> None:
     if prices.waiting():
         say("Sorting ten years of prices", 0)
         prices.gather()
-    past = Past(prices.panel, lambda days: prices.one(GUIDE, days), lambda share: say("Looking at every stock on every evening", share))
-    forget_other_code(folder / "lab" / "night")
+    moments = Moments(folder / "moments")
+    past = Past(lambda: prices.panel(companies=False), lambda days: prices.one(GUIDE, days), lambda share: say("Looking at every stock on every evening", share), moments)
+    forget_other_code(folder / "lab" / "night", moments.missing(past.days[-1].astype("datetime64[D]").item()))
+    weights.save(folder, past.names, past.own(lambda share: say("Learning what counts for each stock", share))[1], CODE)
     night = NightLab(folder / "lab" / "night", past)
     night.update(lambda share: say("Learning year after year", share))
     day = DayLab(folder / "lab" / "day", Inside(Minutes(folder / "minutes")))
@@ -125,7 +131,11 @@ def main() -> None:
     fund_record(folder, prices, night.days())
     say("Learning from all nights", 0)
     model = new_model(folder, past, night.recipe)
-    write(folder / "report.json", report(folder, prices, night, day, model))
+    say("Writing down what is only watched", 0)
+    watch = Watch(folder, past, night.recipe, night.folder / key(night.recipe), f"{key(night.recipe)}-{CODE}")
+    watch.update(lambda: prices.panel(int(watch.doc["began"][:4]) - 1))
+    seen = watch.report()
+    write(folder / "report.json", report(folder, prices, night, day, model, seen))
     n = 0
     while (spent := time.monotonic() - t0) < job["seconds"] and n < job.get("most", MOST):
         done = max(spent / job["seconds"], n / job.get("most", MOST))
@@ -134,7 +144,7 @@ def main() -> None:
         if lab.experiment() is None and lab is night:
             break
         n += 1
-        write(folder / "report.json", report(folder, prices, night, day, model))
+        write(folder / "report.json", report(folder, prices, night, day, model, seen))
     print(json.dumps({"result": {"newest": str(past.days[-1]), "tried": n}}), flush=True)
 
 

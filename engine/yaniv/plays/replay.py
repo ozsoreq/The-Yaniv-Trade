@@ -19,7 +19,7 @@ import numpy as np
 from ..clock import next_trading_day, previous_trading_day, session
 from ..costs import FeeTable
 from . import trend
-from .account import NIGHT_LOSS, finished, shares, summary
+from .account import NIGHT_LOSS, buys, finished, free, shares, summary
 from .calm import calm
 from .lab import key
 from .minutes import loss
@@ -103,7 +103,8 @@ def _moves(folder: Path, start: date, end: date) -> dict[date, tuple[list[str], 
 
 def _night(evening: date, morning: date, picks: list[tuple[str, float, float]], money: float, fees: FeeTable) -> list[dict[str, Any]]:
     t0, t1 = session(evening).close_ts, session(morning).open_ts
-    return [finished("night", name, 1, n, (t0, p), (t1, p * (1 + made)), fees, loss=NIGHT_LOSS, reason="among the best of the evening", exit_reason="next open", exit_text="Sold at the open")
+    return [finished("night", name, 1, n, (t0, p), (t1, p * (1 + made)), fees, loss=NIGHT_LOSS, reason="among the best of the evening", exit_reason="next open" if made > -1 else "no opening price",
+                     exit_text="Sold at the open" if made > -1 else "The company failed, and all of it is lost")
             for (name, p, made), n in zip(picks, shares([p for _, p, _ in picks], money), strict=True) if n and math.isfinite(made)]
 
 
@@ -112,8 +113,9 @@ def of_day(moves: list[tuple[str, trend.Move]], order: list[str], d: date, money
     that is less. Of moves that begin together, the market in which the rules worked best comes first."""
     out: list[tuple[trend.Move, dict[str, Any]]] = []
     for market, x in sorted(moves, key=lambda m: (m[1].enter, order.index(m[0]))):
-        free = money + sum(t["net"] if not o.open and o.leave <= x.enter else -t["qty"] * t["entry_price"] for o, t in out)
-        if (n := int(min(money / parts, free) // x.entry)) > 0:
+        at = session(d).open_ts + (x.enter + 1) * trend.MARK_MIN * 60
+        now = free(money, [t | {"exit_ts": math.inf} if o.open else t for o, t in out], at)
+        if n := buys(x.entry, min(money / parts, now)):
             out.append((x, of_move(market, x, d, n, fees)))
     return out
 
@@ -122,9 +124,8 @@ def of_move(market: str, x: trend.Move, d: date, n: int, fees: FeeTable) -> dict
     """One move of the day strategy as a trade of `n` shares."""
     t = session(d).open_ts
     last = x.leave >= trend.LAST
-    word = "rise" if x.side > 0 else "fall"
     return finished("day", market, x.side, n, (t + (x.enter + 1) * trend.MARK_MIN * 60, x.entry), (t + (x.leave + 1) * trend.MARK_MIN * 60, x.exit), fees, loss=loss(market),
-                    reason=f"an unusually strong {word} for this time of day", exit_reason="end of day" if last else "move faded", exit_text="Closed at the end of the day" if last else f"The {word} faded")
+                    reason="an unusually strong rise for this time of day", exit_reason="end of day" if last else "move faded", exit_text="Closed at the end of the day" if last else "The rise faded")
 
 
 def run(folder: Path, start: date, end: date, money: float, table: dict[str, Any], doubled: bool = False, plays: tuple[str, ...] = ("night", "day")) -> dict[str, tuple[list[dict], list[dict]]]:

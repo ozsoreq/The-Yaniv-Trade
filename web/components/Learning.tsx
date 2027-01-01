@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { count, day, num, pct, signedPct, tone } from "@/lib/format";
-import type { Lab, LearningReport, LearningView } from "@/lib/plays";
+import type { Lab, LearningReport, LearningView, WatchReport } from "@/lib/plays";
 import { Figures, Notice, Progress } from "./ui";
 
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
@@ -43,7 +43,24 @@ export function Learned({ r }: { r: LearningReport }) {
       </section>
       <LabPanel title="Night strategy: what it tries" lab={r.night.lab} more={`It uses a model of decision trees (XGBoost), learned up to ${day(r.model.learned_to)}, and holds the ${r.model.stocks} best stocks.`} />
       <LabPanel title="Day strategy: what it tries" lab={r.day.lab} more={r.day.chosen?.length ? `This year it trades ${r.day.chosen.join(", ")}. They were chosen from the years before.` : ""} />
+      {r.watch && <Watched w={r.watch} />}
     </>
+  );
+}
+
+/** Ideas that looked good on past years, but not clearly enough for money. */
+function Watched({ w }: { w: WatchReport }) {
+  const nights = w.nights > 0, v = (x: number) => <td className={`n ${nights ? tone(x) : ""}`} data-k="Made">{nights ? signedPct(x, 2) : "–"}</td>;
+  return (
+    <section className="panel" aria-label="Only watched, without money"><div className="panel-head"><h2>Only watched, without money</h2><span className="tag">After {day(w.began, false)}</span></div>
+      <p>Three ideas that looked good on past years, but not clearly enough. The engine writes down every day what they would have made. Only new days count, and it takes some months to tell skill from luck.</p>
+      <div className="scroll"><table className="fold"><thead><tr><th>Nights</th><th className="n">New nights</th><th className="n">Made</th></tr></thead><tbody>
+        <tr><td className="wide">The night strategy as it is, with all of the money every night</td><td className="n" data-k="New nights">{w.nights}</td>{v(w.made)}</tr>
+        <tr><td className="wide">The same, but out of the market on weak evenings{w.weak > 0 && ` (${w.weak} so far)`}</td><td className="n" data-k="New nights">{w.nights}</td>{v(w.cash)}</tr>
+        <tr><td className="wide">Stocks that three versions of the model choose together</td><td className="n" data-k="New nights">{w.nights}</td>{v(w.vote)}</tr>
+      </tbody></table></div>
+      <p>Betting against stocks that rose strongly the day before: {w.fade_each === null ? "none so far." : `${count(w.fades, "bet")} on ${count(w.days, "day")}, ${signedPct(w.fade_each, 2)} each on average.`} <span className="muted">That would need borrowed shares, which are often not to be had, so this number is better than reality. It breaks your rule to only buy, so it stays on paper.</span></p>
+    </section>
   );
 }
 

@@ -346,7 +346,7 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
 
     @app.get("/diagnostics")
     def diagnostics(_: Who = me) -> dict:
-        return {**diagnose.machine(cfg.data_dir), "learning": engine.nightly.look(), "charts": {**engine.chart_study.look(), "now": engine.charts.view("charts")}, "log": diagnose.last_lines(cfg.data_dir)}
+        return {**diagnose.machine(cfg.data_dir), "learning": engine.nightly.look(), "charts": {**engine.chart_study.look(), "now": engine.charts.view()}, "log": diagnose.last_lines(cfg.data_dir)}
 
     @app.get("/feed-checks")
     def feed_checks(_: Who = me) -> list[dict]:
@@ -410,6 +410,12 @@ def create_app(cfg: Config | None = None, **engine_options: Any) -> FastAPI:
         v, doc = repo.settings()
         return {"version": v, "doc": doc, "meta": capabilities.describe(), "symbols": SYMBOLS, "locked": engine.mode == "paper" and engine.trial_running(),
                 "mode": engine.mode, "versions": repo.versions(db.capabilities)}
+
+    @app.get("/capabilities/stocks")
+    def each_stock(_: Who = me) -> dict:
+        """What the settings come to for each stock, with the prices up to the last stored day."""
+        as_of, profiles = repo.profiles()
+        return {"as_of": as_of, "stocks": capabilities.each_day(repo.settings()[1], repo.instructions()[1], profiles)}
 
     @app.put("/capabilities")
     def put_capabilities(body: SettingsIn, who: Who = me) -> dict:

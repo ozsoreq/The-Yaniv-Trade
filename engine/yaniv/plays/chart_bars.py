@@ -14,7 +14,7 @@ import numpy as np
 
 from ..clock import iso_utc, previous_trading_day, session, trading_days
 from ..feed.alpaca import AlpacaHistory
-from .charts import FIELDS, MINUTES, STYLES, Desk, Reader, day
+from .charts import FIELDS, MINUTES, Desk, Reader, day
 from .minutes import MARKETS, split
 
 SINCE = date(2019, 1, 1)  # the first day that is shown, the same as for the model
@@ -176,15 +176,14 @@ class Record:
             if old and len(old["days"]) == len(days):
                 continue
             reader = Reader(bars.markets)
-            desks = {k: Desk(reader, s) for k, s in STYLES.items()}
+            desk = Desk(reader)
             warm = set(days_before(days[0], WARM))
             for m in sorted({d.strftime("%Y-%m") for d in warm} - {month}):
                 for _, charts in bars.read(m, warm):
                     day(reader, charts)
-            out: dict[str, list[list[Any]]] = {k: [] for k in STYLES}
+            out: list[list[Any]] = []
             for d, charts in bars.read(month):
-                for k, trades in day(reader, charts, desks).items():
-                    out[k] += [[d.isoformat(), t.market, t.side, t.kind, t.enter, t.leave, t.entry, t.exit, t.why, t.lean] for t in trades]
+                out += [[d.isoformat(), *t.row()] for t in sorted(day(reader, charts, desk), key=lambda t: t.enter)]  # those of one minute stay in the order of the funds
             tmp = self.folder / f"new-{month}.tmp"
             tmp.write_text(json.dumps({"code": CODE, "days": [d.isoformat() for d in days], "trades": out}))
             tmp.replace(self._file(month))
@@ -203,14 +202,15 @@ class Record:
             first, last = date.fromisoformat(doc["days"][0]), last or date.fromisoformat(doc["days"][-1])
         return (first, last) if first and last else None
 
-    def days(self, start: date, end: date, style: str = "charts") -> dict[date, list[list[Any]]]:
+    def days(self, start: date, end: date) -> dict[date, list[list[Any]]]:
+        """The trades of each day in the order in which they were bought: market, enter, leave, entry, exit, why, lean."""
         out: dict[date, list[list[Any]]] = {}
         for p in sorted(self.folder.glob("2*.json")):
             if start.strftime("%Y-%m") <= p.stem <= end.strftime("%Y-%m") and (doc := self._read(p.stem)):
                 out |= {date.fromisoformat(d): [] for d in doc["days"] if start.isoformat() <= d <= end.isoformat()}
-                for t in doc["trades"][style]:
+                for t in doc["trades"]:
                     if start.isoformat() <= t[0] <= end.isoformat():
-                        out[date.fromisoformat(t[0])].append(t)
+                        out[date.fromisoformat(t[0])].append(t[1:])
         return out
 
 

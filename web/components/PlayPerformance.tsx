@@ -109,7 +109,7 @@ function Compare({ r, brain, others }: { r: PlayResults; brain: Brain; others: O
 }
 
 function Years({ r, part, table }: { r: PlayResults; part: Part; table: boolean }) {
-  const rows = Object.entries(r[part]?.years ?? {}), parts = (["night", "day", "charts", "rush", "many", "both"] as const).filter((p) => r[p]);
+  const rows = Object.entries(r[part]?.years ?? {}), parts = (["night", "day", "charts", "both"] as const).filter((p) => r[p]);
   if (!table) return <HBars rows={rows.map(([y, v]) => ({ key: y, label: y, value: v, tip: `${signedPct(v, 1)} after costs in ${y}` }))} format={(v) => signedPct(v, 1)} />;
   return <div className="perf-table"><table><thead><tr><th>Year</th>{parts.map((p) => <th key={p} className="n">{parts.length > 1 ? PART[p] : "After costs"}</th>)}</tr></thead>
     <tbody>{[...rows].reverse().map(([y]) => <tr key={y}><td>{y}</td>{parts.map((p) => { const v = r[p]!.years[y]; return <td key={p} className={`n ${v === undefined ? "" : tone(v)}`}>{v === undefined ? "–" : signedPct(v, 1)}</td>; })}</tr>)}</tbody></table></div>;

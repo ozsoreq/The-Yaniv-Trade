@@ -51,6 +51,8 @@ class Lab:
         folder.mkdir(parents=True, exist_ok=True)
         self.doc: dict[str, Any] = json.loads(self.file.read_text()) if self.file.exists() else {
             "use": {"recipe": self.start, "since": None}, "tried": 0, "seen": [key(self.start)], "watched": [], "notes": [], "changes": []}
+        for x in (self.doc["use"], *self.doc["watched"]):  # a recipe from before a knob was there
+            x["recipe"] = {**self.start, **x["recipe"]}
 
     # -- what each strategy knows --------------------------------------------------------------------------------------
 
@@ -207,6 +209,8 @@ class DayLab(Lab):
 
     def __init__(self, folder: Path, inside: Inside):
         self.inside = inside
+        if (folder / "lab.json").exists() and self.start.keys() != json.loads((folder / "lab.json").read_text())["use"]["recipe"].keys():
+            shutil.rmtree(folder)  # what was tried with other kinds of rules, such as short sales, says nothing about these
         super().__init__(folder)
 
     def days(self) -> np.ndarray:

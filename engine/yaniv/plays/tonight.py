@@ -16,11 +16,14 @@ from typing import Any
 
 import numpy as np
 
-from . import ranker
+from . import ranker, weights
 from .calm import calm
-from .features import TAIL, Panel, build
+from .features import NAMES, TAIL, Panel, build, traded
+from .funds import FUNDS, copies
+from .ideas import feature_in_words
 from .night import MONEY, brake, how_many
-from .prices import FUNDS, GUIDE, Prices
+from .prices import GUIDE, Prices
+from .version import CODE
 
 SAY = 60  # how many of the best are told
 
@@ -33,7 +36,7 @@ def rank(folder: Path, day: date, rows: dict[str, list[float]]) -> dict[str, Any
     assert models
     prices = Prices(folder / "days")
     years = prices.years()
-    p = prices.panel(years[-3] if len(years) > 2 else years[0]).tail(TAIL)
+    p = prices.panel(years[-3] if len(years) > 2 else years[0], companies=False).tail(TAIL)
     before = p.days < np.datetime64(day)
     p = Panel(p.days[before], p.names, *(x[before] for x in (p.o, p.h, p.l, p.c, p.raw_c, p.v)))
     now = np.full((3, len(p.names)), np.nan, np.float32)
@@ -43,15 +46,23 @@ def rank(folder: Path, day: date, rows: dict[str, list[float]]) -> dict[str, Any
             now[:, at[s]] = row
     # Today's row. Its high, low and volume are never looked at
     grown = Panel(np.append(p.days, np.datetime64(day)), p.names, *(np.vstack([x, y[None]]) for x, y in ((p.o, now[0]), (p.h, now[1]), (p.l, now[1]), (p.c, now[1]), (p.raw_c, now[2]), (p.v, now[1] * np.nan))))
-    r = build(grown, first=len(grown.days) - 1)
-    price = now[2][r.stock]
-    s = ranker.score(models, r.x, recipe)
-    top = ranker.best(s, np.array([0, len(s)]), SAY, price <= MONEY / recipe["stocks"])[0]
+    company = np.flatnonzero(~np.isin(grown.names, list(FUNDS)))
+    last = len(grown.days) - 1
+    r = build(grown.only(company), first=last)
+    stock = company[r.stock]
+    asked = np.zeros(grown.c.shape, bool)
+    asked[last, stock] = True
+    same = copies(grown.c, traded(grown), asked, last)[last, stock]
+    price = now[2][stock]
+    say = weights.values(r.x) * weights.load(folder, grown.names[stock], r.x.shape[1], CODE)  # what the own weights of each stock make of it
+    whole = np.array([0, len(stock)])
+    s = weights.joined(ranker.score(models, r.x, recipe), say.sum(1), whole, recipe["own"])
+    top = ranker.best(s, whole, SAY, (price <= MONEY / recipe["stocks"]) & ~same)[0]
     top = top[top >= 0]
     fund = prices.one(GUIDE, grown.days)
     weak, wild = float(brake(fund)[-1]), float(calm(fund)[-1])
     return {"day": day.isoformat(), "stocks": how_many(recipe["stocks"], weak * wild), "ranked": len(s), "share": round(weak * wild, 4), "weak": weak < 1, "wild": wild < 1, "model": current["name"],
-            "best": [{"symbol": str(p.names[r.stock[i]]), "score": round(float(s[i]), 5), "price": round(float(price[i]), 4)} for i in top]}
+            "best": [{"symbol": str(p.names[stock[i]]), "score": round(float(s[i]), 5), "price": round(float(price[i]), 4), "own": feature_in_words(NAMES[int(say[i].argmax())]) if say[i].any() else None} for i in top]}
 
 
 def ask(prices: Prices, day: date) -> list[str]:

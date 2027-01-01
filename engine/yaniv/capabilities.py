@@ -14,11 +14,15 @@ import copy
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Any
+from statistics import median
+from typing import TYPE_CHECKING, Any
 
 from .clock import parse_hhmm
 from .thresholds import MOST_TRADES_A_DAY, TRADES_A_DAY
 from .universe import STOCKS, SYMBOLS
+
+if TYPE_CHECKING:
+    from .market.profiles import Profile
 
 
 @dataclass(frozen=True)
@@ -396,5 +400,42 @@ def quiet(rules: Rules, ny: int) -> str:
     return "quiet hours: lunch" if q["_from"] <= ny < q["_to"] else ""
 
 
-def resolve_all(settings: dict, instructions: dict) -> dict[str, Rules]:
-    return {s: Rules(s, settings, instructions) for s in SYMBOLS}
+# Distances and times that are set for a usual stock, and by what of its own each stock stretches them. All other distances
+# are multiples of what is normal for the stock already
+STRETCHED = {("trailing_stop", "distance_bps"): "vol_2min_bps", ("pullback", "vwap_bps"): "vwap_dist_bps", ("time_limit", "seconds"): "vol_2min_bps"}
+FURTHEST = 3.0  # × the setting, or a third of it
+
+
+def stretch(rules: dict[str, Rules], settings: dict, profiles: dict[str, Profile]) -> dict[str, Rules]:
+    """Fit what was set for all stocks to each of them, from what its days before today were like. A jumpy stock gets more room
+    and less time. What was set for a single stock stays as it is."""
+    for (cap, param), of in STRETCHED.items():
+        own = {s: x for s in rules if (p := profiles.get(s)) and p.usable and (x := median(getattr(p, of))) > 0}
+        if not own:
+            continue
+        usual, limits = median(own.values()), next(p for p in BY_KEY[cap].params if p.key == param)
+        for s, x in own.items():
+            if param not in settings.get("stocks", {}).get(s, {}).get(cap, {}):
+                share = usual / x if param == "seconds" else x / usual
+                value = rules[s].caps[cap][param] * min(FURTHEST, max(1 / FURTHEST, share))
+                rules[s].caps[cap][param] = round(min(limits.max or value, max(limits.min or 0, value)), 2)
+    return rules
+
+
+def resolve_all(settings: dict, instructions: dict, profiles: dict[str, Profile] | None = None) -> dict[str, Rules]:
+    """`profiles` say what was normal for each stock on the days before."""
+    rules = {s: Rules(s, settings, instructions) for s in SYMBOLS}
+    return stretch(rules, settings, profiles) if profiles else rules
+
+
+def each_day(settings: dict, instructions: dict, profiles: dict[str, Profile]) -> list[dict]:
+    """What the settings come to for each stock today, in hundredths of a percent and in seconds."""
+    out = []
+    for s, r in resolve_all(settings, instructions, profiles).items():
+        if (p := profiles.get(s)) and p.usable:
+            move = median(p.vol_2min_bps)
+            stop = r.get("stop_loss", "vol_mult") * move
+            out.append({"symbol": s, "move": round(move, 1), "stop": round(stop, 1), "target": round(stop * r.get("profit_target", "stop_mult"), 1), "even": round(stop * r.get("break_even_stop", "trigger_mult"), 1),
+                        "trail": round(r.get("trailing_stop", "distance_bps"), 1), "near": round(r.get("pullback", "vwap_bps"), 1), "hold_s": round(r.get("time_limit", "seconds")),
+                        "spread": round(median(p.spread_bps), 2), "widest": r.get("spread_filter", "max_bps")})
+    return out

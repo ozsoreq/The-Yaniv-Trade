@@ -1,10 +1,12 @@
-"""The day strategy: follow a move that is unusually strong for the time of day, and hold nothing overnight.
+"""The day strategy: follow a rise that is unusually strong for the time of day, and hold nothing overnight.
 
 Around the open lies a band as wide as the usual move at that time of day over the last 14 days. Every half hour the
-strategy looks: above the band it buys, below the band it sells short. It leaves when the price falls back into the
-band or behind the average price of the day, and in any case ten minutes before the close, so that the night strategy
-can use the money. It only trades what this worked for in the years before, because most ideas for a day fail on their
-costs.
+strategy looks: above the band it buys. It sells when the price falls back into the band or below the average price of
+the day, and in any case a quarter of an hour before the close, when the night strategy chooses what it orders. It only
+trades what this worked for in the years before, because most ideas for a day fail on their costs.
+
+It never sells what it does not own. Selling borrowed shares in a fall made nothing on eight years, and it needs more
+than the money that is there.
 """
 
 from __future__ import annotations
@@ -15,17 +17,19 @@ import numpy as np
 
 MARK_MIN = 5  # prices are kept for every fifth minute
 MARKS = 390 // MARK_MIN
-LAST = MARKS - 3  # the mark at 15:50, after which everything is closed
-START = {"every": 30, "band": 1.0, "back": 1.0, "shorts": True, "days": 14, "last": 375, "markets": 8}  # as they were published and first tested
+LAST = MARKS - 4  # the mark at 15:45, after which everything is closed
+START = {"every": 30, "band": 1.0, "back": 1.0, "days": 14, "last": 375, "markets": 8, "own": 0}  # as they were published and first tested
 KNOBS: dict[str, tuple] = {
     "every": (15, 20, 30, 45, 60),  # minutes between two looks
     "band": (0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5),  # its width, × the usual move
     "back": (0.0, 0.5, 0.75, 1.0),  # it leaves when the price is back inside this share of the band
-    "shorts": (True, False),
     "days": (7, 10, 14, 20, 30),  # that say what is usual
     "last": (240, 300, 345, 375),  # the last minute at which it opens anything
     "markets": (3, 5, 8, 12, 16),  # that are traded at most. Which ones is chosen each year from the years before
+    "own": (0, 125, 250, 500),  # days from which each market gets its own band, chosen again every day. 0 for the same multiple of its usual move in all
 }
+OWN_BAND, OWN_BACK = (0.6, 0.8, 1.0, 1.25, 1.5), (0.5, 0.75, 1.0)  # × the shared values, to choose from
+LEAN = 250  # days of the average market that are mixed in, because what was best for one market was mostly luck
 
 
 @dataclass
@@ -56,8 +60,9 @@ def from_bars(minute: np.ndarray, o: np.ndarray, c: np.ndarray, vw: np.ndarray, 
     return float(o[0]), price, fill, vwap
 
 
-def bands(m: Minutes, band: float, n: int) -> tuple[np.ndarray, np.ndarray]:
-    """Days × marks: above the first is a strong rise, below the second a strong fall. `n` days say what is usual."""
+def bands(m: Minutes, band: float | np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """Days × marks: above the first is a strong rise, below the second a strong fall. `n` days say what is usual, for each
+    market by itself. `band` can have a value for each day, as days × 1."""
     with np.errstate(all="ignore"):
         move = np.abs(m.price / m.open[:, None] - 1)
         usual = np.full(move.shape, np.nan)
@@ -74,10 +79,10 @@ def bands(m: Minutes, band: float, n: int) -> tuple[np.ndarray, np.ndarray]:
 
 
 def positions(m: Minutes, rules: dict, stop: int = MARKS) -> np.ndarray:
-    """Days × marks: 1 bought, -1 sold short, 0 nothing, as decided at that mark. From the mark `stop` on, nothing."""
+    """Days × marks: 1 bought, 0 nothing, as decided at that mark. From the mark `stop` on, nothing."""
     stop = min(stop, LAST)
-    up, down = bands(m, rules["band"], rules["days"])
-    up_in, down_in = (up, down) if rules["back"] == 1 else bands(m, rules["band"] * rules["back"], rules["days"])
+    up, _ = bands(m, rules["band"], rules["days"])
+    up_in = up if np.all(rules["back"] == 1) else bands(m, rules["band"] * rules["back"], rules["days"])[0]
     out = np.zeros(m.price.shape, np.int8)
     pos = np.zeros(len(m.price), np.int8)
     step = rules["every"] // MARK_MIN
@@ -86,11 +91,10 @@ def positions(m: Minutes, rules: dict, stop: int = MARKS) -> np.ndarray:
             if (k + 1) % step == 0:
                 p = m.price[:, k]
                 known = np.isfinite(p) & np.isfinite(up[:, k])
-                high, low = p > up[:, k], p < down[:, k]
-                back = (pos > 0) & (p < np.maximum(up_in[:, k], m.vwap[:, k])) | (pos < 0) & (p > np.minimum(down_in[:, k], m.vwap[:, k]))
+                back = (pos > 0) & (p < np.maximum(up_in[:, k], m.vwap[:, k]))
                 new = np.where(back, 0, pos)
                 if (k + 1) * MARK_MIN <= rules["last"]:
-                    new = np.where(high, 1, np.where(low & rules["shorts"], -1, new))
+                    new = np.where(p > up[:, k], 1, new)
                 pos = np.where(known, new, pos).astype(np.int8)
             out[:, k] = pos if k < stop else 0
     return out
@@ -146,12 +150,12 @@ def in_words(rules: dict, before: dict) -> str:
     out = []
     if rules["every"] != before["every"]:
         out.append(f"looks every {rules['every']} minutes")
+    if rules["own"] != before["own"]:
+        out.append(f"gives each market its own band, from its last {rules['own']} days" if rules["own"] else "asks all markets for the same multiple of their usual move")
     if rules["band"] != before["band"]:
         out.append(f"asks for {rules['band']:g} times the usual move")
     if rules["back"] != before["back"]:
         out.append("leaves only below the average price of the day" if rules["back"] == 0 else f"leaves inside {rules['back']:.0%} of the band")
-    if rules["shorts"] != before["shorts"]:
-        out.append("also sells short" if rules["shorts"] else "never sells short")
     if rules["days"] != before["days"]:
         out.append(f"takes what was usual over {rules['days']} days")
     if rules["last"] != before["last"]:

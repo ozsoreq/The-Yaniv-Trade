@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any
 
 from ..clock import next_trading_day, ny_datetime
-from .chart_mock import NIGHTS
+from .chart_mock import NIGHT, OLDER
 from .show import table
 
 if TYPE_CHECKING:
@@ -17,8 +17,8 @@ if TYPE_CHECKING:
     from .chart_mock import ChartMock
     from .runner import Plays
 
-POTS: dict[str, dict[str, str]] = {"model": {"night": "night", "day": "day"}, **{k: {"night": n, "day": k} for k, n in NIGHTS.items()}, "older": {"day": "paper"}}  # under what the parts of each are saved
-NAMES = {"model": "Model", "charts": "Chart reading, clear moves", "rush": "Chart reading, strong breaks", "many": "Chart reading, many trades", "older": "Older five-minute model"}
+POTS: dict[str, dict[str, str]] = {"model": {"night": "night", "day": "day"}, "charts": {"night": NIGHT, "day": "charts"}, **{k: {"night": n, "day": k} for k, n in OLDER.items()}, "older": {"day": "paper"}}  # under what the parts of each are saved
+NAMES = {"model": "Model", "charts": "Chart reading", "rush": "Older chart style, strong breaks", "many": "Older chart style, many trades", "older": "Older five-minute model"}
 SAID = "said:"  # and the day, for what the engine said on it
 MOST_SAID = 1000  # on one day
 NASDAQ = "QQQ"  # the fund that holds the Nasdaq-100
@@ -32,13 +32,19 @@ def say(repo: Repo, ts: float, play: str, text: str) -> None:
 
 def _pots(plays: Plays, charts: ChartMock) -> dict[str, dict[str, Any]]:
     """What each has now: its money, the day from which it counts, its last whole day, and what it holds."""
-    out = {"model": {"money": plays.money, "counts": plays.pot["counts"], "state": plays.day, "purse": plays.purse, "open": plays.now_open}}
-    return out | {k: {"money": b.money, "counts": b.state["counts"], "state": b.state, "purse": b.purse, "open": b.open()} for k, b in charts.books.items()}
+    b = charts.book
+    return {"model": {"money": plays.money, "counts": plays.pot["counts"], "state": plays.day, "purse": plays.purse, "open": plays.now_open},
+            "charts": {"money": b.money, "counts": b.state["counts"], "state": b.state, "purse": b.purse, "open": b.open()}}
+
+
+def _older(charts: ChartMock) -> dict[str, dict[str, Any]]:
+    """What the styles of an older version have not sold yet."""
+    return {k: {"purse": p, "open": [], "state": {}} for k, p in charts.older.items()}
 
 
 def _sum(trades: list[dict[str, Any]]) -> dict[str, Any]:
     out = {k: round(sum(t[k] for t in trades), 2) for k in ("gross", "cost", "net")}
-    return {"trades": len(trades), "won": sum(t["net"] > 0 for t in trades), "bought": round(sum(t["qty"] * t["entry_price"] for t in trades), 2), **out}
+    return {"trades": len(trades), "won": sum(t["net"] > 0 for t in trades), **{k: round(sum(t["qty"] * t[p] for t in trades), 2) for k, p in (("bought", "entry_price"), ("sold", "exit_price"))}, **out}
 
 
 class Nasdaq:
@@ -75,7 +81,7 @@ def days(repo: Repo, plays: Plays, charts: ChartMock, nasdaq: Nasdaq) -> dict[st
         for d in repo.daily(mode):
             ends.setdefault((d["day"].isoformat(), pot), {})[part] = d["end_equity"]
     held: dict[tuple[str, str], tuple[int, float]] = {}
-    for pot, x in now.items():
+    for pot, x in {**now, **_older(charts)}.items():
         for day, rows in _held(x).items():
             if rows:
                 held[day, pot] = len(rows), sum(r["qty"] * r["entry_price"] for r in rows)
@@ -84,9 +90,9 @@ def days(repo: Repo, plays: Plays, charts: ChartMock, nasdaq: Nasdaq) -> dict[st
     for day, pot in keys:
         parts, end, x = trades.get((day, pot), {}), ends.get((day, pot), {}), now.get(pot)
         (still, paid), every = held.get((day, pot), (0, 0.0)), _sum([t for ts in parts.values() for t in ts])
-        over = "day" in end and not still
+        over = ("day" in end or not x) and not still
         out.append({"date": day, "pot": pot, **{p: _sum(parts[p]) if p in parts else None for p in ("night", "day")}, "all": every,
-                    "invested": round(every["bought"] + paid, 2), "nasdaq": moves.get(day),
+                    "invested": round(every["bought"] + paid, 2), "traded": round(every["bought"] + paid + every["sold"], 2), "nasdaq": moves.get(day),
                     "balance": x["money"] if x and not over and day >= _last(x) else end.get("day", end.get("night")), "over": over, "held": still,
                     "counts": not (x and x["counts"] and day < x["counts"])})
     found = {r["pot"] for r in out}
@@ -118,7 +124,7 @@ RAW = ("id", "part", "symbol", "side", "qty", "entry_ts", "entry_price", "exit_t
 
 def of_day(repo: Repo, plays: Plays, charts: ChartMock, day: date, pot: str) -> dict[str, Any]:
     """Everything that was saved of one day: each trade, what is still held, and what the engine said."""
-    x = _pots(plays, charts).get(pot)
+    x = {**_older(charts), **_pots(plays, charts)}.get(pot)
     kinds = {"picks", *POTS[pot].values()} if x else set()
     return {"trades": [{k: t.get(k) for k in RAW} for t in _of(repo, day, pot)], "held": _held(x).get(day.isoformat(), []) if x else [],
             "said": [{"ts": s["ts"], "text": s["text"]} for s in repo.get(f"{SAID}{day.isoformat()}") or [] if s["of"] in kinds]}
@@ -130,7 +136,7 @@ def as_table(repo: Repo, nasdaq: Nasdaq) -> str:
     found = [(pot, part, ny_datetime(t["exit_ts"]).date().isoformat(), t) for pot, parts in POTS.items() for part, mode in parts.items() for t in repo.trades(mode)]
     moves = nasdaq.moves(min(day for _, _, day, _ in found)) if found else {}
     rows = [{"day": day, "decided_by": NAMES[pot], "strategy": part, "stock": t["symbol"], "side": t["side"], "shares": t["qty"], "opened_new_york": stamp(t["entry_ts"]), "open_price": t["entry_price"], "invested": round(t["qty"] * t["entry_price"], 2),
-             "closed_new_york": stamp(t["exit_ts"]), "close_price": t["exit_price"], "before_costs": t["gross"], **{f"cost_{k}": v for k, v in t["costs"].items()}, "costs": t["cost"], "after_costs": t["net"], "why": t["reason"], "closed_because": t["exit_text"], "nasdaq_percent_that_day": moves.get(day, ""), "id": t["id"]}
+             "closed_new_york": stamp(t["exit_ts"]), "close_price": t["exit_price"], "money_traded": round(t["qty"] * (t["entry_price"] + t["exit_price"]), 2), "before_costs": t["gross"], **{f"cost_{k}": v for k, v in t["costs"].items()}, "costs": t["cost"], "after_costs": t["net"], "why": t["reason"], "closed_because": t["exit_text"], "nasdaq_percent_that_day": moves.get(day, ""), "id": t["id"]}
             for pot, part, day, t in found]
     names = dict.fromkeys(k for r in rows for k in r)  # an older trade may have other costs
     rows = [{k: r.get(k, "") for k in names} for r in rows]

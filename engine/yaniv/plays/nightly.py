@@ -15,6 +15,7 @@ from ..clock import is_trading_day, ny_datetime, previous_trading_day, session
 from ..study import PriceStudy
 from . import trend
 from .minutes import Minutes
+from .moments import Moments
 from .prices import Prices
 from .replay import day_rules
 
@@ -35,6 +36,7 @@ class Nightly(PriceStudy):
         super().__init__(*args, **more)
         self.prices = Prices(self.folder / "days", self.alpaca, self._tell)
         self.minutes = Minutes(self.folder / "minutes", self.alpaca, self._tell)
+        self.moments = Moments(self.folder / "moments", self.alpaca, self._tell)
         self._report: tuple[float, dict[str, Any]] | None = None
 
     def _tell(self, step: str, share: float) -> None:
@@ -81,6 +83,8 @@ class Nightly(PriceStudy):
             if look:
                 await asyncio.to_thread(self.repo.set, "plays_names", until.isoformat())
         await self.minutes.collect(until)
+        if not self.prices.waiting():  # the first time they are sorted by the learning, and these follow on the next evening
+            await self.moments.collect(self.prices, until)
 
     def enough(self) -> bool:
         return (self.prices.waiting() or self.prices.newest() is not None) and self.minutes.newest() is not None

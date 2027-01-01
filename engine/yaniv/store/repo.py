@@ -290,7 +290,7 @@ class Repo:
     def trade_lines(self, modes: tuple[str, ...]) -> list[dict]:
         """The numbers of every trade of these, without the rest of what was saved about them."""
         x = t.trades.c
-        return self._rows(select(x.mode, x.exit_ts, x.qty, x.entry_price, x.gross, x.cost, x.net).where(x.mode.in_(modes)))
+        return self._rows(select(x.mode, x.exit_ts, x.qty, x.entry_price, x.exit_price, x.gross, x.cost, x.net).where(x.mode.in_(modes)))
 
     def decisions(self, mode: str, day: date, limit: int = 200) -> list[dict]:
         x = t.decisions.c
