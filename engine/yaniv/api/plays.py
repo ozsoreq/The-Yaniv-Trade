@@ -65,7 +65,7 @@ def add_plays(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
 
     @api.get("/plays")
     def now(_: Any = me) -> dict:
-        return {**engine.plays.view(), "delay_s": engine.delay_s, "five_minutes": engine.five_minutes, "brain": engine.brain, "styles": list(STYLES), "learning": learning(), "report": engine.nightly.report()}
+        return {**engine.plays.view(), "delay_s": engine.delay_s, "five_minutes": engine.five_minutes, "brain": engine.brain, "styles": list(STYLES), "by": "balance", "learning": learning(), "report": engine.nightly.report()}
 
     @api.get("/plays/results")
     def results(start: date | None = None, _: Any = me) -> dict:
@@ -171,7 +171,7 @@ def add_charts(api: FastAPI, engine: LiveEngine, repo: Repo, me: Any) -> None:
         v = {**study.view(), "result": None}
         if not v["running"] and not v["waits_for"] and engine.runs.busy():
             v["waits_for"] = {"test": True}
-        return {"from": span and span[0], "to": span and span[1], "money": MONEY, "styles": list(STYLES), "learning": v}
+        return {"from": span and span[0], "to": span and span[1], "money": MONEY, "styles": list(STYLES), "by": "balance", "learning": v}
 
     def again(style: str, start: date, end: date, money: float, doubled: bool) -> show.Parts:
         span = study.record.span()

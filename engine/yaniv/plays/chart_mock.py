@@ -36,7 +36,7 @@ PATIENCE = 5  # minutes that a chart may be late with its first trade
 SELLING_S = 1860  # after the open, by which the stocks of the night are sold, or known not to have opened
 CATCH_UP_S = 300  # after a start, in which the day and the night wait for each other
 OVER = END + 2  # by then everything is closed
-NAMES = {"charts": "The chart reader", "rush": "The five-minute chart reader", "many": "The five-minute chart reader with many trades"}
+NAMES = {"charts": "The chart reader", "rush": "The chart reader of strong breaks", "many": "The chart reader with many trades"}
 NIGHTS = {"charts": "nightc", "rush": "nightr", "many": "nightm"}  # under what the nights of each are saved
 
 
@@ -85,7 +85,7 @@ class Book:
             return
         assert self.desk
         trades = [x for t in self.desk.done
-                  if (x := of_trade(self.style, today, t.market, t.side, t.kind, t.enter, t.leave or 0, t.entry, t.exit or 0.0, t.why, t.agree, state["start"], self.mock.fees))]
+                  if (x := of_trade(self.style, today, t.market, t.side, t.kind, t.enter, t.leave or 0, t.entry, t.exit or 0.0, t.why, t.lean, state["start"], self.mock.fees))]
         new = [t for t in trades if t["id"] not in state["done"]]
         over = self.mock.seen >= OVER
         state["done"] = [t["id"] for t in trades]
@@ -115,7 +115,7 @@ class Book:
         out = []
         for t in self.desk.open.values():
             price = m.reader.charts[t.market].price
-            if x := of_trade(self.style, today, t.market, t.side, t.kind, t.enter, m.seen, t.entry, price, "end", t.agree, self.state["start"], m.fees):
+            if x := of_trade(self.style, today, t.market, t.side, t.kind, t.enter, m.seen, t.entry, price, "end", t.lean, self.state["start"], m.fees):
                 out.append({k: x[k] for k in ("symbol", "side", "qty", "entry_ts", "entry_price", "reason")} | {"price": price, "pnl": x["net"], "stop": t.stop, "level": t.level})
         return out
 
@@ -252,8 +252,8 @@ class ChartMock(Loop):
             charts.append({"market": m, **{k: x[k] for k in ("price", "balance", "points", "above", "below")}, "change_pct": round((c.price / c.close - 1) * 100, 2) if c.close and not c.split else None})
         took = list(self.took)
         return {"on": self.alpaca is not None and self.on(), "error": self.error, "style": style, "money": b.money, "began": b.state["began"], "since": min((x for x in (b.state["since"], b.purse.state["since"]) if x), default=None), "night": b.purse.view(), "overnight": b.purse.held, "today": live and live.isoformat(),
-                "over": b.state["last"] is not None and b.state["last"] == b.state["day"], "minutes": self.seen, "agree": self.reader.agree if live else None, "places": PLACES,
-                "needs": rules.agree, "rush": rules.rush, "hold": rules.hold, "trades": list(rules.markets), "first": rules.first, "most": rules.most, "finished": len(b.state["done"]) if live and b.state["day"] == live.isoformat() else 0,
+                "over": b.state["last"] is not None and b.state["last"] == b.state["day"], "minutes": self.seen, "lean": round(self.reader.lean, 3) if live else None, "places": PLACES,
+                "needs": rules.needs, "leaves": rules.leaves, "lead": rules.lead, "rush": rules.rush, "trades": list(rules.markets), "first": rules.first, "most": rules.most, "finished": len(b.state["done"]) if live and b.state["day"] == live.isoformat() else 0,
                 "open": b.open(), "charts": charts, "markets": list(self.bars.markets),
                 "speed": {"usual_ms": round(float(np.median(took)), 3), "slowest_ms": round(max(took), 3), "decisions": len(took), "asked_ms": self.asked_ms and round(self.asked_ms)} if took else None}
 
@@ -272,4 +272,4 @@ class ChartMock(Loop):
                    "why": KINDS[t.kind][1 if t.side > 0 else 2]} for t in [*desk.done, *desk.open.values()] if t.market == market]
         x = c.seen()
         return {"market": market, "day": self.today.isoformat(), "open_ts": t0, "price": [r[3] for r in rows], "high": [r[1] for r in rows], "low": [r[2] for r in rows], "balance": [round(b, 4) for b in self.line[market]],
-                "yesterday": c.close if not c.split else None, "above": x["above"], "below": x["below"], "turns": [{**t, "ts": at(t["minute"])} for t in x["turns"]], "trades": trades}
+                "yesterday": c.close if not c.split else None, "open": c.open, "above": x["above"], "below": x["below"], "turns": [{**t, "ts": at(t["minute"])} for t in x["turns"]], "trades": trades}

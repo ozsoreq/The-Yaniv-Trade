@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from .runner import Plays
 
 POTS: dict[str, dict[str, str]] = {"model": {"night": "night", "day": "day"}, **{k: {"night": n, "day": k} for k, n in NIGHTS.items()}, "older": {"day": "paper"}}  # under what the parts of each are saved
-NAMES = {"model": "Model", "charts": "Chart reading, until the close", "rush": "Chart reading, 5 minutes, strong breaks", "many": "Chart reading, 5 minutes, many trades", "older": "Older five-minute model"}
+NAMES = {"model": "Model", "charts": "Chart reading, clear moves", "rush": "Chart reading, strong breaks", "many": "Chart reading, many trades", "older": "Older five-minute model"}
 SAID = "said:"  # and the day, for what the engine said on it
 MOST_SAID = 1000  # on one day
 

@@ -17,21 +17,20 @@ from .minutes import loss
 
 WHY = {
     "end": ("end of day", "Closed at the end of the day"),
-    "time": ("five minutes over", "Closed after five minutes"),
-    "wrong": ("chart was wrong", "The price went back through the level"),
-    "charts": ("other charts turned", "The other charts did not agree any more"),
+    "wrong": ("went wrong", "The price went half a usual day the wrong way"),
+    "balance": ("market in balance", "The market came back into balance"),
     "stopped": ("kill switch", "Closed because the kill switch was pressed"),
 }
 
 
-def of_trade(style: str, d: date, market: str, side: int, kind: str, enter: int, leave: int, entry: float, exit_: float, why: str, agree: float, money: float, fees: FeeTable) -> dict[str, Any] | None:
+def of_trade(style: str, d: date, market: str, side: int, kind: str, enter: int, leave: int, entry: float, exit_: float, why: str, lean: float, money: float, fees: FeeTable) -> dict[str, Any] | None:
     """A trade with one place of the money, or None when that does not buy a share."""
     n = int(money / PLACES // entry)
     if not n:
         return None
     t = session(d).open_ts
     return finished(style, market, side, n, (t + enter * 60, entry), (t + leave * 60, exit_), fees, loss=loss(market), reason=KINDS[kind][1 if side > 0 else 2],
-                    exit_reason=WHY[why][0], exit_text=WHY[why][1], signals={"agree": agree})
+                    exit_reason=WHY[why][0], exit_text=WHY[why][1], signals={"lean": lean})
 
 
 def run(record: Record, start: date, end: date, money: float, table: dict[str, Any], doubled: bool = False, style: str = "charts", nights: Path | None = None) -> dict[str, tuple[list[dict], list[dict]]]:

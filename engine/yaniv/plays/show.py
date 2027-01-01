@@ -17,13 +17,13 @@ YEAR = 252  # trading days
 Parts = dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]]  # the days and the finished trades of each strategy
 LONG = 200  # days from which a result is also said for a year
 _CHARTS = """Everything below was made with pretend money. Times are New York time.
-The chart reader follows the turning points of 27 charts minute by minute, and trades when a price breaks through support, resistance or a known shape.
-{} No model is involved in that.
+The chart reader follows the turning points of 27 charts minute by minute, and trades when a price breaks through support, resistance or a known shape while the market as a whole is out of balance.
+It closes a trade when the market comes back into balance, and everything ten minutes before the market closes. {} No model is involved in that.
 At night its money works in the night strategy, which buys the stocks that a model likes best at the close and sells them at the next open."""
 CHARTS = {
-    "charts": _CHARTS.format("It trades only while nearly all charts point the same way, and closes everything ten minutes before the market does."),
-    "rush": _CHARTS.format("Here it trades only breaks with at least four times the usual volume, in the 19 charts that cost least to trade, and closes every trade after five minutes."),
-    "many": _CHARTS.format("Here it trades every break of QQQ and SPY, up to 50 a day, and closes every trade after five minutes."),
+    "charts": _CHARTS.format("Here it waits until the market leans clearly one way, and trades SPY, QQQ, SMH and XLK."),
+    "rush": _CHARTS.format("Here it waits for a stronger lean and for breaks with at least the usual volume, in the 19 markets that cost least to trade."),
+    "many": _CHARTS.format("Here a small lean is enough, and it takes every break of SPY, QQQ, SMH and XLK, up to 50 a day."),
 }
 ABOUT = """Everything below was made with pretend money. Times are New York time.
 The night strategy buys the stocks that its model likes best at the closing price and sells them at the next opening price.

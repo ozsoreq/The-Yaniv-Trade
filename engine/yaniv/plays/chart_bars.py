@@ -184,7 +184,7 @@ class Record:
             out: dict[str, list[list[Any]]] = {k: [] for k in STYLES}
             for d, charts in bars.read(month):
                 for k, trades in day(reader, charts, desks).items():
-                    out[k] += [[d.isoformat(), t.market, t.side, t.kind, t.enter, t.leave, t.entry, t.exit, t.why, t.agree] for t in trades]
+                    out[k] += [[d.isoformat(), t.market, t.side, t.kind, t.enter, t.leave, t.entry, t.exit, t.why, t.lean] for t in trades]
             tmp = self.folder / f"new-{month}.tmp"
             tmp.write_text(json.dumps({"code": CODE, "days": [d.isoformat() for d in days], "trades": out}))
             tmp.replace(self._file(month))

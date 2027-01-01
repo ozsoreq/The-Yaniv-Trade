@@ -5,7 +5,7 @@ An automated trader for US stocks, built from the "Micro-trading system" design 
 It trades in two ways:
 
 - **The day and the night strategy**, the main part of Mock. They hold from half an hour to one night, learned from ten years of prices, and try to improve themselves every evening.
-- **Chart reading**, another way of deciding, without a model. It reads turning points, support, resistance and shapes in 27 charts live. On the Mock and the Test screen you choose which of the two you look at, and whether chart reading holds until the close or for five minutes.
+- **Chart reading**, another way of deciding, without a model. It reads turning points, support, resistance and shapes in 27 charts live. On the Mock and the Test screen you choose which of the two you look at, and whether chart reading waits for clear moves, for strong breaks, or takes many trades.
 - **The five-minute trades** of the design document, in twenty large stocks, decided once a second. They lost money in Test and in Mock even before costs, so in Mock they are off unless you turn them on.
 
 > **Neither has been shown to make money with real orders.** Good past years are no promise. The prices made by `yaniv demo` are invented, and any profit on them means nothing.
@@ -37,7 +37,7 @@ Open http://localhost:3000 and start a replay on the Test screen.
 
 Both run in Mock on Alpaca's free prices and share one pot of pretend money ($10,000 to start with). They use it one after the other: in the morning the night strategy sells, then the day strategy can use all of it, and ten minutes before the close it ends, so that the night strategy can. No dollar is in two trades at once. They start by themselves once `ALPACA_KEY_ID` and `ALPACA_SECRET_KEY` are set and the first learning is done. The code is in `engine/yaniv/plays/`.
 
-**Night** (`night.py`, `ranker.py`, `features.py`). Ten minutes before the close it ranks the thousand most traded stocks and buys the 30 best at the closing price. It sells them at the next opening price. Both trades happen while the market is open. The ranking comes from XGBoost models that learned, from every night since 2016, which stocks did better than the others until the next open. While the S&P 500 is below its average of 200 days, only half of the money is used. When it swung more than 1.25 times as much as usual in the last 20 days, the share falls further, in proportion (`calm.py`).
+**Night** (`night.py`, `ranker.py`, `features.py`). Ten minutes before the close it ranks the thousand most traded stocks and buys the 20 best at the closing price. It sells them at the next opening price. Both trades happen while the market is open. The ranking comes from XGBoost models that learned, from every night since 2016, which stocks did better than the others until the next open. While the S&P 500 is below its average of 200 days, only half of the money is used. When it swung more than 1.25 times as much as usual in the last 20 days, the share falls further, in proportion (`calm.py`), and with it the number of stocks, down to 10 (`night.how_many`).
 
 **Day** (`trend.py`, `minutes.py`). It knows how far each market usually is from its opening price at each time of day. When one is clearly further away, it joins the move, up or down. It looks every half hour, leaves when the move fades, and closes everything at 15:50 New York time. It trades up to 8 of 27 markets: seven index funds and the twenty stocks. Each year's markets are chosen from the years before. Each trade gets a quarter of the money, or what is still free, and nothing is borrowed.
 
@@ -45,12 +45,16 @@ Both run in Mock on Alpaca's free prices and share one pot of pretend money ($10
 
 | | A year | Largest fall | Trades a day |
 | --- | --- | --- | --- |
-| Night alone | 35% | 19% | 29 |
+| Night alone | 43% | 19% | 17 |
 | Day alone | 10% | 16% | 6 |
-| Both with the same money | 50% | 23% | 35 |
+| Both with the same money | 58% | 22% | 23 |
 | S&P 500 fund, bought once and kept | 16% | 34% | |
 
-With doubled costs, both made 24% a year. With an eighth of the money for each day trade instead of a quarter, both made 43% with a largest fall of 20%: more of the money works by day, and a bad day costs more. In 18 comparisons with other numbers of markets and other costs, a quarter always made more than an eighth, but how much depends on which markets a year happens to pick.
+With doubled costs, both made 31% a year.
+
+**Why 20 stocks and not 30.** The best stocks of an evening made more than the ones after them: on the evenings with less money, 0.30% a night for the first ten, 0.17% for the next ten and 0.09% for the last ten. And with half of the money in 30 parts, one share of many stocks was too dear, so they were skipped. With 20 stocks the nights alone made 45% instead of 37% a year in 2019 to 2022, and 40% instead of 33% in 2023 to 2026, with about the same largest fall. With 10 they made still more, but the largest fall grew from 19% to 27%, and 2026 was worse. The number was chosen after looking at both halves.
+
+The next comparison was made before that, with 30 stocks. With an eighth of the money for each day trade instead of a quarter, both made 43% a year with a largest fall of 20%, and with a quarter 50% and 23%: more of the money works by day, and a bad day costs more. In 18 comparisons with other numbers of markets and other costs, a quarter always made more than an eighth, but how much depends on which markets a year happens to pick.
 
 The rule for wild markets took about 2% a year and cut the largest fall by a third, when it was measured with eighths. Nearly all of that difference comes from one crash, in 2020; between October and December 2026 the rule made the loss larger, 10% instead of 7%. Thirty stocks picked at random from the same thousand made nothing.
 
@@ -73,50 +77,46 @@ They never trade real money. They run only while Mock uses Alpaca's late prices,
 
 ## Chart reading
 
-The second way of deciding in Mock and in a test (`engine/yaniv/plays/chart*.py`). It uses no model for that. Reading charts is what it does by day; at night its money works in the night strategy, as that of the model does. All trade every day, each with $10,000 of its own, so the switch “Who decides” can be moved at any time and the same day can be compared.
+The second way of deciding in Mock and in a test (`engine/yaniv/plays/chart*.py`). It uses no model for that. Reading charts is what it does by day; at night its money works in the night strategy, as that of the model does. All of them trade every day, each with $10,000 of its own, so the switch “Who decides” can be moved at any time and the same day can be compared.
 
 **What it reads** (`charts.py`), in 27 charts, once for every minute:
 
 - **Turning points:** highs and lows after which the price went back by 0.4 of what it usually moves in a day.
-- **The balance point:** the average price that was paid today.
+- **Balance points:** the average price that was paid today, yesterday's close and today's open.
 - **Support and resistance:** older turning points, yesterday's high and low, and the range of the first half hour.
 - **Shapes:** double tops and bottoms, head and shoulders, triangles.
 
-**When it trades.** A price breaks through one of these, and at least 80% more of the charts point that way than the other way. A chart points up while it is above its balance point and yesterday's close. It starts an hour after the open, holds at most four trades with a quarter of the money each, and leaves when the price goes back through the level, when the charts turn, or at 15:50 New York time.
+**What the books say, and what the prices say.** Books on reading a market as an auction (Steidlmayer, Dalton) describe it as in balance most of the time: buyers and sellers agree on a value, and a price that leaves it is sent back. Only when one side gives up does it move, until it finds the next balance. So a break in balance is to be distrusted, and one out of balance to be followed. Turned into rules and tried on every minute of 27 charts since 2016, this was the part that held up. 24 well-known single rules did not earn their costs: the 80% rule of the value area, its edges and its most traded price, the first hour's range, failed breaks, retests of a broken level, pullbacks to the average price, the average price since five days ago, closing gaps, and the last half hour.
 
-**What was found.** On 2016 to 2026, breaks without the condition that the charts agree lost 34% and 27% a year in the two halves below, after costs. Bounces from support and patterns of daily charts were worth nothing either. With the condition:
+**The balance of the market.** Each chart has three balance points for the day: the average price that was paid, yesterday's close and today's open. Half of its lean is on which side of these it is, the other half how far it has moved since yesterday, compared with a usual day. The average of all 27 is the lean of the market, from −100% to 100%. Older points, like yesterday's value area or the average price of five days, added nothing.
 
-| After costs | A year | Largest fall | Trades a day |
-| --- | --- | --- | --- |
-| 2016 to 2022, on which the rules were chosen | 7.3% | 16.5% | 1.8 |
-| 2023 to 2026, looked at only afterwards | 3.6% | 9.5% | 1.3 |
+**When it trades.** A price breaks through a level or a shape, in the direction in which the market leans, and is itself at least 0.4 of a usual day away from yesterday's close. The trade is closed when the lean is below 20%, when the price went half a usual day the wrong way, or at 15:50 New York time. At most four trades are open, with a quarter of the money each. There are three ways, each with $10,000 of its own:
 
-This is a small edge, about that of the day strategy alone and far below the model as a whole. It is also a fragile one: when only 75% must agree, the second row became a loss of 0.9% a year. On six of ten days it makes no trade, and on most others four to six.
-
-**Five-minute trades.** The same charts can be traded in two more styles, live in Mock and on past days in Test. Each has $10,000 of its own, closes every trade after five minutes, or earlier when the price goes back through the level, and does not ask whether the charts agree:
-
-| After costs | 2016 to 2022, a year | 2023 to 2026, a year | Trades a day | Before costs, per trade | Costs, per trade |
+| By day alone, after costs | 2016 to 2022, a year | 2023 to 2026, a year | Largest fall | Trades a day | Doubled costs, 2019 to 2026 |
 | --- | --- | --- | --- | --- | --- |
-| Strong breaks: at least four times the usual volume, the 19 charts that cost least to trade | −0.4% | −0.3% | 2 | 0.017% | 0.019% |
-| Many trades: every break of QQQ and SPY, at most 50 a day | −13.9% | −12.8% | 29 | 0.000% | 0.008% |
+| Clear moves: a lean of 40%, in SPY, QQQ, SMH and XLK | 10.0% | 8.4% | 7% | 2.6 | 8.5% |
+| Strong breaks: a lean of 50% and at least the usual volume, in the 19 markets that cost least to trade | 11.6% | 7.0% | 8% | 2.2 | 7.2% |
+| Many trades: a lean of 20%, every break in the same four funds | 9.9% | 7.6% | 8% | 5.1 | 6.5% |
 
-So neither earned anything. Five minutes after a break the price is on average almost where it was, whatever kind of break it is. Only a rush of volume adds something, and not enough for the costs. They are there to be watched and compared, not because they are expected to win.
+The rules were searched on the first column. Almost all neighbouring settings made money in both columns, unlike those of the older rules. Still, many were tried, and the best of many looks better than it is. Six of ten trades lose; the gains come from the days on which a move goes on.
+
+**Trades of five minutes** were tried in every one of these ways and lost money in all of them: after five minutes a price is on average almost where it was, and the costs are paid each time. Until the end of 2026 two of the ways closed after five minutes; they made between 0% and −14% a year. More than about seven trades a day also made less with every trade that was added, and 20 to 40 a day lost.
 
 A learned filter was tried on 2.5 million breaks and turns, with 38 numbers about each, and every year judged by a model of the years before. With average costs it seemed to earn up to 5% a year. But it chose wild minutes, in which the real gap was two to four times as wide. With the gap that was measured on 340 of its trades, 2023 to 2026 came out between −4% and +0.4% a year in all variants. So it was not built.
 
 **Records.** At the bottom of the Mock screen is a table with a row for every day and way of deciding. It opens to every trade of that day and to what the engine said, and all trades can be downloaded for a spreadsheet (`plays/records.py`). Nothing is removed from it when the pretend money is set again.
 
-**With the nights.** After its last trade of the day, the money of each style buys the same stocks as that of the model, as many as it can pay for, and sells them at the next open (`runner.Purse`). From 2019 to 2026, in a replay with whole shares and after costs:
+**With the nights.** After its last trade of the day, the money of each way buys the same stocks as that of the model, as many as it can pay for, and sells them at the next open (`runner.Purse`). From 2019 to 2026, in a replay with whole shares and after costs:
 
 | Money that works by day in | A year | Largest fall | A year with doubled costs |
 | --- | --- | --- | --- |
-| Chart reading until the close | 42% | 22% | 22% |
-| Five minutes, strong breaks | 35% | 19% | 18% |
-| Five minutes, many trades | 19% | 33% | −5% |
-| The day strategy, which is the model | 50% | 23% | 24% |
-| Nothing: the nights alone | 35% | 19% | |
+| Chart reading, clear moves | 58% | 22% | 38% |
+| Chart reading, strong breaks | 58% | 22% | 36% |
+| Chart reading, many trades | 58% | 22% | 35% |
+| The day strategy, which is the model | 58% | 22% | 31% |
+| Nothing: the nights alone | 43% | 19% | 26% |
 
-So nearly all of this is made at night, by the same stocks. The choices now differ only in what they do by day, and a bad night hits all of them at once.
+So most of this is made at night, by the same stocks. The choices differ only in what they do by day, and a bad night hits all of them at once. Making the day strategy of the model wait for the lean too, or giving half of its money to chart reading, was tried as well: the falls became smaller, but it did not earn more in both halves, so it was left as it is.
 
 **Speed.** What matters is worked out ahead, when a chart turns, so a new minute only has to be compared with it. A decision over all 27 charts and all styles takes well under a millisecond, and the Mock screen shows the time that was measured today. The free prices arrive 17 minutes late, which no speed can change. Real-time prices need a broker, and chart reading is not connected to one: it only runs in Mock.
 

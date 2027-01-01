@@ -46,11 +46,10 @@ function BrainPanel({ p, reload }: { p: Plays; reload: () => Promise<void> }) {
   const { run, busy, error } = useAction();
   return (
     <>
-      <WhoDecides brain={p.brain!} styles={p.styles ?? ["charts"]} onChange={(brain) => { if (!busy && brain !== p.brain) void run(async () => { await api.post("/plays/brain", { brain }); await Promise.all([reload(), status()]); }); }}>
+      <WhoDecides brain={p.brain!} styles={p.styles ?? ["charts"]} by={p.by} onChange={(brain) => { if (!busy && brain !== p.brain) void run(async () => { await api.post("/plays/brain", { brain }); await Promise.all([reload(), status()]); }); }}>
         <p className="muted">Each choice has pretend money of its own and trades every day, whichever you look at. So you can switch at any time and compare them on the very same day.</p>
         <Failed text={error} />
       </WhoDecides>
-      {!p.styles && <Notice>Five-minute trades with chart reading are a new choice here. The engine does not have them yet: in Fly, open the app and choose “Deploy now”.</Notice>}
     </>
   );
 }
@@ -138,8 +137,8 @@ function NightCard({ p, today }: { p: Plays; today: string }) {
   const why = [(now?.weak ?? share < 1) && "is below its average of 200 days", now?.wild && "swings more than usual"].filter(Boolean).join(" and ");
   return (
     <Card play="night" title="Night strategy" made={made} good={!!h} state={h ? `Holds ${count(h.stocks.length, "stock")}` : picked ? "Has chosen" : p.ready ? "Waits for the close" : "Still learning"}
-      about={`Buys ${p.report?.model?.stocks ?? 30} stocks just before the market closes and sells them right after it opens the next trading day. Both happen while the market is open.`}
-      info={<><p>Much of what stocks earn happens between the close and the next open. Every evening a model of decision trees ranks about a thousand stocks by what similar stocks did over past nights. The best of them get the same money each.</p><p>It uses less money when the market is risky: half while the market is below its average of 200 days, and less the more it swings compared with what is usual.</p></>}>
+      about={`Buys ${p.by ? "the best 10 to 20" : p.report?.model?.stocks ?? 30} stocks just before the market closes and sells them right after it opens the next trading day. Both happen while the market is open.`}
+      info={<><p>Much of what stocks earn happens between the close and the next open. Every evening a model of decision trees ranks about a thousand stocks by what similar stocks did over past nights. The best of them get the same money each.</p><p>It uses less money when the market is risky: half while the market is below its average of 200 days, and less the more it swings compared with what is usual.{p.by && " With less money it also buys fewer stocks, so that only the best ones are left."}</p></>}>
       {h ? <>
         <p>Bought on {day(h.day)} at the close ({at(h.day, "16:00")}) for {usd(spent, 0)}. It sells at the next open, 09:30 New York.</p>
         <ul className="names" aria-label="Stocks it holds">{h.stocks.map((x) => <li key={x.symbol} title={`${num(x.qty)} at ${price(x.price)}`}>{x.symbol}</li>)}</ul></>
@@ -184,10 +183,12 @@ export function FiveMinutes({ on }: { on: boolean }) {
 
 export function PlaysLog() {
   const { run, busy, error } = useAction();
-  const { data: p } = useData<Plays>("/plays", 10_000);
-  const style = p?.brain && p.brain !== "model" ? p.brain : null, charts = style !== null;
+  const save = async () => { // asked at the click, because the choice may have changed a moment ago
+    const { brain } = await api.get<Plays>("/plays"), style = brain && brain !== "model" ? brain : null;
+    await api.download(style ? `/charts/log?style=${style}` : "/plays/log", `mock-log-${style ? `${style}-` : ""}${nyDay(Date.now() / 1000)}.txt`);
+  };
   return <>{error && <span className="small down" role="alert"><Icon name="warn" size={14} /> {error}</span>}
-    <button className="btn" disabled={busy} title={`Every trade of ${charts ? "the chart reader" : "both strategies"} and what the engine said, in one file. Send it to Claude when something looks wrong.`} onClick={() => void run(() => api.download(style ? `/charts/log?style=${style}` : "/plays/log", `mock-log-${style ? `${style}-` : ""}${nyDay(Date.now() / 1000)}.txt`))}>{busy ? "Preparing…" : "Download log"}</button></>;
+    <button className="btn" disabled={busy} title="Every trade of what you look at and what the engine said, in one file. Send it to Claude when something looks wrong." onClick={() => void run(save)}>{busy ? "Preparing…" : "Download log"}</button></>;
 }
 
 export const TestLink = () => <Link className="btn" href="/test"><Icon name="play" />Test past days</Link>;

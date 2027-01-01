@@ -117,7 +117,7 @@ async function check(name, fn) {
     await page.click('button:text-is("All years")');
     await page.click('button:has-text("Run test")');
     await page.waitForSelector('td:text-is("Model, day and night")');
-    await page.waitForSelector('td:text-is("Chart reading, until the close, and night")');
+    await page.waitForSelector('td:text-is("Chart reading, clear moves, and night")');
     await page.click('button:text-is("What it saw")');
     const r = await get(`/charts/test?start=${await page.inputValue('input[type="date"] >> nth=0')}&end=${await page.inputValue('input[type="date"] >> nth=1')}&doubled=true`); // as chosen in the check before
     if (!r.night.count || r.night.count + r.charts.count !== r.both.count || Math.abs(r.night.net + r.charts.net - r.both.net) > 0.02) return false;
@@ -127,18 +127,18 @@ async function check(name, fn) {
     }
     return /The chart reader follows/.test(await read('button:has-text("Download log")'));
   });
-  await check("five-minute trades by chart reading on past days", async () => {
-    await page.click('button:text-is("Five-minute trades")');
-    for (const [name, style, row] of [["Five minutes, many trades", "many", "Chart reading, 5 minutes, many trades, and night"], ["Five minutes, strong breaks", "rush", "Chart reading, 5 minutes, strong breaks, and night"]]) {
+  await check("the other ways of chart reading on past days", async () => {
+    await page.click('button:text-is("Normal")');
+    for (const [name, style, row] of [["Many trades", "many", "Chart reading, many trades, and night"], ["Strong breaks", "rush", "Chart reading, strong breaks, and night"]]) {
       await decide(name);
       await page.fill('input[type="date"] >> nth=0', "2026-10-01");
       await page.fill('input[type="date"] >> nth=1', "2026-10-31");
       await page.click('button:has-text("Run test")');
       await page.waitForSelector(`td:text-is("${row}")`);
-      await page.waitForSelector('td:text-is("Chart reading, until the close, and night")'); // the others come after it, to compare
+      await page.waitForSelector('td:text-is("Chart reading, clear moves, and night")'); // the others come after it, to compare
       const want = (await get(`/charts/test?start=2026-10-01&end=2026-10-31&style=${style}`)).both.count;
       await page.waitForSelector(`.figure:has-text("Finished trades") >> text="${want}"`);
-      if (style === "many" && (want < 100 || !/after five minutes/.test(await read('button:has-text("Download log")')))) return false;
+      if (style === "many" && (want < 20 || !/every break of SPY, QQQ, SMH and XLK/.test(await read('button:has-text("Download log")')))) return false;
     }
   });
   await check("Mock can be switched to chart reading, on the same day", async () => {
@@ -149,7 +149,7 @@ async function check(name, fn) {
     await page.waitForSelector('svg[aria-label^="QQQ today"]');
     await page.selectOption('section[aria-label="Chart"] select', "SPY");
     await page.waitForSelector('svg[aria-label^="SPY today"]');
-    await card("Agreement of the charts").locator("text=/charts point up/").waitFor();
+    await card("Balance of the market").locator("text=/The market leans/").waitFor();
     if (!(await get("/charts")).night.made) return false;
     await card("Night strategy").locator("text=/Made so far/").waitFor();
     const s = await get("/status"), c = await get("/charts"), today = (await get("/charts/results?start=2026-12-16")).both.net + c.open.reduce((a, x) => a + x.pnl, 0);
@@ -181,19 +181,19 @@ async function check(name, fn) {
     if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/charts-night.png`, fullPage: true });
     return (await card("Night strategy").locator(".names li").count()) === c.night.holding.stocks.length;
   });
-  await check("five-minute trades live in Mock, with money of their own", async () => {
-    for (const [name, style] of [["Five minutes, strong breaks", "rush"], ["Five minutes, many trades", "many"]]) {
+  await check("all ways of chart reading are live in Mock, with money of their own", async () => {
+    for (const [name, style] of [["Strong breaks", "rush"], ["Many trades", "many"]]) {
       await decide(name);
-      await page.waitForSelector(`text=${style === "rush" ? "4 times the usual volume" : "It trades QQQ and SPY"}`);
+      await card("Balance of the market").locator(`text=${style === "rush" ? "Beyond the marks at 50% it trades the 19 markets" : "Beyond the marks at 20% it trades SPY, QQQ, SMH, XLK"}`).waitFor();
       const r = await get(`/charts/results?style=${style}`), today = await get(`/charts/results?style=${style}&start=2026-12-16`), s = await get("/status");
       await page.waitForSelector(`.figure:has-text("Finished trades") >> text="${r.both.count}"`);
       if (Math.abs(s.plays_today - today.both.net) > 0.011) return false;
     }
     const c = await get("/charts?style=many");
-    await card("Trades of today").locator(`b:text-is("${c.finished}")`).waitFor();
-    if (c.finished < 5 || !/after five minutes/.test(await read('button:has-text("Download log")'))) return false;
+    await card("Balance of the market").locator(`text=/^${c.finished} trades? today/`).waitFor();
+    if (!c.finished || !/every break of SPY, QQQ, SMH and XLK/.test(await read('button:has-text("Download log")'))) return false;
     await card("Who decides").locator("text=/its own|of its own/").first().waitFor();
-    for (const row of ["Chart reading, until the close, and night", "Chart reading, 5 minutes, strong breaks, and night"]) await page.waitForSelector(`td:text-is("${row}")`);
+    for (const row of ["Chart reading, clear moves, and night", "Chart reading, strong breaks, and night"]) await page.waitForSelector(`td:text-is("${row}")`);
   });
   await check("every recorded day can be traced back to its trades", async () => {
     await open("/mock");
@@ -209,7 +209,7 @@ async function check(name, fn) {
     await table.locator("select").selectOption("all");
     await table.locator('th:text-is("Model")').waitFor();
     if (process.env.SHOTS) await table.screenshot({ path: `${process.env.SHOTS}/records-all.png` });
-    await table.locator(`button[title="See every trade of Chart reading, until the close"]`).first().click();
+    await table.locator(`button[title="See every trade of Chart reading, clear moves"]`).first().click();
     await table.locator(".inside").waitFor();
     const lines = (await read('button:has-text("Download for Excel")')).trim().split("\n");
     return lines.length - 1 === r.days.reduce((n, x) => n + x.all.trades, 0);
@@ -223,7 +223,7 @@ async function check(name, fn) {
   });
   await check("and back to the model", async () => { await decide("Model"); await card("Night strategy").waitFor(); return (await get("/plays")).brain === "model"; });
   await open("/test");
-  await check("the older five-minute test is still there", async () => { await page.click('button:text-is("Five-minute trades")'); await decide("Model"); await page.waitForSelector("text=Start test"); });
+  await check("the older five-minute test is still there", async () => { await page.click('button:text-is("Five-minute trades")'); await page.waitForSelector("text=Start test"); });
   await check("the coach shows what was learned and tried", async () => { await open("/coach"); await page.waitForSelector("text=What it learned from the past"); await page.waitForSelector("text=How it improves itself"); });
   await check("Results shows both strategies", async () => { await open("/results"); await page.waitForSelector('button:text-is("Day strategy")'); });
   await check("nothing hides to the side on a phone", async () => {

@@ -337,14 +337,16 @@ class Plays(Loop):
         rows = [(b, got[b["symbol"]][evening.isoformat()]["c"]) for b in best if evening.isoformat() in got.get(b["symbol"], {})]
         if len(rows) < len(best) / 2:
             raise ConnectionError("the closing prices are not here yet")
-        counts = shares([price for _, price in rows], p.money() * picked["share"])
+        money = p.money()
+        counts = shares([price for _, price in rows], money * picked["share"])
         stocks = [{"symbol": b["symbol"], "qty": n, "price": price, "rank": i + 1} for i, ((b, price), n) in enumerate(zip(rows, counts, strict=True)) if n]
         state = {**p.state, "since": p.state["since"] or evening.isoformat(), "last": evening.isoformat(), "picked": None,
                  "holding": {"day": evening.isoformat(), "ts": s.close_ts, **{k: picked[k] for k in ("share", "weak", "wild") if k in picked}, "stocks": stocks}}
         await p.keep(turn, state, [], None)
         why = " and ".join(text for k, text in (("weak", "the market is below its average of 200 days"), ("wild", "the market swings more than usual")) if picked.get(k))
-        less = f" It used {picked['share']:.0%} of the money, because {why}." if why else ""
-        self.tell(p.mode, f"{p.name} bought {len(stocks)} stocks at the close for {sum(x['qty'] * x['price'] for x in stocks):,.0f} dollars.{less}", False)
+        paid = sum(x["qty"] * x["price"] for x in stocks)
+        less = f" That is {paid / money:.0%} of the money, because {why}." if why else ""
+        self.tell(p.mode, f"{p.name} bought {len(stocks)} stocks at the close for {paid:,.0f} dollars.{less}", False)
 
     async def _sell(self, p: Purse, held: dict[str, Any], morning: date, now: float) -> None:
         """At the official opening price, which is the price of the opening auction."""

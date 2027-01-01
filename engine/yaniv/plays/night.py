@@ -20,7 +20,15 @@ MONEY = 10_000  # one share of a stock must fit into its part of this
 KEEP = 60  # picks that are written down for each evening
 COST = 5e-4  # of the money, for buying in the closing auction and selling in the opening one. Fees are part of it
 BRAKE_DAYS = 200
+BEST = 2 / 3  # of the stocks that the lab judges a recipe by are bought, the best ones. The fewer, the more each night makes, and the more it swings
+LEAST = 10  # stocks that are bought, however little of the money is used
 BRAKED = 0.5  # the share of the money that is used while the market is below its average of 200 days
+
+
+def how_many(stocks: int, share: float) -> int:
+    """The stocks that are bought in an evening that uses this share of the money. With less money there are fewer, so
+    that one share of each still fits into its part."""
+    return max(min(LEAST, stocks), round(stocks * BEST * share))
 
 
 def brake(close: np.ndarray) -> np.ndarray:

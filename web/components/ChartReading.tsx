@@ -23,7 +23,7 @@ export function ChartReading({ style, night }: { style: Style; /** How the night
       {c.error && <Notice kind="warn">{c.error}</Notice>}
       <div className="cols">
         <section className="panel" aria-label="Money">
-          <div className="panel-head"><h2>Money <Info label="How chart reading uses its money"><p>It divides its money into {c.places} equal parts, and each trade gets one of them. {c.hold ? `It closes every trade after ${c.hold} minutes.` : "It closes everything ten minutes before the market does."}</p>{c.night && <p>At night all of the money works in the night strategy, which buys the same stocks as for the model. It sells them at the next open, before the first trade of the day. No dollar is ever used twice at the same time.</p>}</Info></h2>
+          <div className="panel-head"><h2>Money <Info label="How chart reading uses its money"><p>It divides its money into {c.places} equal parts, and each trade gets one of them. It closes everything ten minutes before the market does.</p>{c.night && <p>At night all of the money works in the night strategy, which buys the same stocks as for the model. It sells them at the next open, before the first trade of the day. No dollar is ever used twice at the same time.</p>}</Info></h2>
             <button className="btn small" onClick={() => setAsking(true)}>Set money</button></div>
           <div><b className="play-money">{usd(c.money)}</b><br /><span className="small muted">Pretend money of this choice. <span className={tone(change)}>{signed(change)}</span> since it started with {usd(c.began, 0)}</span></div>
           <dl className="facts thirds">
@@ -33,13 +33,14 @@ export function ChartReading({ style, night }: { style: Style; /** How the night
             {!c.night && <div><dt>Time for a decision</dt><dd>{c.speed ? `${num(c.speed.usual_ms, 2)} ms` : "–"}</dd></div>}
           </dl>
         </section>
-        {c.needs === null ? <Breaks c={c} /> : <Agreement c={c} needs={c.needs} />}
+        {c.lean === undefined ? null : <Balance c={c} lean={c.lean ?? 0} />}
       </div>
       {c.night ? night(c.night) : <Notice>At night the money of chart reading can work in the night strategy too. The engine does not do that yet: in Fly, open the app and choose “Deploy now”.</Notice>}
       <section className="panel" aria-label="Chart">
-        <div className="panel-head"><h2>{market} {c.today && <span className="muted">on {dayMonth(c.today)}</span>} <Info label="How the chart is read"><p><b>Balance point:</b> the average price that was paid today. Above it buyers have the upper hand, below it sellers.</p><p><b>Turning points:</b> highs and lows after which the price went back by a good part of what it usually moves in a day.</p><p><b>Support and resistance:</b> the nearest price below and above at which it turned before, or the edge of yesterday or of the first half hour.</p><p>From the turning points it also reads double tops and bottoms, head and shoulders, and triangles.</p></Info></h2>
+        <div className="panel-head"><h2>{market} {c.today && <span className="muted">on {dayMonth(c.today)}</span>} <Info label="How the chart is read"><p><b>Balance points:</b> the average price that was paid today, yesterday’s close and today’s open. Above all three buyers have the upper hand, below all three sellers.</p><p><b>Turning points:</b> highs and lows after which the price went back by a good part of what it usually moves in a day.</p><p><b>Support and resistance:</b> the nearest price below and above at which it turned before, or the edge of yesterday or of the first half hour.</p><p>From the turning points it also reads double tops and bottoms, head and shoulders, and triangles.</p></Info></h2>
           <label className="field inline"><span className="sr">Chart to show</span><select value={market} onChange={(e) => pick(e.target.value)}>{c.markets.map((m) => <option key={m}>{m}</option>)}</select></label></div>
         {chart?.price?.length ? <DayChart c={chart as ChartOf} /> : <p className="empty">{c.today ? "There are no prices of this one today." : `The charts begin when the market opens, 09:30 New York${late ? `, and show up here ${late} minutes later` : ""}.`}</p>}
+        {chart?.price?.length && chart.open ? <p className="small muted">Its balance points: {price(chart.balance![chart.balance!.length - 1])} is the average price paid today, {chart.yesterday ? `${price(chart.yesterday)} yesterday’s close` : "yesterday’s close is not comparable"}, and {price(chart.open)} today’s open.</p> : null}
         {c.speed && <p className="tiny">It decided {count(c.speed.decisions, "time")} today, once for every minute, and each time looked at all charts. That usually takes {num(c.speed.usual_ms, 2)} milliseconds, and never took more than {num(c.speed.slowest_ms, 2)}.{late > 0 && ` The free prices themselves arrive ${late} minutes late. Trades still get the price of the right moment.`}</p>}
       </section>
       {c.open.length > 0 && <section className="panel"><h2>Open now</h2><div className="scroll"><table className="fold three"><thead><tr><th>Stock</th><th>Opened</th><th className="n">Shares</th><th className="n">In</th><th className="n">Now</th><th className="n">Leaves at</th><th className="n">After costs</th><th>Why</th></tr></thead>
@@ -53,28 +54,18 @@ export function ChartReading({ style, night }: { style: Style; /** How the night
   );
 }
 
-/** How many charts point the same way, which decides whether it trades at all. */
-function Agreement({ c, needs }: { c: ChartsNow; needs: number }) {
-  const up = c.charts.filter((x) => x.points > 0).length, down = c.charts.filter((x) => x.points < 0).length, a = c.agree ?? 0, strong = Math.abs(a) >= needs;
-  const state = !c.today ? "Waits for the open" : c.over ? "Done for today" : c.open.length ? count(c.open.length, "open trade") : c.minutes < c.first ? "Reads the first hour" : strong ? "Looks for a trade" : "Waits";
+/** How far the market leans away from its balance, which decides whether it trades at all. */
+function Balance({ c, lean }: { c: ChartsNow; lean: number }) {
+  const strong = Math.abs(lean) >= c.needs, way = lean < 0 ? "down" : "up", of = (x: number) => pct(Math.abs(x) * 100, 0);
+  const state = !c.today ? "Waits for the open" : c.over ? "Done for today" : c.open.length ? count(c.open.length, "open trade") : c.minutes < c.first ? "Reads the first minutes" : strong ? "Looks for a trade" : "Waits";
+  const done = c.finished + c.open.length;
   return (
-    <section className="panel play" aria-label="Agreement of the charts">
-      <div className="panel-head"><h2>Do the charts agree? <Info label="Why the charts must agree"><p>On ten years of prices, trading every support, resistance or shape that was broken lost money. It only paid when nearly all charts pointed the same way at that moment.</p><p>A chart points up while its price is above both today’s balance point and yesterday’s close, and down while it is below both.</p></Info></h2><span className={`tag ${c.open.length ? "good" : ""}`}>{state}</span></div>
-      <div className="agree" role="img" aria-label={`${up} charts point up, ${down} point down`}><i style={{ left: `${(1 - needs) * 50}%` }} /><i style={{ left: `${(1 + needs) * 50}%` }} />{c.today && <b style={{ left: `${(1 + a) * 50}%` }} />}</div>
-      <div className="agree-l small muted"><span>All down</span><span>Mixed</span><span>All up</span></div>
-      <p>{c.today ? `${up} of ${c.charts.length} charts point up, ${down} down. That is ${pct(Math.abs(a) * 100, 0)} ${a < 0 ? "down" : "up"} on balance.` : "The first prices of the day are not here yet."} It trades beyond the marks at {pct(needs * 100, 0)}, from {c.first} minutes after the open, when a price breaks through support, resistance or a shape. On some days that never happens.</p>
-    </section>
-  );
-}
-
-/** What a five-minute trade needs, and how many there were today. */
-function Breaks({ c }: { c: ChartsNow }) {
-  const state = !c.today ? "Waits for the open" : c.over ? "Done for today" : c.open.length ? count(c.open.length, "open trade") : "Looks for a break";
-  return (
-    <section className="panel play" aria-label="Trades of today">
-      <div className="panel-head"><h2>Trades of today</h2><span className={`tag ${c.open.length ? "good" : ""}`}>{state}</span></div>
-      <div><b className="play-money">{num((c.finished ?? 0) + c.open.length)}</b><br /><span className="small muted">{c.open.length ? `${num(c.finished ?? 0)} of them are over` : "All of them are over"}</span></div>
-      <p>It trades {c.trades?.length ? (c.trades.length > 3 ? `the ${c.trades.length} charts that cost least to trade` : c.trades.join(" and ")) : `all ${c.markets.length} charts`}, from {c.first} minutes after the open, when a price breaks through support, resistance or a shape{c.rush ? ` in a minute with at least ${c.rush} times the usual volume` : ""}. It leaves after {c.hold} minutes, or at once when the price goes back through the level.</p>
+    <section className="panel play" aria-label="Balance of the market">
+      <div className="panel-head"><h2>Is the market in balance? <Info label="Why the balance matters"><p>In balance, buyers and sellers agree on a price, and a price that leaves it mostly comes back. On ten years of prices, trading breaks then lost money. It paid while the market as a whole was out of balance, until the balance was back.</p><p>Each chart adds two things: on which side of its three balance points it is (the average price paid today, yesterday’s close and today’s open), and how far it has moved since yesterday compared with a usual day. The average of all charts is the lean.</p></Info></h2><span className={`tag ${c.open.length ? "good" : ""}`}>{state}</span></div>
+      <div className="agree" role="img" aria-label={`The market leans ${of(lean)} ${way}`}><i style={{ left: `${(1 - c.needs) * 50}%` }} /><i style={{ left: `${(1 + c.needs) * 50}%` }} />{c.today && <b style={{ left: `${(1 + lean) * 50}%` }} />}</div>
+      <div className="agree-l small muted"><span>Down</span><span>In balance</span><span>Up</span></div>
+      <p>{c.today ? `The market leans ${of(lean)} ${way}.` : "The first prices of the day are not here yet."} Beyond the marks at {of(c.needs)} it trades {c.trades.length > 4 ? `the ${c.trades.length} markets that cost least` : c.trades.join(", ")}, when a price breaks through support, resistance or a shape{c.rush ? " with at least the usual volume" : ""}. It closes a trade when the lean falls below {of(c.leaves)}.</p>
+      {c.today && <p className="small muted">{done ? `${count(done, "trade")} today${c.open.length ? `, ${num(c.finished)} of them over` : ""}.` : "No trade yet today. On some days there is none."}</p>}
     </section>
   );
 }

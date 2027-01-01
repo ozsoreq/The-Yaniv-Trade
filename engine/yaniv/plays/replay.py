@@ -23,7 +23,7 @@ from .account import NIGHT_LOSS, finished, shares, summary
 from .calm import calm
 from .lab import key
 from .minutes import loss
-from .night import read
+from .night import COST, how_many, read
 
 Nights = dict[date, tuple[date, float, list[tuple[str, float, float]]]]
 PARTS = 4  # of the money, one for each trade of the day strategy
@@ -50,6 +50,15 @@ def shares_of_money(folder: Path, r: dict[str, np.ndarray]) -> np.ndarray:
     return r["brake"] * np.array([wild.get(d, 1.0) for d in r["days"].astype("datetime64[D]").tolist()])
 
 
+def returns_of(recipe: dict[str, Any], r: dict[str, np.ndarray], share: np.ndarray) -> np.ndarray:
+    """What each night of a record made of all the money, with the stocks that are really bought."""
+    many = np.array([how_many(recipe["stocks"], s) for s in share.tolist()])
+    made = np.where(np.arange(r["made"].shape[1]) < many[:, None], r["made"], np.nan)
+    known = np.isfinite(made)
+    with np.errstate(all="ignore"):
+        return np.where(np.isfinite(r["returns"]), np.where(known, made, 0).sum(1) / known.sum(1) - COST, np.nan) * share
+
+
 def _fund(folder: Path, of: Callable[[np.ndarray], np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
     try:
         with np.load(folder / "fund.npz") as z:
@@ -71,7 +80,7 @@ def nights_of(folder: Path, start: date, end: date) -> Nights:
     for i in np.flatnonzero((r["days"] >= np.datetime64(previous_trading_day(start))) & (r["days"] < np.datetime64(end))).tolist():
         evening = r["days"][i].astype("datetime64[D]").item()
         morning = next_trading_day(evening)
-        use = np.flatnonzero(np.isfinite(r["price"][i]))[:recipe["stocks"]]
+        use = np.flatnonzero(np.isfinite(r["price"][i]))[:how_many(recipe["stocks"], float(share[i]))]
         if morning <= end and len(use) and np.isfinite(r["made"][i, use]).any():
             out[evening] = morning, float(share[i]), [(names[i][j], price[i][j], made[i][j]) for j in use.tolist()]
     return out

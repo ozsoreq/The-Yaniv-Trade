@@ -22,7 +22,7 @@ import numpy as np
 from . import ranker, replay, trend
 from .lab import DayLab, Lab, NightLab, key
 from .minutes import Inside, Minutes
-from .night import Past, read
+from .night import Past, how_many, read
 from .prices import GUIDE, Prices
 from .version import CODE
 
@@ -97,8 +97,8 @@ def report(folder: Path, prices: Prices, night: NightLab, day: DayLab, model: di
     r = read(night.folder / key(night.recipe))
     fund = prices.one(GUIDE, r["days"]).astype(float)
     held = np.append(np.nan, fund[1:] / fund[:-1] - 1)
-    return {"newest": str(night.past.days[-1]), "stocks_seen": len(night.past.names), "model": {"learned_to": model["learned_to"], "stocks": model["recipe"]["stocks"]},
-            "night": {**replay.facts(r["days"], r["returns"] * replay.shares_of_money(folder, r)), "lab": of_lab(night)},
+    return {"newest": str(night.past.days[-1]), "stocks_seen": len(night.past.names), "model": {"learned_to": model["learned_to"], "stocks": how_many(model["recipe"]["stocks"], 1)},
+            "night": {**replay.facts(r["days"], replay.returns_of(night.recipe, r, replay.shares_of_money(folder, r))), "lab": of_lab(night)},
             "day": {**replay.facts(day.days(), day.series(day.recipe)), "chosen": day.inside.chosen(day.recipe, int(str(night.past.days[-1])[:4])), "lab": of_lab(day)}, "fund": replay.facts(r["days"], held)}
 
 

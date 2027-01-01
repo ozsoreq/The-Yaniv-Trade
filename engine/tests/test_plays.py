@@ -21,7 +21,7 @@ from yaniv.plays.account import shares
 from yaniv.plays.calm import DAYS, calm
 from yaniv.plays.charts import CHEAP
 from yaniv.plays.minutes import KEPT, LOSS, MARKETS, Inside, Minutes, day_values
-from yaniv.plays.night import Past
+from yaniv.plays.night import Past, how_many
 from yaniv.plays.prices import Prices
 from yaniv.store import db
 from yaniv.store.files import BarStore
@@ -360,6 +360,12 @@ def fits(m, picked, day) -> list[str]:
     return [x for x, k in zip(ten, n, strict=True) if k]
 
 
+def test_with_less_money_fewer_stocks_are_bought():
+    """So that one share of each still fits into its part, and only the best are left."""
+    assert [how_many(30, x) for x in (1.0, 0.75, 0.5, 0.2, 0.0)] == [20, 15, 10, 10, 10]
+    assert how_many(40, 1.0) == 27 and how_many(10, 0.5) == 10 and how_many(8, 1.0) == 8
+
+
 def test_a_night_from_the_choice_to_the_money(folder, repo):
     m = small()
     b = Bench(repo, folder, m)
@@ -371,6 +377,8 @@ def test_a_night_from_the_choice_to_the_money(folder, repo):
     assert held["day"] == "2026-12-14" and [x["symbol"] for x in held["stocks"]] == fits(m, picked, MONDAY)
     spent = sum(x["qty"] * x["price"] for x in held["stocks"])
     assert 0.9 * held["share"] * 10_000 < spent <= held["share"] * 10_000
+    assert held["weak"] or held["wild"]
+    assert f"That is {spent / b.plays.money:.0%} of the money, because" in b.said[-1][1], "what was really paid, not what it may use"
     for x in held["stocks"]:
         assert x["price"] == pytest.approx(m.c[m.at[MONDAY], m.names.index(x["symbol"])], abs=1e-3)
     first, second = held["stocks"][0], held["stocks"][1]
@@ -605,7 +613,7 @@ def test_a_replay_agrees_with_what_the_learning_measured(folder):
     recipe, r = replay.night_records(folder)
     days, _ = replay.run(folder, date(2024, 1, 2), date(2024, 12, 31), 1_000_000, FeeTable().table, plays=("night",))["night"]
     ok = (r["days"] >= np.datetime64("2023-12-29")) & (r["days"] < np.datetime64("2024-12-31"))  # the first is sold on January 2
-    want = np.nancumsum(np.log1p(r["returns"][ok] * replay.shares_of_money(folder, r)[ok]))[-1]
+    want = np.nancumsum(np.log1p(replay.returns_of(recipe, r, replay.shares_of_money(folder, r))[ok]))[-1]
     assert np.log(days[-1]["end_equity"] / 1_000_000) == pytest.approx(want, abs=0.02)
     assert next_trading_day(r["days"][ok][0].item()) == days[0]["day"]
 

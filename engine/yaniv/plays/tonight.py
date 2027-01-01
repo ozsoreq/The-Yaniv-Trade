@@ -19,7 +19,7 @@ import numpy as np
 from . import ranker
 from .calm import calm
 from .features import TAIL, Panel, build
-from .night import MONEY, brake
+from .night import MONEY, brake, how_many
 from .prices import FUNDS, GUIDE, Prices
 
 SAY = 60  # how many of the best are told
@@ -50,7 +50,7 @@ def rank(folder: Path, day: date, rows: dict[str, list[float]]) -> dict[str, Any
     top = top[top >= 0]
     fund = prices.one(GUIDE, grown.days)
     weak, wild = float(brake(fund)[-1]), float(calm(fund)[-1])
-    return {"day": day.isoformat(), "stocks": recipe["stocks"], "ranked": len(s), "share": round(weak * wild, 4), "weak": weak < 1, "wild": wild < 1, "model": current["name"],
+    return {"day": day.isoformat(), "stocks": how_many(recipe["stocks"], weak * wild), "ranked": len(s), "share": round(weak * wild, 4), "weak": weak < 1, "wild": wild < 1, "model": current["name"],
             "best": [{"symbol": str(p.names[r.stock[i]]), "score": round(float(s[i]), 5), "price": round(float(price[i]), 4)} for i in top]}
 
 

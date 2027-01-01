@@ -90,12 +90,12 @@ class Market:
                 q = p[:seen + 1]
                 out.append({"t": iso_utc(t), "o": q[0] * f, "h": max(q) * f, "l": min(q) * f, "c": q[-1] * f, "v": round(v * seen / whole / (1 if clean else f)), "vw": float(np.mean(q)) * f})
                 continue
-            size = int(frame.removesuffix("Min"))  # every ninth minute has a rush of volume
+            size = int(frame.removesuffix("Min"))  # every other minute has more volume
             for m in range(0, seen, size):
                 t = s.open_ts + m * 60
                 if start <= t <= end:
                     q = p[m:min(m + size, seen) + 1]
-                    mid, v = (q[:-1] + q[1:]) / 2, [2000 if k % 9 == 4 else 100 for k in range(m, m + len(q) - 1)]
+                    mid, v = (q[:-1] + q[1:]) / 2, [400 if k % 2 else 100 for k in range(m, m + len(q) - 1)]
                     out.append({"t": iso_utc(t), "o": q[0] * f, "h": max(q) * f, "l": min(q) * f, "c": q[-1] * f, "v": float(sum(v)), "vw": float(np.average(mid, weights=v)) * f})
         return out
 

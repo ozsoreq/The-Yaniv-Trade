@@ -3,7 +3,7 @@ import type { Trade } from "./types";
 /** The two strategies of Mock. Night buys at the close and sells at the next open. Day follows strong moves and ends every day with nothing. */
 export type Play = "night" | "day";
 export type Part = Play | Style | "both";
-/** How the chart reader trades: until the close, or for five minutes, with only the strong breaks or with many trades. */
+/** What the chart reader waits for: a clear lean of the market, strong breaks, or only a small lean, which gives the most trades. */
 export type Style = "charts" | "rush" | "many";
 /** Who decides: the model with both strategies, or the chart reader in one of its styles. Each has pretend money of its own, and all trade every day. */
 export type Brain = "model" | Style;
@@ -25,7 +25,7 @@ export type Lab = {
 };
 export type LearningReport = { newest: string; stocks_seen: number; model: { learned_to: string; stocks: number }; night: Past & { lab: Lab }; day: Past & { lab: Lab; chosen?: string[] }; fund: Past };
 export type Plays = {
-  /** Which is shown and counted in the top bar. An older engine only has the model, and does not send it. */ brain?: Brain; styles?: Style[];
+  /** Which is shown and counted in the top bar. An older engine only has the model, and does not send it. */ brain?: Brain; styles?: Style[]; /** By what the charts are read. An older engine, which closes trades after five minutes, does not send it. */ by?: "balance";
   on: boolean; ready: boolean; error: string | null; delay_s: number; five_minutes: boolean; learning: LearningView; report: LearningReport | null;
   /** What both share. `night` and `day` say how much of it each has in the market now. An older engine does not send it. */
   pot?: { money: number; began: number; since: string | null; night: number; day: number };
@@ -35,31 +35,31 @@ export type Plays = {
     seen: Record<string, { price: number; up: number | null; down: number | null; open: number | null }>; markets: string[]; over: boolean; today: string | null;
   };
 };
-export type PlayTestOptions = { from: string | null; to: string | null; money: number; learning: LearningView; /** Only of the chart reader. */ styles?: Style[] };
+export type PlayTestOptions = { from: string | null; to: string | null; money: number; learning: LearningView; /** Only of the chart reader. */ styles?: Style[]; by?: "balance" };
 
 /** The chart reader right now. */
 export type ChartsNow = {
   on: boolean; error: string | null; delay_s: number; money: number; began: number; since: string | null; /** What it holds at night, and what that cost. An older engine does not have it. */ night?: Plays["night"]; overnight?: number; /** The day whose prices are here. */ today: string | null; over: boolean; minutes: number;
-  /** From -1, all charts point down, to 1, all point up. */ agree: number | null; /** How much of that a trade needs, if it needs it. */ needs: number | null; places: number;
-  /** × the usual volume that a break needs, the minutes that a trade lasts, the markets it trades (none are all), the most trades a day, and those of today that are over. */ rush?: number | null; hold?: number | null; trades?: string[]; most?: number; finished?: number; /** Minutes after the open until its first trade. */ first: number;
+  /** How far the market leans away from its balance, from -1, down, to 1, up. An older engine does not send it. */ lean?: number | null; /** How far it must lean for a trade, and below what the trade is closed. */ needs: number; leaves: number; places: number;
+  /** × its usual range of a day, by which a price must be away from yesterday's close, × the usual volume that a break needs, the markets it trades, the most trades a day, and those of today that are over. */ lead: number; rush: number; trades: string[]; most: number; finished: number; /** Minutes after the open until its first trade. */ first: number;
   open: { symbol: string; side: "long" | "short"; qty: number; entry_ts: number; entry_price: number; reason: string; price: number; pnl: number; stop: number; level: number }[];
   charts: { market: string; price: number; balance: number; points: -1 | 0 | 1; above: number | null; below: number | null; change_pct: number | null }[]; markets: string[];
   speed: { usual_ms: number; slowest_ms: number; decisions: number; asked_ms: number | null } | null;
 };
 export type ChartOf = {
-  market: string; day: string; open_ts: number; /** Of every minute since the open. */ price: number[]; high: number[]; low: number[]; balance: number[]; yesterday: number | null; above: number | null; below: number | null;
+  market: string; day: string; open_ts: number; /** Of every minute since the open. */ price: number[]; high: number[]; low: number[]; balance: number[]; yesterday: number | null; open?: number; above: number | null; below: number | null;
   turns: { minute: number; ts: number; price: number; side: 1 | -1 }[]; trades: { side: 1 | -1; enter: number; entry: number; leave: number | null; exit: number | null; level: number; stop: number; why: string }[];
 };
 
-export const PART: Record<string, string> = { both: "Both", night: "Night", day: "Day", charts: "Chart reading", rush: "Chart reading, 5 minutes, strong breaks", many: "Chart reading, 5 minutes, many trades" };
+export const PART: Record<string, string> = { both: "Both", night: "Night", day: "Day", charts: "Chart reading", rush: "Chart reading, strong breaks", many: "Chart reading, many trades" };
 export const WHO: ["model" | "charts", string][] = [["model", "Model"], ["charts", "Chart reading"]];
-export const nameOfBrain = (b: Brain, nights = false) => (b === "model" ? "Model, day and night" : `${b === "charts" ? "Chart reading, until the close" : PART[b]}${nights ? ", and night" : ""}`);
+export const nameOfBrain = (b: Brain, nights = false) => (b === "model" ? "Model, day and night" : `${b === "charts" ? "Chart reading, clear moves" : PART[b]}${nights ? ", and night" : ""}`);
 export const resultsOf = (b: Brain) => (b === "model" ? "/plays/results?" : `/charts/results?style=${b}&`);
 export const testOf = (b: Brain) => (b === "model" ? "/plays/test?" : `/charts/test?style=${b}&`);
 export type Other = { name: string; s: PlayStats };
 /** The parts of a result: the nights, and what works by day. */
 export const partsOf = (r: PlayResults | null, b: Brain): Part[] => { const byDay: Part = b === "model" ? "day" : b; return r?.night && r[byDay] ? ["night", byDay] : []; };
-export const nameOfPart = (p: Part) => (p === "both" ? "Day and night together" : p === "night" ? "Night strategy" : p === "day" ? "Day strategy" : p === "charts" ? "Chart reading by day" : "Five-minute trades");
+export const nameOfPart = (p: Part) => (p === "both" ? "Day and night together" : p === "night" ? "Night strategy" : p === "day" ? "Day strategy" : "Chart reading by day");
 /** What a part is worth on one day, and what the index fund would be worth with the same money. */
 export const worthOf = (r: PlayResults, part: Part) => r.curve.map((c) => ({ date: c.date, worth: c[part] ?? c.both, fund: c.fund }));
 
